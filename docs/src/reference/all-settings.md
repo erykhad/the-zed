@@ -2487,7 +2487,8 @@ Like `extend_list_on_newline`, this can be set per language under `languages`.
     "cursor_position_button": true,
     "line_endings_button": false,
     "active_encoding_button": "non_utf8",
-    "pending_keystrokes_indicator": true
+    "pending_keystrokes_indicator": true,
+    "claude_usage_button": true
   }
 }
 ```
@@ -2500,6 +2501,7 @@ Like `extend_list_on_newline`, this can be set per language under `languages`.
 - `line_endings_button`: Whether to show the active line endings button (clicking it opens the line-ending selector)
 - `active_encoding_button`: When to show the active encoding button: `"enabled"`, `"disabled"`, or `"non_utf8"` (only for encodings other than UTF-8 without BOM)
 - `pending_keystrokes_indicator`: Whether to show an indicator while multi-stroke input is pending. If the input has a timeout, a countdown is shown and hovering the indicator pauses it. Its binding preview popover is disabled when the which-key popup is enabled (see [key bindings](../key-bindings.md#precedence))
+- `claude_usage_button`: Whether to show your Claude Code plan usage. The bar shows the 5-hour session limit, and hovering it shows the other limits and reset times. When shown, Zed reads your Claude Code login and sends its access token to `api.anthropic.com` every 5 minutes, and also after a Claude Agent reply in Zed (with at least a minute between checks). When ACP beta features are on, Zed also shows rate limit figures that Claude Agent reports during a thread, if the thread uses the same account. Zed never renews the login, so use Claude Code to renew it after it expires. Nothing is shown if you are not signed in to Claude Code with a Claude account. The usage endpoint is undocumented and may stop working.
 
 There is an experimental setting that completely hides the status bar. This causes major usability problems (you will be unable to use many of Zed's features), but is provided for those who value screen real-estate above all else.
 

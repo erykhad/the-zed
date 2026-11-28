@@ -2070,6 +2070,10 @@
     // If the input has a timeout, a countdown is shown and hovering pauses it.
     // Its binding preview popover is disabled when "which_key.enabled" is true.
     "pending_keystrokes_indicator": true,
+    // Whether to show Claude Code plan usage in the status bar.
+    // When shown, Zed reads your Claude Code login and sends its access token to
+    // api.anthropic.com to fetch your usage. Nothing is shown if you are not signed in.
+    "claude_usage_button": true,
   },
   // Settings specific to the terminal
   "terminal": {
