@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result};
 use client::Client;
 use futures_lite::StreamExt;
+use github_releases::{GithubRelease, get_release_by_tag_name, latest_github_release};
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, Task, Window, actions,
 };
@@ -8,15 +9,10 @@ use http_client::HttpClientWithUrl;
 use paths::remote_servers_dir;
 use release_channel::{AppCommitSha, ReleaseChannel};
 use semver::Version;
-use serde::{Deserialize, Serialize};
 use settings::{RegisterSetting, Settings, SettingsStore};
 use smol::fs::File;
-use smol::io::AsyncReadExt;
 use std::{
-    env::{
-        self,
-        consts::{ARCH, OS},
-    },
+    env,
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -27,6 +23,18 @@ use workspace::Workspace;
 const POLL_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const NIGHTLY_POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const REMOTE_SERVER_CACHE_LIMIT: usize = 5;
+
+/// The GitHub repository (`owner/name`) whose releases this build is delivered through.
+/// The fork release workflow sets `ZED_RELEASES_REPOSITORY` at build time.
+const RELEASES_REPOSITORY: &str = match option_env!("ZED_RELEASES_REPOSITORY") {
+    Some(repository) => repository,
+    None => "erykhad/the-zed",
+};
+
+/// Separates the version from the abbreviated commit SHA in release tags,
+/// e.g. `v1.32.0-g9218db0`. The `g` keeps the semver pre-release identifier
+/// valid even when the SHA happens to be all digits.
+const RELEASE_TAG_COMMIT_SEPARATOR: &str = "-g";
 
 actions!(
     auto_update,
@@ -40,13 +48,6 @@ actions!(
     ]
 );
 
-#[derive(Serialize, Debug)]
-pub struct AssetQuery<'a> {
-    asset: &'a str,
-    os: &'a str,
-    arch: &'a str,
-}
-
 #[derive(Clone, Debug)]
 pub enum AutoUpdateStatus {
     Idle,
@@ -54,6 +55,8 @@ pub enum AutoUpdateStatus {
     /// A newer release exists. Updates are not downloaded or installed.
     Available {
         version: Version,
+        /// The release's GitHub page, where its installers can be downloaded.
+        release_url: String,
     },
     Errored {
         error: Arc<anyhow::Error>,
@@ -66,8 +69,8 @@ impl PartialEq for AutoUpdateStatus {
             (AutoUpdateStatus::Idle, AutoUpdateStatus::Idle) => true,
             (AutoUpdateStatus::Checking, AutoUpdateStatus::Checking) => true,
             (
-                AutoUpdateStatus::Available { version: v1 },
-                AutoUpdateStatus::Available { version: v2 },
+                AutoUpdateStatus::Available { version: v1, .. },
+                AutoUpdateStatus::Available { version: v2, .. },
             ) => v1 == v2,
             (AutoUpdateStatus::Errored { error: e1 }, AutoUpdateStatus::Errored { error: e2 }) => {
                 e1.to_string() == e2.to_string()
@@ -92,7 +95,7 @@ pub struct AutoUpdater {
     dismissed_status: Option<AutoUpdateStatus>,
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct ReleaseAsset {
     pub version: String,
     pub url: String,
@@ -197,21 +200,54 @@ pub fn release_notes_url(cx: &mut App) -> Option<String> {
     let release_channel = ReleaseChannel::try_global(cx)?;
     let url = match release_channel {
         ReleaseChannel::Stable | ReleaseChannel::Preview => {
-            let auto_updater = AutoUpdater::get(cx)?;
-            let auto_updater = auto_updater.read(cx);
-            let mut current_version = auto_updater.current_version.clone();
-            current_version.pre = semver::Prerelease::EMPTY;
-            current_version.build = semver::BuildMetadata::EMPTY;
-            let release_channel = release_channel.dev_name();
-            let path = format!("/releases/{release_channel}/{current_version}");
-            auto_updater.client.http_client().build_url(&path)
+            let current_version = AutoUpdater::get(cx)?.read(cx).current_version.clone();
+            match AppCommitSha::try_global(cx) {
+                Some(commit_sha) => release_page_url(&release_tag(&current_version, &commit_sha)),
+                None => releases_url(),
+            }
         }
-        ReleaseChannel::Nightly => {
-            "https://github.com/zed-industries/zed/commits/nightly/".to_string()
+        ReleaseChannel::Nightly | ReleaseChannel::Dev => {
+            format!("https://github.com/{RELEASES_REPOSITORY}/commits/main/")
         }
-        ReleaseChannel::Dev => "https://github.com/zed-industries/zed/commits/main/".to_string(),
     };
     Some(url)
+}
+
+fn releases_url() -> String {
+    format!("https://github.com/{RELEASES_REPOSITORY}/releases")
+}
+
+fn release_page_url(tag: &str) -> String {
+    format!("https://github.com/{RELEASES_REPOSITORY}/releases/tag/{tag}")
+}
+
+/// The tag of the release built from `commit_sha`, matching the fork release workflow.
+fn release_tag(version: &Version, commit_sha: &AppCommitSha) -> String {
+    format!(
+        "v{}.{}.{}{RELEASE_TAG_COMMIT_SEPARATOR}{}",
+        version.major,
+        version.minor,
+        version.patch,
+        commit_sha.short()
+    )
+}
+
+fn release_tag_commit(tag: &str) -> Option<&str> {
+    tag.rsplit_once(RELEASE_TAG_COMMIT_SEPARATOR)
+        .map(|(_, commit)| commit)
+}
+
+fn release_tag_version(tag: &str) -> Result<Version> {
+    tag.strip_prefix('v')
+        .unwrap_or(tag)
+        .parse()
+        .with_context(|| format!("release tag {tag:?} is not a version"))
+}
+
+/// Matches the file names produced by the `script/bundle-*` scripts.
+fn release_asset_name(asset: &str, os: &str, arch: &str) -> String {
+    let extension = if os == "windows" { "zip" } else { "gz" };
+    format!("{asset}-{os}-{arch}.{extension}")
 }
 
 pub fn view_release_notes(_: &ViewReleaseNotes, cx: &mut App) -> Option<()> {
@@ -377,16 +413,8 @@ impl AutoUpdater {
         })?;
 
         set_status("Fetching remote server release", cx);
-        let release = Self::get_release_asset(
-            &this,
-            release_channel,
-            version,
-            "zed-remote-server",
-            os,
-            arch,
-            cx,
-        )
-        .await?;
+        let release =
+            Self::get_release_asset(&this, version, "zed-remote-server", os, arch, cx).await?;
 
         let servers_dir = paths::remote_servers_dir();
         let channel_dir = servers_dir.join(release_channel.dev_name());
@@ -419,7 +447,6 @@ impl AutoUpdater {
     }
 
     pub async fn get_remote_server_release_url(
-        channel: ReleaseChannel,
         version: Option<Version>,
         os: &str,
         arch: &str,
@@ -433,62 +460,63 @@ impl AutoUpdater {
         })?;
 
         let release =
-            Self::get_release_asset(&this, channel, version, "zed-remote-server", os, arch, cx)
-                .await?;
+            Self::get_release_asset(&this, version, "zed-remote-server", os, arch, cx).await?;
 
         Ok(Some(release.url))
     }
 
     async fn get_release_asset(
         this: &Entity<Self>,
-        release_channel: ReleaseChannel,
         version: Option<Version>,
         asset: &str,
         os: &str,
         arch: &str,
         cx: &mut AsyncApp,
     ) -> Result<ReleaseAsset> {
-        let client = this.read_with(cx, |this, _| this.client.clone());
+        let http_client = this.read_with(cx, |this, _| this.client.http_client());
 
-        let version = if let Some(mut version) = version {
-            version.pre = semver::Prerelease::EMPTY;
-            version.build = semver::BuildMetadata::EMPTY;
-            version.to_string()
-        } else {
-            "latest".to_string()
+        let release: GithubRelease = match version {
+            Some(version) => {
+                // A remote server must come from the exact same build as this client,
+                // so look up the release by this build's commit rather than its version.
+                let commit_sha = cx
+                    .update(|cx| AppCommitSha::try_global(cx))
+                    .context("this build has no commit SHA, so its release cannot be found")?;
+                let tag = release_tag(&version, &commit_sha);
+                get_release_by_tag_name(RELEASES_REPOSITORY, &tag, http_client)
+                    .await
+                    .with_context(|| format!("fetching release {tag} from {RELEASES_REPOSITORY}"))?
+            }
+            None => latest_github_release(RELEASES_REPOSITORY, true, false, http_client)
+                .await
+                .with_context(|| format!("fetching latest release from {RELEASES_REPOSITORY}"))?,
         };
-        let http_client = client.http_client();
 
-        let path = format!("/releases/{}/{}/asset", release_channel.dev_name(), version,);
-        let url =
-            http_client.build_zed_cloud_url_with_query(&path, AssetQuery { os, arch, asset })?;
+        let asset_name = release_asset_name(asset, os, arch);
+        let release_asset = release
+            .assets
+            .iter()
+            .find(|release_asset| release_asset.name == asset_name)
+            .with_context(|| {
+                format!(
+                    "release {} has no {asset_name}; the release workflow may not build this platform",
+                    release.tag_name
+                )
+            })?;
 
-        let mut response = http_client
-            .get(url.as_str(), Default::default(), true)
-            .await?;
-        let mut body = Vec::new();
-        response.body_mut().read_to_end(&mut body).await?;
-
-        anyhow::ensure!(
-            response.status().is_success(),
-            "failed to fetch release: {:?}",
-            String::from_utf8_lossy(&body),
-        );
-
-        serde_json::from_slice(body.as_slice()).with_context(|| {
-            format!(
-                "error deserializing release {:?}",
-                String::from_utf8_lossy(&body),
-            )
+        Ok(ReleaseAsset {
+            version: release
+                .tag_name
+                .strip_prefix('v')
+                .unwrap_or(&release.tag_name)
+                .to_string(),
+            url: release_asset.browser_download_url.clone(),
         })
     }
 
     async fn update(this: Entity<Self>, cx: &mut AsyncApp) -> Result<()> {
-        let (installed_version, release_channel) = this.read_with(cx, |this, cx| {
-            (
-                this.current_version.clone(),
-                ReleaseChannel::try_global(cx).unwrap_or(ReleaseChannel::Stable),
-            )
+        let (installed_version, http_client) = this.read_with(cx, |this, _| {
+            (this.current_version.clone(), this.client.http_client())
         });
 
         this.update(cx, |this, cx| {
@@ -497,16 +525,14 @@ impl AutoUpdater {
             cx.notify();
         });
 
-        let fetched_version =
-            Self::get_release_asset(&this, release_channel, None, "zed", OS, ARCH, cx)
-                .await?
-                .version;
-        let app_commit_sha = Ok(cx.update(|cx| AppCommitSha::try_global(cx).map(|sha| sha.full())));
-        let newer_version = Self::check_if_fetched_version_is_newer(
-            release_channel,
-            app_commit_sha,
+        let release = latest_github_release(RELEASES_REPOSITORY, true, false, http_client)
+            .await
+            .with_context(|| format!("fetching latest release from {RELEASES_REPOSITORY}"))?;
+        let app_commit_sha = cx.update(|cx| AppCommitSha::try_global(cx));
+        let newer_version = Self::check_if_release_is_newer(
+            app_commit_sha.as_ref(),
             installed_version,
-            fetched_version,
+            &release.tag_name,
         )?;
 
         let Some(newer_version) = newer_version else {
@@ -523,44 +549,43 @@ impl AutoUpdater {
         this.update(cx, |this, cx| {
             this.status = AutoUpdateStatus::Available {
                 version: newer_version,
+                release_url: release_page_url(&release.tag_name),
             };
             cx.notify();
         });
         Ok(())
     }
 
-    fn check_if_fetched_version_is_newer(
-        release_channel: ReleaseChannel,
-        app_commit_sha: Result<Option<String>>,
+    /// Several fork builds can share one Cargo version, so a release is identified
+    /// by the commit in its tag. Any release built from a different commit than the
+    /// installed one counts as newer.
+    fn check_if_release_is_newer(
+        app_commit_sha: Option<&AppCommitSha>,
         installed_version: Version,
-        fetched_version: String,
+        release_tag: &str,
     ) -> Result<Option<Version>> {
-        let fetched_version = fetched_version.parse::<Version>()?;
+        let release_version = release_tag_version(release_tag)?;
 
-        match release_channel {
-            ReleaseChannel::Nightly => {
-                let fetched_sha = fetched_version.build.as_str().rsplit('.').next();
-                let is_newer = app_commit_sha
-                    .ok()
-                    .flatten()
-                    .is_none_or(|sha| fetched_sha != Some(sha.as_str()));
-                Ok(is_newer.then_some(fetched_version))
+        let is_newer = match (app_commit_sha, release_tag_commit(release_tag)) {
+            (Some(app_commit_sha), Some(release_commit)) => {
+                app_commit_sha.short() != release_commit
             }
-            _ => Ok(Self::check_if_fetched_version_is_newer_non_nightly(
-                installed_version,
-                fetched_version,
-            )),
-        }
-    }
+            _ => {
+                let release_numbers = (
+                    release_version.major,
+                    release_version.minor,
+                    release_version.patch,
+                );
+                let installed_numbers = (
+                    installed_version.major,
+                    installed_version.minor,
+                    installed_version.patch,
+                );
+                release_numbers > installed_numbers
+            }
+        };
 
-    fn check_if_fetched_version_is_newer_non_nightly(
-        mut installed_version: Version,
-        fetched_version: Version,
-    ) -> Option<Version> {
-        // For non-nightly releases, ignore build and pre-release fields as they're not provided by our endpoints right now.
-        installed_version.pre = semver::Prerelease::EMPTY;
-        installed_version.build = semver::BuildMetadata::EMPTY;
-        (fetched_version > installed_version).then_some(fetched_version)
+        Ok(is_newer.then_some(release_version))
     }
 }
 
@@ -685,25 +710,22 @@ mod tests {
 
             let current_version = semver::Version::new(0, 100, 0);
             release_channel::init_test(current_version, ReleaseChannel::Stable, cx);
+            AppCommitSha::set_global(AppCommitSha::new("aaaaaaa1111111".to_string()), cx);
 
             let release_available = Arc::clone(&release_available);
             let fake_client_http = FakeHttpClient::create(move |req| {
                 let release_available = release_available.load(atomic::Ordering::Relaxed);
                 async move {
-                    let (status, body) = if req.uri().path() == "/releases/stable/latest/asset" {
-                        if release_available {
-                            (
-                                200,
-                                r#"{"version":"0.100.1","url":"https://test.example/new-download"}"#,
-                            )
+                    let releases_path = format!("/repos/{RELEASES_REPOSITORY}/releases");
+                    let (status, body) = if req.uri().path() == releases_path {
+                        let tag = if release_available {
+                            "v0.100.0-gbbbbbbb"
                         } else {
-                            (
-                                200,
-                                r#"{"version":"0.100.0","url":"https://test.example/old-download"}"#,
-                            )
-                        }
+                            "v0.100.0-gaaaaaaa"
+                        };
+                        (200, releases_response(tag))
                     } else {
-                        (404, "")
+                        (404, String::new())
                     };
                     Ok(Response::builder().status(status).body(body.into())?)
                 }
@@ -734,86 +756,89 @@ mod tests {
             }
         }
         let status = auto_updater.read_with(cx, |updater, _| updater.status());
+        let AutoUpdateStatus::Available {
+            version,
+            release_url,
+        } = status
+        else {
+            panic!("expected an available update, got {status:?}");
+        };
+        assert_eq!(version.to_string(), "0.100.0-gbbbbbbb");
         assert_eq!(
-            status,
-            AutoUpdateStatus::Available {
-                version: semver::Version::new(0, 100, 1),
-            }
+            release_url,
+            format!("https://github.com/{RELEASES_REPOSITORY}/releases/tag/v0.100.0-gbbbbbbb")
         );
     }
 
-    #[test]
-    fn test_stable_does_not_update_when_fetched_version_is_not_higher() {
-        let newer_version = AutoUpdater::check_if_fetched_version_is_newer(
-            ReleaseChannel::Stable,
-            Ok(Some("a".to_string())),
+    fn releases_response(tag: &str) -> String {
+        serde_json::json!([{
+            "tag_name": tag,
+            "prerelease": false,
+            "assets": [{ "name": "Zed-x86_64.exe", "browser_download_url": "https://test.example" }],
+            "tarball_url": "https://test.example/tarball",
+            "zipball_url": "https://test.example/zipball",
+        }])
+        .to_string()
+    }
+
+    fn is_newer(installed_commit: Option<&str>, release_tag: &str) -> bool {
+        let installed_commit = installed_commit.map(|commit| AppCommitSha::new(commit.to_string()));
+        AutoUpdater::check_if_release_is_newer(
+            installed_commit.as_ref(),
             semver::Version::new(1, 0, 0),
-            semver::Version::new(1, 0, 0).to_string(),
-        );
-
-        assert_eq!(newer_version.unwrap(), None);
+            release_tag,
+        )
+        .expect("release tag should parse")
+        .is_some()
     }
 
     #[test]
-    fn test_stable_does_update_when_fetched_version_is_higher() {
-        let fetched_version = semver::Version::new(1, 0, 1);
-
-        let newer_version = AutoUpdater::check_if_fetched_version_is_newer(
-            ReleaseChannel::Stable,
-            Ok(Some("a".to_string())),
-            semver::Version::new(1, 0, 0),
-            fetched_version.to_string(),
-        );
-
-        assert_eq!(newer_version.unwrap(), Some(fetched_version));
+    fn test_release_from_installed_commit_is_not_newer() {
+        assert!(!is_newer(Some("0123456789abcdef"), "v1.0.0-g0123456"));
     }
 
     #[test]
-    fn test_nightly_does_not_update_when_fetched_sha_is_same() {
-        let mut installed_version = semver::Version::new(1, 0, 0);
-        installed_version.build = semver::BuildMetadata::new("a").unwrap();
-
-        let newer_version = AutoUpdater::check_if_fetched_version_is_newer(
-            ReleaseChannel::Nightly,
-            Ok(Some("a".to_string())),
-            installed_version,
-            "1.0.0+a".to_string(),
-        );
-
-        assert_eq!(newer_version.unwrap(), None);
+    fn test_release_from_another_commit_is_newer_even_with_same_version() {
+        assert!(is_newer(Some("0123456789abcdef"), "v1.0.0-gfedcba9"));
     }
 
     #[test]
-    fn test_nightly_does_update_when_fetched_sha_is_not_same() {
-        let fetched_version = "1.0.0+b".to_string();
+    fn test_versions_are_compared_when_installed_commit_is_unknown() {
+        assert!(!is_newer(None, "v1.0.0-g0123456"));
+        assert!(is_newer(None, "v1.0.1-g0123456"));
+    }
 
-        let newer_version = AutoUpdater::check_if_fetched_version_is_newer(
-            ReleaseChannel::Nightly,
-            Ok(Some("a".to_string())),
-            semver::Version::new(1, 0, 0),
-            fetched_version.clone(),
-        );
+    #[test]
+    fn test_release_tag_round_trips_through_version_and_commit() {
+        let commit = AppCommitSha::new("0123456789abcdef".to_string());
+        let installed_version: Version = "1.2.3+stable.45.0123456789abcdef"
+            .parse()
+            .expect("version should parse");
+        let tag = release_tag(&installed_version, &commit);
 
+        assert_eq!(tag, "v1.2.3-g0123456");
+        assert_eq!(release_tag_commit(&tag), Some("0123456"));
         assert_eq!(
-            newer_version.unwrap(),
-            Some(fetched_version.parse().unwrap())
+            release_tag_version(&tag)
+                .expect("release tag should parse")
+                .to_string(),
+            "1.2.3-g0123456"
         );
     }
 
     #[test]
-    fn test_nightly_does_update_when_installed_versions_sha_cannot_be_retrieved() {
-        let fetched_version = "1.0.0+a".to_string();
-
-        let newer_version = AutoUpdater::check_if_fetched_version_is_newer(
-            ReleaseChannel::Nightly,
-            Ok(None),
-            semver::Version::new(1, 0, 0),
-            fetched_version.clone(),
-        );
-
+    fn test_release_asset_names_match_bundle_scripts() {
         assert_eq!(
-            newer_version.unwrap(),
-            Some(fetched_version.parse().unwrap())
+            release_asset_name("zed-remote-server", "linux", "x86_64"),
+            "zed-remote-server-linux-x86_64.gz"
+        );
+        assert_eq!(
+            release_asset_name("zed-remote-server", "macos", "aarch64"),
+            "zed-remote-server-macos-aarch64.gz"
+        );
+        assert_eq!(
+            release_asset_name("zed-remote-server", "windows", "x86_64"),
+            "zed-remote-server-windows-x86_64.zip"
         );
     }
 }

@@ -1232,8 +1232,8 @@ impl TitleBar {
     }
 
     pub fn render_user_menu_button(&mut self, cx: &mut Context<Self>) -> impl Element {
-        let available_version = self.update_version.read(cx).available_version();
-        let show_update_button = available_version.is_some();
+        let available_update = self.update_version.read(cx).available_update();
+        let show_update_button = available_update.is_some();
 
         let user_store = self.user_store.clone();
         let workspace = self.workspace.clone();
@@ -1259,7 +1259,9 @@ impl TitleBar {
             .collect();
 
         let show_user_picture = TitleBarSettings::get_global(cx).show_user_picture;
-        let update_notice = available_version.as_ref().map(update_available_label);
+        let update_notice = available_update
+            .as_ref()
+            .map(|(version, _)| update_available_label(version));
 
         let trigger = if is_signed_in && show_user_picture {
             let avatar = user_avatar.map(|avatar| Avatar::new(avatar)).map(|avatar| {
@@ -1288,7 +1290,7 @@ impl TitleBar {
                             })
                             .children(avatar),
                     ),
-                update_notice.clone(),
+                update_notice,
             )
         } else {
             let menu_icon = if show_update_button {
@@ -1346,24 +1348,27 @@ impl TitleBar {
                         )
                         .separator()
                     })
-                    .when_some(available_version.clone(), |this, available_version| {
-                        this.custom_entry(
-                            move |_window, _cx| {
-                                h_flex()
-                                    .w_full()
-                                    .justify_between()
-                                    .child(
-                                        Label::new(update_available_label(&available_version))
-                                            .color(Color::Accent),
-                                    )
-                                    .into_any_element()
-                            },
-                            move |_, cx| {
-                                auto_update::view_release_notes(&auto_update::ViewReleaseNotes, cx);
-                            },
-                        )
-                        .separator()
-                    })
+                    .when_some(
+                        available_update.clone(),
+                        |this, (available_version, release_url)| {
+                            this.custom_entry(
+                                move |_window, _cx| {
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .child(
+                                            Label::new(update_available_label(&available_version))
+                                                .color(Color::Accent),
+                                        )
+                                        .into_any_element()
+                                },
+                                move |_, cx| {
+                                    cx.open_url(&release_url);
+                                },
+                            )
+                            .separator()
+                        },
+                    )
                     .when(is_signed_in, |this| {
                         let mut this = this.header("Organization");
 
