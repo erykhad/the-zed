@@ -4130,7 +4130,7 @@ fn search_and_files_page() -> SettingsPage {
 }
 
 fn window_and_layout_page() -> SettingsPage {
-    fn status_bar_section() -> [SettingsPageItem; 13] {
+    fn status_bar_section() -> [SettingsPageItem; 14] {
         [
             SettingsPageItem::SectionHeader("Status Bar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -4374,6 +4374,29 @@ fn window_and_layout_page() -> SettingsPage {
                             .status_bar
                             .get_or_insert_default()
                             .show_active_file = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Claude Code Usage",
+                description: "Show Claude Code plan usage in the status bar. Sends your Claude Code access token to api.anthropic.com.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("status_bar.claude_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .claude_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .claude_usage_button = value;
                     },
                 }),
                 metadata: None,

@@ -591,6 +591,12 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: true
     pub pending_keystrokes_indicator: Option<bool>,
+    /// Whether to show Claude Code plan usage in the status bar.
+    /// When shown, Zed reads your Claude Code login and sends its access token to
+    /// api.anthropic.com to fetch your usage. Nothing is shown if you are not signed in.
+    ///
+    /// Default: true
+    pub claude_usage_button: Option<bool>,
 }
 
 #[derive(

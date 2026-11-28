@@ -4336,6 +4336,11 @@ impl AcpThread {
         self.ui_scroll_position = position;
     }
 
+    /// Metadata that the agent attached to its usage reports.
+    pub fn usage_meta(&self) -> Option<&acp_v2::Meta> {
+        self.usage_meta.as_ref()
+    }
+
     pub fn connection(&self) -> &Rc<dyn AgentConnection> {
         &self.connection
     }
