@@ -1,0 +1,245 @@
+# Builds installers and remote servers, then publishes them as a GitHub release.
+# The app's updater and remote development (crates/auto_update) depend on the
+# release tag format `v<version>-g<7 character SHA>` and on the asset file names.
+name: fork_release
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: '1'
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  determine_tag:
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        clean: false
+    - id: compute-tag
+      name: Compute release tag
+      run: |
+        version="$(script/get-crate-version zed)"
+        tag="v${version}-g${GITHUB_SHA::7}"
+        if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $tag already exists. Push a new commit, or delete that release and its tag." >&2
+            exit 1
+        fi
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      env:
+        GH_TOKEN: ${{ github.token }}
+    outputs:
+      tag: ${{ steps.compute-tag.outputs.tag }}
+    timeout-minutes: 15
+  bundle_windows_x86_64:
+    needs:
+    - determine_tag
+    runs-on: windows-2022
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      ZED_RELEASES_REPOSITORY: ${{ github.repository }}
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        clean: false
+    - name: Set up sccache
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+    - name: Set stable release channel
+      run: '"stable" | Set-Content -Path "crates/zed/RELEASE_CHANNEL"'
+      shell: pwsh
+    - name: Bundle
+      run: script/bundle-windows.ps1 -Architecture x86_64
+      shell: pwsh
+    - name: Upload Zed-x86_64.exe
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: Zed-x86_64.exe
+        path: target/Zed-x86_64.exe
+        if-no-files-found: error
+    - name: Upload zed-remote-server-windows-x86_64.zip
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: zed-remote-server-windows-x86_64.zip
+        path: target/zed-remote-server-windows-x86_64.zip
+        if-no-files-found: error
+    timeout-minutes: 300
+  bundle_linux_x86_64:
+    needs:
+    - determine_tag
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      ZED_RELEASES_REPOSITORY: ${{ github.repository }}
+      CC: clang-18
+      CXX: clang++-18
+      LLD: /usr/bin/ld.lld-18
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        clean: false
+    - name: Set up sccache
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+    - name: Set stable release channel
+      run: echo stable > crates/zed/RELEASE_CHANNEL
+    - name: Free disk space
+      run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+    - name: Install Linux dependencies
+      run: ./script/linux
+    - name: Download WASI SDK
+      run: ./script/download-wasi-sdk
+    # Ubuntu 22.04 keeps the required glibc version low, but its own clang is
+    # too old to build webrtc-sys.
+    - name: Install clang 18
+      run: |
+        sudo curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc
+        echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-18.list
+        sudo apt-get update
+        sudo apt-get install -y clang-18 lld-18
+    - name: Bundle
+      run: ./script/bundle-linux --skip-sentry
+    - name: Upload zed-linux-x86_64.tar.gz
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: zed-linux-x86_64.tar.gz
+        path: target/release/zed-linux-x86_64.tar.gz
+        if-no-files-found: error
+    - name: Upload zed-remote-server-linux-x86_64.gz
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: zed-remote-server-linux-x86_64.gz
+        path: target/zed-remote-server-linux-x86_64.gz
+        if-no-files-found: error
+    timeout-minutes: 300
+  bundle_linux_aarch64:
+    needs:
+    - determine_tag
+    runs-on: ubuntu-22.04-arm
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      ZED_RELEASES_REPOSITORY: ${{ github.repository }}
+      CC: clang-18
+      CXX: clang++-18
+      LLD: /usr/bin/ld.lld-18
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        clean: false
+    - name: Set up sccache
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+    - name: Set stable release channel
+      run: echo stable > crates/zed/RELEASE_CHANNEL
+    - name: Free disk space
+      run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+    - name: Install Linux dependencies
+      run: ./script/linux
+    - name: Download WASI SDK
+      run: ./script/download-wasi-sdk
+    # Ubuntu 22.04 keeps the required glibc version low, but its own clang is
+    # too old to build webrtc-sys.
+    - name: Install clang 18
+      run: |
+        sudo curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc
+        echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-18.list
+        sudo apt-get update
+        sudo apt-get install -y clang-18 lld-18
+    - name: Bundle
+      run: ./script/bundle-linux --skip-sentry
+    - name: Upload zed-linux-aarch64.tar.gz
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: zed-linux-aarch64.tar.gz
+        path: target/release/zed-linux-aarch64.tar.gz
+        if-no-files-found: error
+    - name: Upload zed-remote-server-linux-aarch64.gz
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: zed-remote-server-linux-aarch64.gz
+        path: target/zed-remote-server-linux-aarch64.gz
+        if-no-files-found: error
+    timeout-minutes: 300
+  bundle_mac_aarch64:
+    needs:
+    - determine_tag
+    runs-on: macos-26
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      ZED_RELEASES_REPOSITORY: ${{ github.repository }}
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        clean: false
+    - name: Set up sccache
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+    - name: Set stable release channel
+      run: echo stable > crates/zed/RELEASE_CHANNEL
+    - name: Set up Node
+      uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4
+      with:
+        node-version: '24'
+        check-latest: true
+        package-manager-cache: false
+    - name: Bundle
+      run: ./script/bundle-mac aarch64-apple-darwin
+    - name: Upload Zed-aarch64.dmg
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: Zed-aarch64.dmg
+        path: target/aarch64-apple-darwin/release/Zed-aarch64.dmg
+        if-no-files-found: error
+    - name: Upload zed-remote-server-macos-aarch64.gz
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: zed-remote-server-macos-aarch64.gz
+        path: target/zed-remote-server-macos-aarch64.gz
+        if-no-files-found: error
+    timeout-minutes: 300
+  publish:
+    needs:
+    - determine_tag
+    - bundle_windows_x86_64
+    - bundle_linux_x86_64
+    - bundle_linux_aarch64
+    - bundle_mac_aarch64
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - name: Download artifacts
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        path: release-artifacts
+    # `gh release create` keeps the release a draft until every asset is uploaded,
+    # so the app never sees a partial one.
+    - name: Create release
+      run: |
+        gh release create "$TAG" release-artifacts/*/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes \
+            --latest
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ needs.determine_tag.outputs.tag }}
+    timeout-minutes: 30
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash -euxo pipefail {0}

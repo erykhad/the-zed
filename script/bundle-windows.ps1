@@ -40,8 +40,16 @@ function Get-VSArch {
     }
 }
 
+# The edition differs between machines (GitHub-hosted runners have Enterprise),
+# so ask vswhere instead of assuming an install path.
+$vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vsInstallPath = & $vsWhere -latest -products * -version "[17.0,18.0)" -property installationPath
+if (-not $vsInstallPath) {
+    throw "Visual Studio 2022 was not found"
+}
+
 Push-Location
-& "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\Launch-VsDevShell.ps1" -Arch (Get-VSArch -Arch $Architecture) -HostArch (Get-VSArch -Arch $OSArchitecture)
+& "$vsInstallPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch (Get-VSArch -Arch $Architecture) -HostArch (Get-VSArch -Arch $OSArchitecture)
 Pop-Location
 
 $target = "$Architecture-pc-windows-msvc"

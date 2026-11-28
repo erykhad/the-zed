@@ -77,6 +77,7 @@ impl UpdateVersion {
             AutoUpdateStatus::Idle => AutoUpdateStatus::Checking,
             AutoUpdateStatus::Checking => AutoUpdateStatus::Available {
                 version: Version::new(1, 99, 0),
+                release_url: "https://github.com".to_string(),
             },
             AutoUpdateStatus::Available { .. } => AutoUpdateStatus::Errored {
                 error: Arc::new(anyhow!("Network timeout")),
@@ -91,9 +92,13 @@ impl UpdateVersion {
         cx.notify()
     }
 
-    pub fn available_version(&self) -> Option<Version> {
+    /// The newer version and the URL of its release page, if one is available.
+    pub fn available_update(&self) -> Option<(Version, String)> {
         match &self.status {
-            AutoUpdateStatus::Available { version } => Some(version.clone()),
+            AutoUpdateStatus::Available {
+                version,
+                release_url,
+            } => Some((version.clone(), release_url.clone())),
             _ => None,
         }
     }

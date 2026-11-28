@@ -16,14 +16,13 @@ doctest = false
 anyhow.workspace = true
 client.workspace = true
 futures-lite.workspace = true
+github_releases.workspace = true
 gpui.workspace = true
 http_client.workspace = true
 log.workspace = true
 paths.workspace = true
 release_channel.workspace = true
 semver.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 settings.workspace = true
 smol.workspace = true
 tempfile.workspace = true
@@ -33,4 +32,5 @@ workspace.workspace = true
 ctor.workspace = true
 clock= { workspace = true, "features" = ["test-support"] }
 gpui = { workspace = true, "features" = ["test-support"] }
+serde_json.workspace = true
 zlog.workspace = true
