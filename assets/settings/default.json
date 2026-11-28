@@ -635,7 +635,7 @@
     // Whether to show the user menu in the titlebar.
     "show_user_menu": true,
     // Whether to show the sign in button in the titlebar.
-    "show_sign_in": true,
+    "show_sign_in": false,
     // Whether to show the menus in the titlebar.
     "show_menus": false,
     // Whether to open the menus in the titlebar on hover.
@@ -1308,8 +1308,6 @@
       // 0 is not a valid threshold.
       "threshold": "90%",
     },
-    // When enabled, show voting thumbs for feedback on agent edits.
-    "enable_feedback": true,
     "default_profile": "write",
     "profiles": {
       "write": {
@@ -1731,12 +1729,7 @@
   //
   // Default: true
   "word_diff_enabled": true,
-  // Control what info is collected by Zed.
   "telemetry": {
-    // Send debug info like crash reports.
-    "diagnostics": true,
-    // Send anonymized usage data like what languages you're using Zed with.
-    "metrics": true,
     // Allow sending requests to Anthropic models that cannot be offered with
     // Zero Data Retention
     "anthropic_retention": false,
@@ -1745,8 +1738,9 @@
   //
   // Default: false
   "disable_ai": false,
-  // Automatically update Zed. This setting may be ignored on Linux if
-  // installed through a package manager.
+  // Whether to periodically check for a newer Zed version. Updates are not
+  // downloaded or installed. This setting may be ignored on Linux if installed
+  // through a package manager.
   "auto_update": true,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
@@ -2047,14 +2041,6 @@
     "mercury": {
       "prediction_debounce": 0,
     },
-    // Controls whether Zed may collect training data when using Zed's Edit Predictions.
-    // Data is only captured when the project is detected as open source.
-    // Possible values:
-    //   - "default": use the preference previously set via the status-bar toggle,
-    //     or false if no preference has been stored.
-    //   - "yes": allow data collection for files in open-source projects.
-    //   - "no": never allow data collection.
-    "allow_data_collection": "default",
   },
   // Settings specific to journaling
   "journal": {

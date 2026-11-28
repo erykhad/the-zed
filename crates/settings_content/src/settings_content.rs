@@ -214,7 +214,8 @@ pub struct SettingsContent {
     /// Configuration of audio in Zed.
     pub audio: Option<AudioSettingsContent>,
 
-    /// Whether or not to automatically check for updates.
+    /// Whether to periodically check for a newer version of Zed. Updates are
+    /// not downloaded or installed.
     ///
     /// Default: true
     pub auto_update: Option<bool>,
@@ -301,8 +302,9 @@ pub struct SettingsContent {
 
     /// Configuration for session-related features
     pub session: Option<SessionSettingsContent>,
-    /// Control what info is collected by Zed.
-    pub telemetry: Option<TelemetrySettingsContent>,
+    /// Data retention preferences. The `telemetry` key is kept so existing
+    /// settings files keep working.
+    pub telemetry: Option<DataRetentionSettingsContent>,
 
     /// Configuration of the terminal in Zed.
     pub terminal: Option<TerminalSettingsContent>,
@@ -605,18 +607,9 @@ impl From<Option<String>> for AudioOutputDeviceName {
     }
 }
 
-/// Control what info is collected by Zed.
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Debug, MergeFrom)]
-pub struct TelemetrySettingsContent {
-    /// Send debug info like crash reports.
-    ///
-    /// Default: true
-    pub diagnostics: Option<bool>,
-    /// Send anonymized usage data like what languages you're using Zed with.
-    ///
-    /// Default: true
-    pub metrics: Option<bool>,
+pub struct DataRetentionSettingsContent {
     /// Allow sending requests to Anthropic models that cannot be offered with
     /// Zero Data Retention.
     ///
@@ -624,11 +617,9 @@ pub struct TelemetrySettingsContent {
     pub anthropic_retention: Option<bool>,
 }
 
-impl Default for TelemetrySettingsContent {
+impl Default for DataRetentionSettingsContent {
     fn default() -> Self {
         Self {
-            diagnostics: Some(true),
-            metrics: Some(true),
             anthropic_retention: Some(false),
         }
     }

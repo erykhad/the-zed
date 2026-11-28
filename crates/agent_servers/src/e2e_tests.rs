@@ -560,7 +560,6 @@ mod tests {
         thread.update(cx, |thread, cx| {
             cx.emit(AcpThreadEvent::Stopped {
                 activity_generation: thread.activity_generation(),
-                activity_duration: None,
                 stop_reason: Some(acp_v2::StopReason::EndTurn),
             });
             thread

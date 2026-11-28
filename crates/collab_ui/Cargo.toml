@@ -51,7 +51,6 @@ serde_json.workspace = true
 settings.workspace = true
 smallvec.workspace = true
 smol.workspace = true
-telemetry.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 title_bar.workspace = true

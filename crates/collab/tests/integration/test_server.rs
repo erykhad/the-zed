@@ -6,7 +6,6 @@ use client::{
     self, ChannelId, Client, Connection, Credentials, EstablishConnectionError, UserStore,
     proto::PeerId,
 };
-use clock::FakeSystemClock;
 use collab::services::{FakeUserService, NewUserParams};
 use collab::{
     AppState, Config,
@@ -185,8 +184,6 @@ impl TestServer {
             release_channel::init(semver::Version::new(0, 0, 0), cx);
         });
 
-        let clock = Arc::new(FakeSystemClock::new());
-
         let user_id = if let Ok(Some(user)) = self
             .app_state
             .user_service
@@ -253,7 +250,7 @@ impl TestServer {
         });
 
         let client_name = name.to_string();
-        let client = cx.update(|cx| Client::new(clock, http.clone(), cx));
+        let client = cx.update(|cx| Client::new(http.clone(), cx));
         let server = self.server.clone();
         let user_service = self.app_state.user_service.clone();
         let connection_killers = self.connection_killers.clone();

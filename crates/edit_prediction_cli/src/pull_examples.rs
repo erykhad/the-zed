@@ -1,4 +1,5 @@
 use anyhow::{Context as _, Result};
+use edit_prediction::EditPredictionRating;
 use flate2::read::GzDecoder;
 use gpui::BackgroundExecutor;
 use http_client::{AsyncBody, HttpClient, Method, Request};
@@ -10,7 +11,6 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
-use telemetry_events::EditPredictionRating;
 
 use zeta_prompt::{Zeta2PromptInput, ZetaFormat, excerpt_range_for_format};
 

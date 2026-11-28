@@ -2,8 +2,7 @@ use auto_update::{AutoUpdater, release_notes_url};
 use db::kvp::Dismissable;
 use editor::{Editor, MultiBuffer};
 use gpui::{
-    App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, TaskExt, Window, actions,
-    prelude::*,
+    App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Window, actions, prelude::*,
 };
 use markdown_preview::markdown_preview_view::{MarkdownPreviewMode, MarkdownPreviewView};
 use project::DisableAiSettings;
@@ -33,7 +32,6 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
-    notify_if_app_was_updated(cx);
     cx.observe_new(|workspace: &mut Workspace, _window, cx| {
         workspace.register_action(|workspace, _: &ViewReleaseNotesLocally, window, cx| {
             view_release_notes_locally(workspace, window, cx);
@@ -273,7 +271,6 @@ impl Render for AnnouncementToastNotification {
             .primary_on_click(cx.listener({
                 let url = self.content.primary_action_url.clone();
                 move |this, _, _window, cx| {
-                    telemetry::event!("Delta Announcement Main Click");
                     cx.open_url(&url);
                     this.dismiss(cx);
                 }
@@ -281,12 +278,10 @@ impl Render for AnnouncementToastNotification {
             .secondary_on_click(cx.listener({
                 let url = self.content.secondary_action_url.clone();
                 move |_, _, _window, cx| {
-                    telemetry::event!("Delta Announcement Secondary Click");
                     cx.open_url(&url);
                 }
             }))
             .dismiss_on_click(cx.listener(|this, _, _window, cx| {
-                telemetry::event!("Delta Announcement Dismiss");
                 this.dismiss(cx);
             }));
 
@@ -339,35 +334,4 @@ fn show_update_notification(cx: &mut App) {
             },
         );
     }
-}
-
-/// Shows a notification across all workspaces if an update was previously automatically installed
-/// and this notification had not yet been shown.
-pub fn notify_if_app_was_updated(cx: &mut App) {
-    let Some(updater) = AutoUpdater::get(cx) else {
-        return;
-    };
-
-    if let ReleaseChannel::Nightly = ReleaseChannel::global(cx) {
-        return;
-    }
-
-    let should_show_notification = updater.read(cx).should_show_update_notification(cx);
-
-    cx.spawn(async move |cx| {
-        let should_show_notification = should_show_notification.await?;
-
-        if should_show_notification {
-            cx.update(|cx| {
-                show_update_notification(cx);
-                updater.update(cx, |updater, cx| {
-                    updater
-                        .set_should_show_update_notification(false, cx)
-                        .detach_and_log_err(cx);
-                });
-            });
-        }
-        anyhow::Ok(())
-    })
-    .detach();
 }

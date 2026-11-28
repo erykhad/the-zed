@@ -1,75 +1,59 @@
 ---
 title: Telemetry
-description: "What data Zed collects and how to control telemetry settings."
+description: "Zed does not collect or upload telemetry."
 ---
 
 # Telemetry in Zed
 
-Zed collects anonymous telemetry to understand usage patterns and diagnose issues.
+Zed does not collect or upload usage metrics, crash reports, hang reports, or
+AI feedback.
 
-Telemetry falls into two categories:
+## Settings {#settings}
 
-- **Client-side**: Usage metrics and crash reports. You can disable these in settings.
-- **Server-side**: Collected when using hosted services like AI or Collaboration. Required for these features to function.
-
-## Configuring Telemetry Settings
-
-You have full control over what data is sent out by Zed.
-To enable or disable some or all telemetry types, open Settings ({#kb zed::OpenSettings}) and search for "telemetry", or add the following to your settings file:
+The `telemetry` section has one option. Open the Settings Editor with
+{#kb zed::OpenSettings} and search for "Anthropic Data Retention", or add this
+to your settings.json:
 
 ```json [settings]
-"telemetry": {
-    "diagnostics": false,
-    "metrics": false
-},
+{
+  "telemetry": {
+    "anthropic_retention": false
+  }
+}
 ```
 
-## Dataflow
+`anthropic_retention` defaults to `false` and controls whether requests may go
+to Anthropic models that cannot be offered with Zero Data Retention. It is not
+a usage report.
 
-Telemetry is sent from the application to our servers every 5 minutes (or when 50 events accumulate), then routed to the appropriate service. We currently use:
+## What Still Leaves Your Machine {#network}
 
-- [Sentry](https://sentry.io): Crash-monitoring service - stores diagnostic events
-- [Snowflake](https://snowflake.com): Data warehouse - stores both diagnostic and metric events
-- [Hex](https://www.hex.tech): Dashboards and data exploration - accesses data stored in Snowflake
-- [Amplitude](https://www.amplitude.com): Dashboards and data exploration - accesses data stored in Snowflake
+Signing in, collaboration, and requests to a model provider you configure
+contact those services. A random `system_id` is sent with sign-in and hosted
+model tokens so your account can tell machines apart.
 
-## Types of Telemetry
+When `auto_update` is on, Zed checks its release server for a newer version. It
+does not download or install updates. A dot on the user menu shows the
+available version.
 
-### Diagnostics
+When you use Zed's hosted edit predictions, Zed tells the service which
+predictions you accepted or rejected. These reports include the prediction's
+request ID, the rejection reason, and timing, but no code.
 
-Crash reports consist of a [minidump](https://learn.microsoft.com/en-us/windows/win32/debug/minidump-files) and debug metadata. Reports are sent on the next launch after a crash, allowing Zed to identify and fix issues without requiring you to file a bug report.
+## Crash Reports {#crash-reports}
 
-You can inspect what data is sent in the `CrashInfo` struct in [crates/crashes/src/crashes.rs](https://github.com/zed-industries/zed/blob/main/crates/crashes/src/crashes.rs). See also: [Debugging Crashes](./development/debugging-crashes.md).
+When Zed crashes, it writes a minidump and a metadata file to your logs folder.
+These files stay on your machine. See
+[Debugging Crashes](./development/debugging-crashes.md).
 
-### Client-Side Metrics
+## Server-Side Metadata {#server-side-metrics}
 
-Client-side telemetry includes:
+Hosted AI and collaboration record the metadata those services need to run,
+such as token counts for rate limits and billing. Prompts and code are not
+stored for that billing record.
 
-- File extensions of opened files
-- Features and tools used within the editor
-- Project statistics (e.g., number of files)
-- Frameworks detected in your projects
+## Zed Business {#zed-business}
 
-This data does not include your code or sensitive project details. Events are sent over HTTPS and rate-limited.
-
-Usage data is tied to a random telemetry ID. If you've authenticated, this ID may be linked to your email so Zed can analyze patterns over time and reach out for feedback.
-
-To audit what Zed has reported, run {#action zed::OpenTelemetryLog} from the command palette or click `Help > View Telemetry Log`.
-
-For the full list of event types, see the `Event` enum in [telemetry_events.rs](https://github.com/zed-industries/zed/blob/main/crates/telemetry_events/src/telemetry_events.rs).
-
-### Server-Side Metrics
-
-When using Zed's hosted services, we collect metadata for rate limiting and billing (e.g., token usage). Zed does not store your prompts or code unless you explicitly share feedback or opt into Edit Prediction training data collection.
-
-For details on AI request paths and opt-in data sharing, see [AI Privacy](./ai/privacy-and-security.md) and [Feedback and Training Data](./ai/ai-improvement.md).
-
-## Zed Business
-
-Administrators on Zed Business can enforce a no-sharing policy org-wide; members can't opt into [Edit Prediction training data sharing](./ai/ai-improvement.md#edit-predictions) or [AI feedback ratings](./ai/ai-improvement.md#ai-feedback-with-ratings). See [Data Sharing](./business/admin-controls.md#data-sharing) in Admin Controls.
-
-<!-- TODO: link to telemetry org-wide disable control once it ships (currently planned for a future release) -->
-
-## Concerns and Questions
-
-If you have concerns about telemetry, you can [open an issue](https://github.com/zed-industries/zed/issues/new/choose) or email hi@zed.dev.
+Zed does not send AI feedback or Edit Prediction training data, so Zed Business
+data-sharing policies have nothing to restrict. See
+[Data Sharing](./business/admin-controls.md#data-sharing).

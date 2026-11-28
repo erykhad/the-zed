@@ -109,37 +109,6 @@ pub struct SystemSettings {
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub struct SubmitAgentThreadFeedbackBody {
-    pub organization_id: OrganizationId,
-    pub agent: String,
-    pub session_id: String,
-    pub parent_session_id: Option<String>,
-    pub rating: String,
-    pub thread: serde_json::Value,
-}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub struct SubmitAgentThreadFeedbackCommentsBody {
-    pub organization_id: OrganizationId,
-    pub agent: String,
-    pub session_id: String,
-    pub comments: String,
-    pub thread: serde_json::Value,
-}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub struct SubmitEditPredictionFeedbackBody {
-    pub organization_id: OrganizationId,
-    pub request_id: String,
-    pub rating: String,
-    pub inputs: serde_json::Value,
-    pub output: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_output: Option<String>,
-    pub feedback: String,
-}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct SettledEditPrediction {
     pub request_id: String,
 

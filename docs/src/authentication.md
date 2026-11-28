@@ -16,7 +16,7 @@ Signing in to Zed is not required. You can use most features you'd expect in a c
 
 Zed uses GitHub's OAuth flow to authenticate users, requiring only the `read:user` GitHub scope, which grants read-only access to your GitHub profile information.
 
-1. Open Zed and click the `Sign In` button in the top-right corner of the window, or run the {#action client::SignIn} command from the command palette (`cmd-shift-p` on macOS or `ctrl-shift-p` on Windows/Linux).
+1. Open the command palette (`cmd-shift-p` on macOS or `ctrl-shift-p` on Windows/Linux) and run {#action client::SignIn}. The title-bar Sign In button is hidden by default. Set `title_bar.show_sign_in` to `true` if you want that button back.
 2. Your default web browser will open to the Zed sign-in page.
 3. Authenticate with your GitHub account when prompted.
 4. After successful authentication, your browser will display a confirmation, and you'll be automatically signed in to Zed.
@@ -36,7 +36,6 @@ Your Zed account's email address is the address provided by GitHub OAuth. If you
 
 Stripe is used for billing, and will use your Zed account's email address when starting a subscription. Changes to your Zed account email address do not currently update the email address used in Stripe. See [Updating Billing Information](./account/billing.md#updating-billing-info) for how to change this email address.
 
-## Hiding Sign In button from the interface
+## Title-bar Sign In button
 
-In case the Sign In feature is not used, it's possible to hide that from the interface by using the `show_sign_in` settings property.
-Refer to [Visual Customization page](./visual-customization.md) for more details.
+The Sign In button is hidden by default (`title_bar.show_sign_in` is `false`). Signing in from the command palette still works. To show the button, set `title_bar.show_sign_in` to `true`. See [Visual Customization](./visual-customization.md).

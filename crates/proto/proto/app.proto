@@ -19,7 +19,7 @@ message HideToast {
 // remote platform from connection setup and attaches it when reporting.
 message TelemetryEvent {
   uint64 project_id = 1;
-  // JSON-serialized telemetry_events::FlexibleEvent { event_type, event_properties }.
+  // JSON-serialized { event_type, event_properties }. This build ignores it.
   string event_json = 2;
 }
 

@@ -1,17 +1,19 @@
 ---
 title: Update Zed
-description: "Zed is designed to keep itself up to date automatically. You can always update this behavior in your settings."
+description: "Zed checks for new versions and lets you know when one is available."
 ---
 
 # Update Zed
 
-Zed is designed to keep itself up to date automatically. You can always update this behavior in your settings.
+Zed checks for new versions and lets you know when one is available. It does not download or install updates.
 
-## Auto-updates
+## Update checks
 
-By default, Zed checks for updates and installs them automatically the next time you restart the app. You’ll always be running the latest version with no extra steps.
+By default, Zed periodically checks its release server for a newer version. When one is available, a dot appears on the user menu in the title bar, and the menu shows the available version. Selecting it opens the release notes.
 
-If an update is available, Zed will download it in the background and apply it on restart.
+To update, download and install the new version yourself.
+
+To check right away, run {#action auto_update::Check} from the Command Palette.
 
 ## How to check your current version
 
@@ -21,6 +23,6 @@ Open the Command Palette (Cmd+Shift+P on macOS, Ctrl+Shift+P on Linux/Windows).
 
 Type and select {#action zed::About}. A modal will appear with your version information.
 
-## How to control update behavior
+## How to control update checks
 
-If you want to turn off auto-updates, open the Settings Editor (Cmd ,) and find `Auto Update` under General Settings.
+To turn off update checks, open the Settings Editor (Cmd ,) and find `Auto Update` under General Settings.

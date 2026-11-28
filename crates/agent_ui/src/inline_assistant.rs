@@ -1,6 +1,3 @@
-use language_models::provider::anthropic::telemetry::{
-    AnthropicCompletionType, AnthropicEventData, AnthropicEventType, report_anthropic_event,
-};
 use std::mem;
 use std::ops::Range;
 use std::sync::Arc;
@@ -401,28 +398,6 @@ impl InlineAssistant {
             let anchor_range = start..end;
 
             codegen_ranges.push(anchor_range);
-
-            if let Some(model) = LanguageModelRegistry::read_global(cx).inline_assistant_model() {
-                telemetry::event!(
-                    "Assistant Invoked",
-                    kind = "inline",
-                    phase = "invoked",
-                    model = model.telemetry_id(),
-                    model_provider = model.provider_id().to_string(),
-                    language_name = buffer.language().map(|language| language.name().to_proto())
-                );
-
-                report_anthropic_event(
-                    &model,
-                    AnthropicEventData {
-                        completion_type: AnthropicCompletionType::Editor,
-                        event: AnthropicEventType::Invoked,
-                        language_name: buffer.language().map(|language| language.name().to_proto()),
-                        message_id: None,
-                    },
-                    cx,
-                );
-            }
         }
 
         Some((codegen_ranges, newest_selection))
@@ -476,7 +451,6 @@ impl InlineAssistant {
                     self.prompt_history.clone(),
                     prompt_buffer.clone(),
                     codegen.clone(),
-                    session_id,
                     self.fs.clone(),
                     thread_store.clone(),
                     project.clone(),
@@ -975,60 +949,6 @@ impl InlineAssistant {
             }
 
             let active_alternative = assist.codegen.read(cx).active_alternative().clone();
-            if let Some(model) = LanguageModelRegistry::read_global(cx).inline_assistant_model() {
-                let language_name = assist.editor.upgrade().and_then(|editor| {
-                    let multibuffer = editor.read(cx).buffer().read(cx);
-                    let snapshot = multibuffer.snapshot(cx);
-                    let ranges =
-                        snapshot.range_to_buffer_ranges(assist.range.start..assist.range.end);
-                    ranges
-                        .first()
-                        .and_then(|(buffer, _, _)| buffer.language())
-                        .map(|language| language.name().0.to_string())
-                });
-
-                let codegen = assist.codegen.read(cx);
-                let session_id = codegen.session_id();
-                let message_id = active_alternative.read(cx).message_id.clone();
-                let model_telemetry_id = model.telemetry_id();
-                let model_provider_id = model.provider_id().to_string();
-
-                let (phase, event_type, anthropic_event_type) = if undo {
-                    (
-                        "rejected",
-                        "Assistant Response Rejected",
-                        AnthropicEventType::Reject,
-                    )
-                } else {
-                    (
-                        "accepted",
-                        "Assistant Response Accepted",
-                        AnthropicEventType::Accept,
-                    )
-                };
-
-                telemetry::event!(
-                    event_type,
-                    phase,
-                    session_id = session_id.to_string(),
-                    kind = "inline",
-                    model = model_telemetry_id,
-                    model_provider = model_provider_id,
-                    language_name = language_name,
-                    message_id = message_id.as_deref(),
-                );
-
-                report_anthropic_event(
-                    &model,
-                    AnthropicEventData {
-                        completion_type: AnthropicCompletionType::Editor,
-                        event: anthropic_event_type,
-                        language_name,
-                        message_id,
-                    },
-                    cx,
-                );
-            }
 
             if undo {
                 assist.codegen.update(cx, |codegen, cx| codegen.undo(cx));

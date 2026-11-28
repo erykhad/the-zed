@@ -534,7 +534,7 @@ Note that a save will be triggered when an unsaved tab is closed, even if this i
 
 ## Auto Update
 
-- Description: Whether or not to automatically check for updates.
+- Description: Whether to periodically check for a newer version of Zed. Updates are not downloaded or installed.
 - Setting: `auto_update`
 - Default: `true`
 
@@ -1063,16 +1063,14 @@ For the case of "open", regular selection behavior can be achieved by holding `a
 Other provider values are `"codestral"`, `"ollama"`, `"open_ai_compatible_api"`, and `"mercury"`.
 See [Other Providers](../ai/edit-prediction.md#other-providers) for setup.
 
-### Display and Data Collection {#edit-prediction-display-and-data-collection}
+### Display {#edit-prediction-display-and-data-collection}
 
 These settings belong inside the `edit_predictions` object.
 
 | Setting                 | Default     | Description                                                                                         |
 | ----------------------- | ----------- | --------------------------------------------------------------------------------------------------- |
 | `mode`                  | `"eager"`   | Use `"eager"` for inline predictions, or `"subtle"` to preview with a modifier key where supported. |
-| `allow_data_collection` | `"default"` | Training-data preference for Zed's edit predictions: `"default"`, `"yes"`, or `"no"`.               |
 
-`"default"` uses the preference saved from the status bar, or disabled if none is saved.
 `"yes"` opts in and `"no"` opts out, subject to account and organization policy.
 Only open-source projects are eligible.
 Other providers' data policies are not affected.
@@ -5509,41 +5507,19 @@ List of `integer` column numbers
 
 ## Telemetry
 
-- Description: Control what info is collected by Zed.
+- Description: Zed does not collect telemetry. The only option in this section is Anthropic retention.
 - Setting: `telemetry`
 - Default:
 
 ```json [settings]
 {
   "telemetry": {
-    "diagnostics": true,
-    "metrics": true,
     "anthropic_retention": false
   }
 }
 ```
 
 **Options**
-
-### Diagnostics
-
-- Description: Setting for sending debug-related data, such as crash reports.
-- Setting: `diagnostics`
-- Default: `true`
-
-**Options**
-
-`boolean` values
-
-### Metrics
-
-- Description: Setting for sending anonymized usage data, such as what languages you're using Zed with.
-- Setting: `metrics`
-- Default: `true`
-
-**Options**
-
-`boolean` values
 
 ### Anthropic Retention {#telemetry-anthropic-retention}
 
@@ -6450,7 +6426,7 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
     "show_onboarding_banner": true,
     "show_user_picture": true,
     "show_user_menu": true,
-    "show_sign_in": true,
+    "show_sign_in": false,
     "show_menus": false,
     "open_menus_on_hover": false,
     "button_layout": "platform_default"
@@ -7088,7 +7064,6 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `single_file_review`                   | `false`                                         | Show edit-review controls in individual files as well as the review multibuffer.                      |
 | `auto_compact.enabled`                 | `true`                                          | Summarize earlier messages automatically at the configured context threshold.                         |
 | `auto_compact.threshold`               | `"90%"`                                         | Percentage of context capacity, positive tokens-used count, or negative tokens-remaining count.       |
-| `enable_feedback`                      | `true`                                          | Show feedback controls where supported and permitted by organization policy.                          |
 | `inline_assistant_use_streaming_tools` | `true`                                          | Use streaming tools for inline assists when supported by the selected model.                          |
 | `commit_message_include_project_rules` | `true`                                          | Include project instruction files when generating Git commit messages.                                |
 | `notify_when_agent_waiting`            | `"primary_screen"`                              | Notification display: `"primary_screen"`, `"all_screens"`, or `"never"`.                              |

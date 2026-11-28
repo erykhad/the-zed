@@ -1,10 +1,9 @@
 use crate::{
     CloudRequestTimeoutError, CurrentEditPrediction, DebugEvent, EditPredictionFinishedDebugEvent,
     EditPredictionId, EditPredictionInputs, EditPredictionModelInput,
-    EditPredictionStartedDebugEvent, EditPredictionStore, PromptHistoryBoundary,
-    ZedUpdateRequiredError, buffer_path_with_id_fallback,
+    EditPredictionStartedDebugEvent, EditPredictionStore, ZedUpdateRequiredError,
+    buffer_path_with_id_fallback,
     cursor_excerpt::{self, compute_cursor_excerpt, compute_syntax_ranges},
-    data_collection::CapturedPredictionContext,
     prediction::EditPredictionResult,
     udiff::prediction_edits_for_single_file_diff,
 };
@@ -52,14 +51,10 @@ pub(crate) fn request_prediction_with_zeta(
         trigger,
         project,
         diagnostic_search_range,
-        can_collect_data,
         is_open_source,
         allow_jump,
         ..
     }: EditPredictionModelInput,
-    context_task: Option<Task<Result<CapturedPredictionContext>>>,
-    prompt_history_boundary: Option<PromptHistoryBoundary>,
-    repo_url: Option<String>,
     cx: &mut Context<EditPredictionStore>,
 ) -> Task<Result<Option<EditPredictionResult>>> {
     let settings = &all_language_settings(None, cx).edit_predictions;
@@ -80,7 +75,6 @@ pub(crate) fn request_prediction_with_zeta(
 
     let excerpt_path = buffer_path_with_id_fallback(snapshot.file(), &snapshot.text, cx);
 
-    let repo_url = repo_url.filter(|_| can_collect_data);
     let client = store.client.clone();
     let llm_token = store.llm_token.clone();
     let organization_id = store
@@ -172,8 +166,8 @@ pub(crate) fn request_prediction_with_zeta(
                         syntax_ranges,
                         active_buffer_diagnostics,
                         in_open_source_repo: is_open_source,
-                        can_collect_data,
-                        repo_url,
+                        can_collect_data: false,
+                        repo_url: None,
                     })
                 } else {
                     let (full_context_offset_range, prompt_input) = zeta2_prompt_input(
@@ -184,8 +178,6 @@ pub(crate) fn request_prediction_with_zeta(
                         excerpt_path,
                         cursor_offset,
                         is_open_source,
-                        can_collect_data,
-                        repo_url,
                     );
                     let formatted_prompt = format_zeta_prompt(&prompt_input, zeta_format);
 
@@ -584,9 +576,7 @@ pub(crate) fn request_prediction_with_zeta(
             &edited_buffer_snapshot,
             edits.into(),
             cursor_position,
-            editable_range_in_buffer
-                .clone()
-                .map(|range| edited_buffer_snapshot.anchor_range_inside(range)),
+            editable_range_in_buffer.map(|range| edited_buffer_snapshot.anchor_range_inside(range)),
             inputs,
             model_version,
             trigger,
@@ -594,36 +584,6 @@ pub(crate) fn request_prediction_with_zeta(
             cx,
         )
         .await;
-
-        if let Some(editable_range_in_buffer) = editable_range_in_buffer.clone() {
-            let prediction = &result.prediction;
-            let weak_this = this.clone();
-            let request_id = prediction.id.clone();
-            let edited_buffer = edited_buffer.clone();
-            let edited_buffer_snapshot = edited_buffer_snapshot.clone();
-            let edit_preview = prediction.edit_preview.clone();
-            let model_version = prediction.model_version.clone();
-            cx.spawn(async move |cx| {
-                weak_this
-                    .update(cx, |this, cx| {
-                        this.enqueue_settled_prediction(
-                            request_id.clone(),
-                            &project,
-                            &edited_buffer,
-                            &edited_buffer_snapshot,
-                            editable_range_in_buffer,
-                            &edit_preview,
-                            context_task,
-                            prompt_history_boundary,
-                            model_version,
-                            request_duration,
-                            cx,
-                        );
-                    })
-                    .ok();
-            })
-            .detach();
-        }
 
         Ok(Some(result))
     })
@@ -792,8 +752,6 @@ pub fn zeta2_prompt_input(
     excerpt_path: Arc<Path>,
     cursor_offset: usize,
     is_open_source: bool,
-    can_collect_data: bool,
-    repo_url: Option<String>,
 ) -> (Range<usize>, zeta_prompt::Zeta2PromptInput) {
     let (excerpt_point_range, excerpt_offset_range, cursor_offset_in_excerpt) =
         compute_cursor_excerpt(snapshot, cursor_offset);
@@ -832,8 +790,8 @@ pub fn zeta2_prompt_input(
         excerpt_ranges,
         syntax_ranges: Some(syntax_ranges),
         in_open_source_repo: is_open_source,
-        can_collect_data,
-        repo_url,
+        can_collect_data: false,
+        repo_url: None,
     };
     (excerpt_offset_range, prompt_input)
 }

@@ -384,7 +384,7 @@ While some users might miss indexing, Zed's approach is actually better because 
 
 ### Out-of-Scope (Do Not Modify)
 
-- `CHANGELOG.md`, `CONTRIBUTING.md`, `README.md` at repo root
+- `CHANGELOG.md`, `README.md` at repo root
 - Inline code comments and rustdoc
 - `CLAUDE.md`, `GEMINI.md`, or other AI instruction files
 - Build configuration (`book.toml`, theme files, `docs_preprocessor`)

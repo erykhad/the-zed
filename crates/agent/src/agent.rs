@@ -3420,10 +3420,6 @@ impl acp_thread::AgentConnection for NativeAgentConnection {
         Some(Rc::new(NativeAgentSessionList::new(thread_store, cx)) as _)
     }
 
-    fn telemetry(&self) -> Option<Rc<dyn acp_thread::AgentTelemetry>> {
-        Some(Rc::new(self.clone()) as Rc<dyn acp_thread::AgentTelemetry>)
-    }
-
     fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
         self
     }
@@ -3518,23 +3514,6 @@ impl NativeAgentConnection {
                 agent.mark_execution_history_prepared(&prepared_session_id)
             })??;
             thread.update(cx, |thread, cx| thread.send_existing(cx))
-        })
-    }
-}
-
-impl acp_thread::AgentTelemetry for NativeAgentConnection {
-    fn thread_data(
-        &self,
-        session_id: &acp_v2::SessionId,
-        cx: &mut App,
-    ) -> Task<Result<serde_json::Value>> {
-        let Some(session) = self.0.read(cx).sessions.get(session_id) else {
-            return Task::ready(Err(anyhow!("Session not found")));
-        };
-
-        let task = session.thread.read(cx).to_db(cx);
-        cx.background_spawn(async move {
-            serde_json::to_value(task.await).context("Failed to serialize thread")
         })
     }
 }
@@ -3724,16 +3703,6 @@ impl NativeThreadEnvironment {
             })
             .context("Parent thread no longer exists")?;
 
-        let depth = current_depth + 1;
-
-        telemetry::event!(
-            "Subagent Started",
-            session = parent_thread_entity.read(cx).id().to_string(),
-            subagent_session = session_id.to_string(),
-            depth,
-            is_resumed = false,
-        );
-
         self.prompt_subagent(session_id, subagent_thread, acp_thread)
     }
 
@@ -3753,18 +3722,6 @@ impl NativeThreadEnvironment {
                 .ok_or_else(|| anyhow!("Subagent session {session_id} was released"))?;
             anyhow::Ok((session.thread.clone(), acp_thread))
         })??;
-
-        let depth = subagent_thread.read(cx).depth();
-
-        if let Some(parent_thread_entity) = self.thread.upgrade() {
-            telemetry::event!(
-                "Subagent Started",
-                session = parent_thread_entity.read(cx).id().to_string(),
-                subagent_session = session_id.to_string(),
-                depth,
-                is_resumed = true,
-            );
-        }
 
         self.prompt_subagent(session_id, subagent_thread, acp_thread)
     }
@@ -9610,7 +9567,7 @@ mod internal_tests {
         let (client, provider) = cx.update(|cx| {
             cx.set_global(::db::AppDatabase::test_new());
             gpui_tokio::init(cx);
-            let client = Client::new(Arc::new(clock::FakeSystemClock::new()), http, cx);
+            let client = Client::new(http, cx);
             client.override_authenticate(|cx| {
                 cx.spawn(async |_| {
                     Ok(Credentials {
