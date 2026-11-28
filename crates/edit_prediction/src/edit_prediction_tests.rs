@@ -2,12 +2,10 @@ use client::{
     Credentials, RefreshLlmTokenListener, UserStore,
     test::{FakeServer, make_get_authenticated_user_response},
 };
-use clock::FakeSystemClock;
 use clock::ReplicaId;
 use cloud_api_types::{
     CreateLlmTokenResponse, KnownOrUnknown, LlmToken, Organization, OrganizationConfiguration,
-    OrganizationEditPredictionConfiguration, OrganizationId, Plan, SettledEditPrediction,
-    SubmitEditPredictionSettledBatchBody, SubmitEditPredictionSettledResponse,
+    OrganizationEditPredictionConfiguration, OrganizationId, Plan,
 };
 use cloud_llm_client::{
     EditPredictionRejectReason, EditPredictionRejection, PredictEditsRequestTrigger,
@@ -40,7 +38,6 @@ use parking_lot::Mutex;
 use pretty_assertions::{assert_eq, assert_matches};
 use project::{FakeFs, Project};
 use serde_json::json;
-use settings::EditPredictionDataCollectionChoice;
 use settings::SettingsStore;
 use std::{ops::Range, path::Path, sync::Arc, time::Duration};
 use util::{
@@ -54,8 +51,8 @@ use zeta_prompt::Zeta2PromptInput;
 use crate::prediction::EditPredictionInputs;
 use crate::udiff::apply_diff_to_string;
 use crate::{
-    BufferEditPrediction, EDIT_PREDICTION_SETTLED_QUIESCENCE, EditPredictionId,
-    EditPredictionStore, REJECT_REQUEST_DEBOUNCE, REQUEST_TIMEOUT_BACKOFF,
+    BufferEditPrediction, EditPredictionId, EditPredictionStore, REJECT_REQUEST_DEBOUNCE,
+    REQUEST_TIMEOUT_BACKOFF,
 };
 
 use super::*;
@@ -329,68 +326,6 @@ async fn test_simple_request(cx: &mut TestAppContext) {
         language::Point::new(1, 3)
     );
     assert_eq!(prediction.edits[0].1.as_ref(), " are you?");
-}
-
-#[gpui::test]
-async fn test_zeta_request_sends_settled_body_when_data_collection_is_disabled(
-    cx: &mut TestAppContext,
-) {
-    let (ep_store, mut requests) = init_test_with_fake_client(cx);
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        "/root",
-        json!({
-            "foo.md":  "Hello!\nHow\nBye\n"
-        }),
-    )
-    .await;
-    let project = Project::test(fs, vec![path!("/root").as_ref()], cx).await;
-
-    let buffer = project
-        .update(cx, |project, cx| {
-            let path = project.find_project_path(path!("root/foo.md"), cx).unwrap();
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-    let snapshot = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let position = snapshot.anchor_before(language::Point::new(1, 3));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_buffer(&buffer, &project, cx);
-    });
-
-    let prediction_task = ep_store.update(cx, |ep_store, cx| {
-        ep_store.request_prediction(
-            &project,
-            &buffer,
-            position,
-            PredictEditsRequestTrigger::Other,
-            cx,
-        )
-    });
-
-    let (request, respond_tx) = requests.predict.next().await.unwrap();
-    assert!(!request.input.can_collect_data);
-    respond_tx
-        .send(model_response(&request, SIMPLE_DIFF))
-        .unwrap();
-
-    prediction_task.await.unwrap().unwrap();
-    cx.run_until_parked();
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE);
-    cx.run_until_parked();
-
-    let settled_request = requests
-        .settled
-        .next()
-        .now_or_never()
-        .flatten()
-        .expect("settled request should be sent");
-    assert!(!settled_request.can_collect_data);
-    assert_eq!(settled_request.settled_editable_region, None);
-    assert_eq!(settled_request.sample_data, None);
 }
 
 #[gpui::test]
@@ -1486,19 +1421,6 @@ async fn test_empty_prediction(cx: &mut TestAppContext) {
             e2e_latency_ms: Some(0),
         }]
     );
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE);
-    cx.run_until_parked();
-
-    let settled_request = requests
-        .settled
-        .next()
-        .now_or_never()
-        .flatten()
-        .expect("empty prediction should still send settled request");
-    assert_eq!(settled_request.request_id, id);
-    assert_eq!(settled_request.settled_editable_region, None);
-    assert_eq!(settled_request.sample_data, None);
 }
 
 #[gpui::test]
@@ -2890,18 +2812,10 @@ struct RequestChannels {
         oneshot::Sender<PredictEditsV4Response>,
     )>,
     reject: mpsc::UnboundedReceiver<(RejectEditPredictionsBody, oneshot::Sender<()>)>,
-    settled: mpsc::UnboundedReceiver<SettledEditPrediction>,
 }
 
 fn init_test_with_fake_client(
     cx: &mut TestAppContext,
-) -> (Entity<EditPredictionStore>, RequestChannels) {
-    init_test_with_fake_client_and_legacy_data_collection(cx, None)
-}
-
-fn init_test_with_fake_client_and_legacy_data_collection(
-    cx: &mut TestAppContext,
-    legacy_data_collection_choice: Option<&str>,
 ) -> (Entity<EditPredictionStore>, RequestChannels) {
     let result = cx.update(move |cx| {
         cx.set_global(AppDatabase::test_new());
@@ -2910,35 +2824,17 @@ fn init_test_with_fake_client_and_legacy_data_collection(
         disable_jumps_feature_flag(cx);
         zlog::init_test();
 
-        if let Some(legacy_data_collection_choice) = legacy_data_collection_choice {
-            KeyValueStore::global(cx)
-                .write_kvp(
-                    ZED_PREDICT_DATA_COLLECTION_CHOICE.into(),
-                    legacy_data_collection_choice.to_string(),
-                )
-                .now_or_never()
-                .expect("legacy data collection write should complete immediately")
-                .expect("legacy data collection write should succeed");
-        }
-
         let (predict_req_tx, predict_req_rx) = mpsc::unbounded();
         let (predict_v4_req_tx, predict_v4_req_rx) = mpsc::unbounded();
         let (reject_req_tx, reject_req_rx) = mpsc::unbounded();
-        let (settled_req_tx, settled_req_rx) = mpsc::unbounded();
 
         let http_client = FakeHttpClient::create({
             move |req| {
                 let uri = req.uri().path().to_string();
-                let content_encoding = req
-                    .headers()
-                    .get("Content-Encoding")
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned);
                 let mut body = req.into_body();
                 let predict_req_tx = predict_req_tx.clone();
                 let predict_v4_req_tx = predict_v4_req_tx.clone();
                 let reject_req_tx = reject_req_tx.clone();
-                let settled_req_tx = settled_req_tx.clone();
                 async move {
                     let resp = match uri.as_str() {
                         "/client/llm_tokens" => serde_json::to_string(&json!({
@@ -2996,21 +2892,6 @@ fn init_test_with_fake_client_and_legacy_data_collection(
                             reject_req_tx.unbounded_send((req, res_tx)).unwrap();
                             serde_json::to_string(&res_rx.await?).unwrap()
                         }
-                        "/predict_edits/settled" => {
-                            let mut buf = Vec::new();
-                            body.read_to_end(&mut buf).await.ok();
-                            let body = if content_encoding.as_deref() == Some("zstd") {
-                                zstd::decode_all(&buf[..]).unwrap()
-                            } else {
-                                buf
-                            };
-                            let req: SubmitEditPredictionSettledBatchBody =
-                                serde_json::from_slice(&body).unwrap();
-                            for prediction in req.predictions {
-                                settled_req_tx.unbounded_send(prediction).unwrap();
-                            }
-                            serde_json::to_string(&SubmitEditPredictionSettledResponse {}).unwrap()
-                        }
                         _ => {
                             panic!("Unexpected path: {}", uri)
                         }
@@ -3021,7 +2902,7 @@ fn init_test_with_fake_client_and_legacy_data_collection(
             }
         });
 
-        let client = client::Client::new(Arc::new(FakeSystemClock::new()), http_client, cx);
+        let client = client::Client::new(http_client, cx);
         client.cloud_client().set_credentials(1, "test".into());
 
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
@@ -3036,7 +2917,6 @@ fn init_test_with_fake_client_and_legacy_data_collection(
                 predict: predict_req_rx,
                 predict_v4: predict_v4_req_rx,
                 reject: reject_req_rx,
-                settled: settled_req_rx,
             },
         )
     });
@@ -3703,7 +3583,7 @@ async fn make_test_ep_store(
         }
     });
 
-    let client = cx.update(|cx| Client::new(Arc::new(FakeSystemClock::new()), http_client, cx));
+    let client = cx.update(|cx| Client::new(http_client, cx));
     let user_store = cx.update(|cx| cx.new(|cx| client::UserStore::new(client.clone(), cx)));
     cx.update(|cx| {
         RefreshLlmTokenListener::register(client.clone(), user_store.clone(), cx);
@@ -3822,8 +3702,7 @@ async fn make_sweep_prompt_test_ep_store(
     cx.update(|cx| {
         cx.set_http_client(http_client.clone());
     });
-    let client =
-        cx.update(|cx| Client::new(Arc::new(FakeSystemClock::new()), http_client.clone(), cx));
+    let client = cx.update(|cx| Client::new(http_client.clone(), cx));
     let user_store = cx.update(|cx| cx.new(|cx| client::UserStore::new(client.clone(), cx)));
     cx.update(|cx| {
         RefreshLlmTokenListener::register(client.clone(), user_store.clone(), cx);
@@ -3902,8 +3781,7 @@ async fn test_unauthenticated_without_custom_url_blocks_prediction_impl(cx: &mut
         }
     });
 
-    let client =
-        cx.update(|cx| client::Client::new(Arc::new(FakeSystemClock::new()), http_client, cx));
+    let client = cx.update(|cx| client::Client::new(http_client, cx));
     let user_store = cx.update(|cx| cx.new(|cx| client::UserStore::new(client.clone(), cx)));
     cx.update(|cx| {
         RefreshLlmTokenListener::register(client.clone(), user_store.clone(), cx);
@@ -4044,738 +3922,6 @@ async fn test_sweep_prompt_request_prediction_returns_none_for_identical_rewrite
 }
 
 #[gpui::test]
-async fn test_edit_prediction_settled(cx: &mut TestAppContext) {
-    let (ep_store, _requests) = init_test_with_fake_client(cx);
-    let fs = FakeFs::new(cx.executor());
-
-    // Buffer with two clearly separated regions:
-    //   Region A = lines 0-9   (offsets 0..50)
-    //   Region B = lines 20-29 (offsets 105..155)
-    // A big gap in between so edits in one region never overlap the other.
-    let mut content = String::new();
-    for i in 0..30 {
-        content.push_str(&format!("line {i:02}\n"));
-    }
-
-    fs.insert_tree(
-        "/root",
-        json!({
-            "foo.md": content.clone()
-        }),
-    )
-    .await;
-    let project = Project::test(fs, vec![path!("/root").as_ref()], cx).await;
-
-    let buffer = project
-        .update(cx, |project, cx| {
-            let path = project.find_project_path(path!("root/foo.md"), cx).unwrap();
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-
-    type SettledEventRecord = (EditPredictionId, String);
-    let settled_events: Arc<Mutex<Vec<SettledEventRecord>>> = Arc::new(Mutex::new(Vec::new()));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_buffer(&buffer, &project, cx);
-
-        let settled_events = settled_events.clone();
-        ep_store.settled_event_callback = Some(Box::new(move |id, text| {
-            settled_events.lock().push((id, text));
-        }));
-    });
-
-    // --- Phase 1: edit in region A and enqueue prediction A ---
-
-    buffer.update(cx, |buffer, cx| {
-        // Edit at the start of line 0.
-        buffer.edit(vec![(0..0, "ADDED ")], None, cx);
-    });
-    cx.run_until_parked();
-
-    let snapshot_a = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let empty_edits: Arc<[(Range<Anchor>, Arc<str>)]> = Vec::new().into();
-    let edit_preview_a = buffer
-        .read_with(cx, |buffer, cx| {
-            buffer.preview_edits(empty_edits.clone(), cx)
-        })
-        .await;
-
-    // Region A: first 10 lines of the buffer.
-    let editable_region_a = 0..snapshot_a.point_to_offset(Point::new(10, 0));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.enqueue_settled_prediction(
-            EditPredictionId("prediction-a".into()),
-            &project,
-            &buffer,
-            &snapshot_a,
-            editable_region_a.clone(),
-            &edit_preview_a,
-            None,
-            None,
-            None,
-            Duration::from_secs(0),
-            cx,
-        );
-    });
-
-    // --- Phase 2: repeatedly edit in region A to keep it unsettled ---
-
-    // Let the worker process the channel message before we start advancing.
-    cx.run_until_parked();
-
-    for region_a_edit_offset in (5..).take(3) {
-        // Edit inside region A (not at the boundary) so `last_edit_at` is
-        // updated before the worker's next wake.
-        buffer.update(cx, |buffer, cx| {
-            buffer.edit(
-                vec![(region_a_edit_offset..region_a_edit_offset, "x")],
-                None,
-                cx,
-            );
-        });
-        cx.run_until_parked();
-
-        cx.executor()
-            .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE / 2);
-        cx.run_until_parked();
-        assert!(
-            settled_events.lock().is_empty(),
-            "no settled events should fire while region A is still being edited"
-        );
-    }
-
-    // Still nothing settled.
-    assert!(settled_events.lock().is_empty());
-
-    // --- Phase 3: edit in distinct region B, enqueue prediction B ---
-    // Advance a small amount so B's quiescence window starts later than A's,
-    // but not so much that A settles (A's last edit was at the start of
-    // iteration 3, and it needs a full Q to settle).
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE / 4);
-    cx.run_until_parked();
-    assert!(settled_events.lock().is_empty());
-
-    let snapshot_b = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let line_20_offset = snapshot_b.point_to_offset(Point::new(20, 0));
-
-    buffer.update(cx, |buffer, cx| {
-        buffer.edit(vec![(line_20_offset..line_20_offset, "NEW ")], None, cx);
-    });
-    cx.run_until_parked();
-
-    let snapshot_b2 = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let edit_preview_b = buffer
-        .read_with(cx, |buffer, cx| buffer.preview_edits(empty_edits, cx))
-        .await;
-    let editable_region_b = line_20_offset..snapshot_b2.point_to_offset(Point::new(25, 0));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.enqueue_settled_prediction(
-            EditPredictionId("prediction-b".into()),
-            &project,
-            &buffer,
-            &snapshot_b2,
-            editable_region_b.clone(),
-            &edit_preview_b,
-            None,
-            None,
-            None,
-            Duration::from_secs(0),
-            cx,
-        );
-    });
-
-    cx.run_until_parked();
-    assert!(
-        settled_events.lock().is_empty(),
-        "neither prediction should have settled yet"
-    );
-
-    // --- Phase 4: let enough time pass for region A to settle ---
-    // A's last edit was at T_a (during the last loop iteration). The worker is
-    // sleeping until T_a + Q. We advance just enough to reach that wake time
-    // (Q/4 since we already advanced Q/4 in phase 3 on top of the loop's
-    // 3*Q/2). At that point A has been quiet for Q and settles, but B was
-    // enqueued only Q/4 ago and stays pending.
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE / 4);
-    cx.run_until_parked();
-
-    {
-        let events = settled_events.lock().clone();
-        assert_eq!(
-            events.len(),
-            1,
-            "prediction and capture_sample for A should have settled, got: {events:?}"
-        );
-        assert_eq!(events[0].0, EditPredictionId("prediction-a".into()));
-    }
-
-    // --- Phase 5: let more time pass for region B to settle ---
-    // B's last edit was Q/4 before A settled. The worker rescheduled to
-    // B's last_edit_at + Q, which is 3Q/4 from now.
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE * 3 / 4);
-    cx.run_until_parked();
-
-    {
-        let events = settled_events.lock().clone();
-        assert_eq!(
-            events.len(),
-            2,
-            "both prediction and capture_sample settled events should be emitted for each request, got: {events:?}"
-        );
-        assert_eq!(events[1].0, EditPredictionId("prediction-b".into()));
-    }
-}
-
-const MIT_LICENSE: &str = indoc! {r#"
-    MIT License
-
-    Permission is hereby granted, free of charge, to any person obtaining a copy
-    of this software and associated documentation files (the "Software"), to deal
-    in the Software without restriction, including without limitation the rights
-    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-    copies of the Software, and to permit persons to whom the Software is
-    furnished to do so, subject to the following conditions:
-
-    The above copyright notice and this permission notice shall be included in all
-    copies or substantial portions of the Software.
-
-    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-    SOFTWARE.
-"#};
-
-async fn init_sample_capture_test(
-    tree: serde_json::Value,
-    cx: &mut TestAppContext,
-) -> (
-    Entity<EditPredictionStore>,
-    RequestChannels,
-    Entity<Project>,
-    Entity<Buffer>,
-) {
-    let (ep_store, requests) = init_test_with_fake_client(cx);
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree("/root", tree).await;
-    let project = Project::test(fs, vec![path!("/root").as_ref()], cx).await;
-    let buffer = project
-        .update(cx, |project, cx| {
-            let path = project.find_project_path(path!("root/foo.md"), cx).unwrap();
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_buffer(&buffer, &project, cx);
-    });
-    cx.run_until_parked();
-    (ep_store, requests, project, buffer)
-}
-
-/// Enqueues a settled prediction capture with injected sample data, as the
-/// real request path would when data collection is enabled. Returns the
-/// editable offset range.
-async fn enqueue_sample_capture(
-    ep_store: &Entity<EditPredictionStore>,
-    project: &Entity<Project>,
-    buffer: &Entity<Buffer>,
-    id: &str,
-    editable_point_range: Range<Point>,
-    context: CapturedPredictionContext,
-    prompt_history_boundary: Option<PromptHistoryBoundary>,
-    navigation_history: VecDeque<RecentFile>,
-    cx: &mut TestAppContext,
-) -> Range<usize> {
-    let snapshot = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let editable_offset_range = snapshot.point_to_offset(editable_point_range.start)
-        ..snapshot.point_to_offset(editable_point_range.end);
-    let empty_edits: Arc<[(Range<Anchor>, Arc<str>)]> = Vec::new().into();
-    let edit_preview = buffer
-        .read_with(cx, |buffer, cx| buffer.preview_edits(empty_edits, cx))
-        .await;
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.enqueue_settled_prediction(
-            EditPredictionId(id.to_string().into()),
-            project,
-            buffer,
-            &snapshot,
-            editable_offset_range.clone(),
-            &edit_preview,
-            None,
-            None,
-            None,
-            Duration::from_secs(0),
-            cx,
-        );
-        let pending_capture = ep_store
-            .projects
-            .get_mut(&project.entity_id())
-            .unwrap()
-            .pending_prediction_captures
-            .last_mut()
-            .unwrap();
-        pending_capture.can_collect_data = true;
-        pending_capture.sample_data = Some(PendingPredictionCaptureSampleData {
-            context_task: Task::ready(Ok(context)),
-            editable_path: snapshot.file().unwrap().path().as_std_path().into(),
-            editable_offset_range: editable_offset_range.clone(),
-            next_edit_cursor_offset: None,
-            future_edit_history_events: Vec::new(),
-            navigation_history,
-            edit_events_before_quiescence: 0,
-            prompt_history_boundary,
-        });
-    });
-    editable_offset_range
-}
-
-#[gpui::test]
-async fn test_edit_prediction_settled_sends_sample_data_after_quiescence(cx: &mut TestAppContext) {
-    let (ep_store, mut requests, project, buffer) = init_sample_capture_test(
-        json!({
-            "LICENSE": MIT_LICENSE,
-            "foo.md": (0..60).map(|ix| format!("line {ix}\n")).collect::<String>(),
-        }),
-        cx,
-    )
-    .await;
-
-    buffer.update(cx, |buffer, cx| {
-        let offset = Point::new(1, 0).to_offset(buffer);
-        buffer.edit(vec![(offset..offset, "prompted ")], None, cx);
-    });
-    cx.run_until_parked();
-
-    let boundary = ep_store.update(cx, |ep_store, _cx| {
-        let project_state = ep_store.projects.get(&project.entity_id()).unwrap();
-        PromptHistoryBoundary {
-            first_event_seq: project_state
-                .last_event
-                .as_ref()
-                .map_or(project_state.next_last_event_seq, |last_event| {
-                    last_event.seq
-                }),
-            snapshot: project_state
-                .last_event
-                .as_ref()
-                .map(|last_event| last_event.new_snapshot.clone()),
-        }
-    });
-    let editable_offset_range = enqueue_sample_capture(
-        &ep_store,
-        &project,
-        &buffer,
-        "prediction-sample",
-        Point::new(2, 0)..Point::new(3, 0),
-        CapturedPredictionContext {
-            repository_url: Some("https://example.com/repo.git".to_string()),
-            revision: Some("abc123".to_string()),
-            uncommitted_diff: Some("--- a/foo.md\n+++ b/foo.md\n".to_string()),
-            buffer_diagnostics: vec![zeta_prompt::ActiveBufferDiagnostic {
-                severity: Some(1),
-                message: "sample diagnostic".to_string(),
-                snippet: String::new(),
-                snippet_buffer_row_range: 0..0,
-                diagnostic_range_in_snippet: 0..0,
-            }],
-            editable_context: vec![zeta_prompt::RelatedFile {
-                path: Path::new("foo.md").into(),
-                max_row: 60,
-                excerpts: vec![zeta_prompt::RelatedExcerpt {
-                    row_range: 0..2,
-                    text: "line 0\nline 1\n".into(),
-                    order: 0,
-                    context_source: zeta_prompt::ContextSource::CurrentFile,
-                }],
-                in_open_source_repo: true,
-            }],
-        },
-        Some(boundary),
-        VecDeque::from([RecentFile {
-            path: Path::new("foo.md").into(),
-            cursor_position: Some(3),
-        }]),
-        cx,
-    )
-    .await;
-    let expected_next_edit_cursor_offset = editable_offset_range.start;
-
-    // A second capture whose user has data collection disabled; its sample
-    // and settled region must be redacted at send time.
-    let boundary = ep_store.update(cx, |ep_store, _cx| {
-        let project_state = ep_store.projects.get(&project.entity_id()).unwrap();
-        PromptHistoryBoundary {
-            first_event_seq: project_state
-                .last_event
-                .as_ref()
-                .map_or(project_state.next_last_event_seq, |last_event| {
-                    last_event.seq
-                }),
-            snapshot: project_state
-                .last_event
-                .as_ref()
-                .map(|last_event| last_event.new_snapshot.clone()),
-        }
-    });
-    enqueue_sample_capture(
-        &ep_store,
-        &project,
-        &buffer,
-        "prediction-redacted",
-        Point::new(2, 0)..Point::new(3, 0),
-        CapturedPredictionContext {
-            repository_url: None,
-            revision: None,
-            uncommitted_diff: None,
-            buffer_diagnostics: Vec::new(),
-            editable_context: Vec::new(),
-        },
-        Some(boundary),
-        VecDeque::new(),
-        cx,
-    )
-    .await;
-    ep_store.update(cx, |ep_store, _cx| {
-        ep_store
-            .projects
-            .get_mut(&project.entity_id())
-            .unwrap()
-            .pending_prediction_captures
-            .last_mut()
-            .unwrap()
-            .can_collect_data = false;
-    });
-
-    cx.executor().advance_clock(LAST_CHANGE_GROUPING_TIME * 2);
-    cx.run_until_parked();
-
-    for (ix, row) in [2, 20, 30, 40, 50].into_iter().enumerate() {
-        buffer.update(cx, |buffer, cx| {
-            let start = Point::new(row, 0).to_offset(buffer);
-            let end = Point::new(row, 4).to_offset(buffer);
-            buffer.edit(vec![(start..end, format!("future {ix}"))], None, cx);
-        });
-        cx.run_until_parked();
-    }
-
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE);
-    cx.run_until_parked();
-
-    let mut settled_by_id = std::collections::HashMap::new();
-    for _ in 0..2 {
-        let request = requests
-            .settled
-            .next()
-            .await
-            .expect("settled request should be sent");
-        settled_by_id.insert(request.request_id.clone(), request);
-    }
-
-    let redacted_request = settled_by_id.remove("prediction-redacted").unwrap();
-    assert!(!redacted_request.can_collect_data);
-    assert_eq!(redacted_request.settled_editable_region, None);
-    assert_eq!(redacted_request.sample_data, None);
-
-    let settled_request = settled_by_id.remove("prediction-sample").unwrap();
-    let sample_data = settled_request
-        .sample_data
-        .expect("sample data should be sent after quiescence");
-    assert_eq!(
-        sample_data.repository_url.as_deref(),
-        Some("https://example.com/repo.git")
-    );
-    assert_eq!(sample_data.revision.as_deref(), Some("abc123"));
-    assert_eq!(
-        sample_data.uncommitted_diff.as_deref(),
-        Some("--- a/foo.md\n+++ b/foo.md\n")
-    );
-    assert_eq!(sample_data.editable_path.as_ref(), Path::new("foo.md"));
-    assert_eq!(sample_data.editable_offset_range, editable_offset_range);
-    assert_eq!(sample_data.buffer_diagnostics.len(), 1);
-    assert_eq!(sample_data.editable_context.len(), 1);
-    let editable_context = &sample_data.editable_context[0];
-    assert_eq!(editable_context.path.as_ref(), Path::new("foo.md"));
-    assert_eq!(editable_context.excerpts.len(), 1);
-    assert_eq!(
-        editable_context.excerpts[0].context_source,
-        zeta_prompt::ContextSource::CurrentFile
-    );
-    assert_eq!(sample_data.future_edit_history_events.len(), 4);
-    assert_eq!(sample_data.navigation_history.len(), 1);
-    assert_eq!(sample_data.edit_events_before_quiescence, 5);
-    assert_eq!(
-        sample_data.next_edit_cursor_offset,
-        Some(expected_next_edit_cursor_offset)
-    );
-
-    let future_event_diffs = sample_data
-        .future_edit_history_events
-        .iter()
-        .map(|event| match event.as_ref() {
-            zeta_prompt::Event::BufferChange { diff, .. } => diff.as_str(),
-        })
-        .collect::<Vec<_>>();
-    assert!(future_event_diffs.iter().all(|diff| {
-        diff.lines()
-            .all(|line| !line.starts_with("+prompted ") && line != "-line 1")
-    }));
-    assert!(
-        future_event_diffs
-            .iter()
-            .any(|diff| diff.contains("future 0"))
-    );
-    assert!(
-        !future_event_diffs
-            .iter()
-            .any(|diff| diff.contains("future 4"))
-    );
-}
-
-#[gpui::test]
-async fn test_edit_prediction_settled_sample_data_requires_observing_all_events_since_request(
-    cx: &mut TestAppContext,
-) {
-    let (ep_store, mut requests, project, buffer) = init_sample_capture_test(
-        json!({
-            "LICENSE": MIT_LICENSE,
-            "foo.md": (0..30).map(|ix| format!("line {ix}\n")).collect::<String>(),
-        }),
-        cx,
-    )
-    .await;
-
-    // Two predictions are requested while no event is pending.
-    let (boundary_observed, boundary_missed) = ep_store.update(cx, |ep_store, _cx| {
-        let project_state = ep_store.projects.get(&project.entity_id()).unwrap();
-        let first_event_seq = project_state
-            .last_event
-            .as_ref()
-            .map_or(project_state.next_last_event_seq, |last_event| {
-                last_event.seq
-            });
-        let snapshot = project_state
-            .last_event
-            .as_ref()
-            .map(|last_event| last_event.new_snapshot.clone());
-        (
-            PromptHistoryBoundary {
-                first_event_seq,
-                snapshot: snapshot.clone(),
-            },
-            PromptHistoryBoundary {
-                first_event_seq,
-                snapshot,
-            },
-        )
-    });
-    assert!(boundary_observed.snapshot.is_none());
-
-    // The first capture is enqueued immediately, so it observes both
-    // subsequent events.
-    enqueue_sample_capture(
-        &ep_store,
-        &project,
-        &buffer,
-        "prediction-observed",
-        Point::new(1, 0)..Point::new(2, 0),
-        CapturedPredictionContext {
-            repository_url: None,
-            revision: None,
-            uncommitted_diff: None,
-            buffer_diagnostics: Vec::new(),
-            editable_context: Vec::new(),
-        },
-        Some(boundary_observed),
-        VecDeque::new(),
-        cx,
-    )
-    .await;
-
-    buffer.update(cx, |buffer, cx| {
-        let offset = Point::new(1, 0).to_offset(buffer);
-        buffer.edit(vec![(offset..offset, "first ")], None, cx);
-    });
-    cx.run_until_parked();
-    buffer.update(cx, |buffer, cx| {
-        let offset = Point::new(20, 0).to_offset(buffer);
-        buffer.edit(vec![(offset..offset, "second ")], None, cx);
-    });
-    cx.run_until_parked();
-
-    // The second capture is enqueued only after the first event was
-    // finalized, so its future history has a gap and it must be dropped.
-    enqueue_sample_capture(
-        &ep_store,
-        &project,
-        &buffer,
-        "prediction-missed",
-        Point::new(1, 0)..Point::new(2, 0),
-        CapturedPredictionContext {
-            repository_url: None,
-            revision: None,
-            uncommitted_diff: None,
-            buffer_diagnostics: Vec::new(),
-            editable_context: Vec::new(),
-        },
-        Some(boundary_missed),
-        VecDeque::new(),
-        cx,
-    )
-    .await;
-
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE);
-    cx.run_until_parked();
-
-    let mut settled_by_id = std::collections::HashMap::new();
-    for _ in 0..2 {
-        let request = requests
-            .settled
-            .next()
-            .await
-            .expect("settled request should be sent");
-        settled_by_id.insert(request.request_id.clone(), request);
-    }
-
-    let observed_request = settled_by_id.remove("prediction-observed").unwrap();
-    let sample_data = observed_request
-        .sample_data
-        .expect("sample data should be sent");
-    assert_eq!(sample_data.edit_events_before_quiescence, 2);
-    assert_eq!(sample_data.future_edit_history_events.len(), 2);
-
-    let missed_request = settled_by_id.remove("prediction-missed").unwrap();
-    assert_eq!(missed_request.sample_data, None);
-}
-
-#[gpui::test]
-async fn test_edit_prediction_settled_drops_sample_when_buffer_release_finalized_missed_event(
-    cx: &mut TestAppContext,
-) {
-    let (ep_store, mut requests, project, buffer) = init_sample_capture_test(
-        json!({
-            "LICENSE": MIT_LICENSE,
-            "foo.md": "one\n",
-            "other.md": "two\n",
-        }),
-        cx,
-    )
-    .await;
-    let other_buffer = project
-        .update(cx, |project, cx| {
-            project.open_local_buffer(path!("/root/other.md"), cx)
-        })
-        .await
-        .unwrap();
-    let boundary = ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_buffer(&other_buffer, &project, cx);
-        let project_state = &ep_store.projects[&project.entity_id()];
-        PromptHistoryBoundary {
-            first_event_seq: project_state.next_last_event_seq,
-            snapshot: None,
-        }
-    });
-
-    other_buffer.update(cx, |buffer, cx| {
-        buffer.edit([(0..0, "updated ")], None, cx);
-    });
-    cx.update(|_| drop(other_buffer));
-    cx.run_until_parked();
-    ep_store.read_with(cx, |ep_store, _| {
-        assert!(ep_store.projects[&project.entity_id()].last_event.is_none());
-    });
-
-    enqueue_sample_capture(
-        &ep_store,
-        &project,
-        &buffer,
-        "prediction-after-close",
-        Point::new(0, 0)..Point::new(1, 0),
-        CapturedPredictionContext {
-            repository_url: None,
-            revision: None,
-            uncommitted_diff: None,
-            buffer_diagnostics: Vec::new(),
-            editable_context: Vec::new(),
-        },
-        Some(boundary),
-        VecDeque::new(),
-        cx,
-    )
-    .await;
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE);
-    cx.run_until_parked();
-
-    let request = requests
-        .settled
-        .next()
-        .await
-        .expect("settled request should be sent");
-    assert_eq!(request.sample_data, None);
-}
-
-#[gpui::test]
-async fn test_edit_prediction_settled_drops_future_events_when_their_oss_status_is_unknown(
-    cx: &mut TestAppContext,
-) {
-    let (ep_store, mut requests, project, buffer) = init_sample_capture_test(
-        json!({ "foo.md": (0..30).map(|ix| format!("line {ix}\n")).collect::<String>() }),
-        cx,
-    )
-    .await;
-
-    enqueue_sample_capture(
-        &ep_store,
-        &project,
-        &buffer,
-        "prediction-non-oss",
-        Point::new(1, 0)..Point::new(2, 0),
-        CapturedPredictionContext {
-            repository_url: None,
-            revision: None,
-            uncommitted_diff: None,
-            buffer_diagnostics: Vec::new(),
-            editable_context: Vec::new(),
-        },
-        None,
-        VecDeque::new(),
-        cx,
-    )
-    .await;
-
-    // There is no LICENSE file, so this event's open-source status is unknown
-    // and the sample must be dropped.
-    buffer.update(cx, |buffer, cx| {
-        let offset = Point::new(20, 0).to_offset(buffer);
-        buffer.edit(vec![(offset..offset, "outside ")], None, cx);
-    });
-    cx.run_until_parked();
-
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE);
-    cx.run_until_parked();
-
-    let settled_request = requests
-        .settled
-        .next()
-        .await
-        .expect("settled request should be sent");
-    assert_eq!(settled_request.sample_data, None);
-}
-
-#[gpui::test]
 fn test_buffer_path_with_id_fallback(cx: &mut TestAppContext) {
     let buffer_1 = cx.new(|cx| Buffer::local("one", cx));
     let buffer_2 = cx.new(|cx| Buffer::local("two", cx));
@@ -4804,179 +3950,6 @@ fn test_buffer_path_with_id_fallback(cx: &mut TestAppContext) {
         Path::new(&format!("untitled-{}", snapshot_2.remote_id()))
     );
     assert_ne!(path_1.as_ref(), path_2.as_ref());
-}
-
-#[gpui::test]
-async fn test_data_collection_disabled_by_default(cx: &mut TestAppContext) {
-    let (ep_store, _channels) = init_test_with_fake_client(cx);
-
-    cx.update(|cx| {
-        assert!(!ep_store.read(cx).is_data_collection_enabled(cx));
-    });
-}
-
-#[gpui::test]
-async fn test_data_collection_enabled_via_legacy_kv_store(cx: &mut TestAppContext) {
-    let (ep_store, _channels) =
-        init_test_with_fake_client_and_legacy_data_collection(cx, Some("true"));
-
-    cx.update(|cx| {
-        assert!(ep_store.read(cx).is_data_collection_enabled(cx));
-    });
-}
-
-#[gpui::test]
-async fn test_data_collection_default_uses_cached_legacy_value(cx: &mut TestAppContext) {
-    let (ep_store, _channels) =
-        init_test_with_fake_client_and_legacy_data_collection(cx, Some("true"));
-
-    cx.update(|cx| {
-        assert!(ep_store.read(cx).is_data_collection_enabled(cx));
-    });
-
-    cx.update(|cx| KeyValueStore::global(cx))
-        .delete_kvp(ZED_PREDICT_DATA_COLLECTION_CHOICE.into())
-        .await
-        .unwrap();
-
-    cx.update(|cx| {
-        assert!(ep_store.read(cx).is_data_collection_enabled(cx));
-    });
-}
-
-#[gpui::test]
-async fn test_data_collection_setting_overrides_kv_store(cx: &mut TestAppContext) {
-    let (ep_store, _channels) =
-        init_test_with_fake_client_and_legacy_data_collection(cx, Some("true"));
-
-    // An explicit false in settings.json wins over the KV store.
-    cx.update_global::<SettingsStore, _>(|settings, cx| {
-        settings.update_user_settings(cx, |content| {
-            content
-                .project
-                .all_languages
-                .edit_predictions
-                .get_or_insert_default()
-                .allow_data_collection = Some(EditPredictionDataCollectionChoice::No);
-        });
-    });
-
-    cx.update(|cx| {
-        assert!(!ep_store.read(cx).is_data_collection_enabled(cx));
-    });
-}
-
-#[gpui::test]
-async fn test_data_collection_enabled_via_setting(cx: &mut TestAppContext) {
-    let (ep_store, _channels) = init_test_with_fake_client(cx);
-
-    cx.update_global::<SettingsStore, _>(|settings, cx| {
-        settings.update_user_settings(cx, |content| {
-            content
-                .project
-                .all_languages
-                .edit_predictions
-                .get_or_insert_default()
-                .allow_data_collection = Some(EditPredictionDataCollectionChoice::Yes);
-        });
-    });
-
-    cx.update(|cx| {
-        assert!(ep_store.read(cx).is_data_collection_enabled(cx));
-    });
-}
-
-#[gpui::test]
-async fn test_data_collection_always_enabled_for_staff(cx: &mut TestAppContext) {
-    let (ep_store, _channels) = init_test_with_fake_client(cx);
-
-    cx.update(|cx| {
-        cx.set_staff(true);
-        assert!(ep_store.read(cx).is_data_collection_enabled(cx));
-    });
-}
-
-#[gpui::test]
-async fn test_data_collection_disabled_by_organization_configuration(cx: &mut TestAppContext) {
-    let (ep_store, _channels) = init_test_with_fake_client(cx);
-
-    cx.update_global::<SettingsStore, _>(|settings, cx| {
-        settings.update_user_settings(cx, |content| {
-            content
-                .project
-                .all_languages
-                .edit_predictions
-                .get_or_insert_default()
-                .allow_data_collection = Some(EditPredictionDataCollectionChoice::Yes);
-        });
-    });
-
-    let user_store = cx.update(|cx| ep_store.read(cx).user_store.clone());
-    cx.update(|cx| {
-        user_store.update(cx, |user_store, cx| {
-            user_store.set_current_organization_configuration_for_test(
-                Arc::new(Organization {
-                    id: OrganizationId("org-1".into()),
-                    name: "Org 1".into(),
-                    is_personal: false,
-                    ui_permissions: Default::default(),
-                }),
-                OrganizationConfiguration {
-                    is_zed_model_provider_enabled: true,
-                    is_agent_thread_feedback_enabled: true,
-                    is_collaboration_enabled: true,
-                    edit_prediction: OrganizationEditPredictionConfiguration {
-                        is_enabled: true,
-                        is_feedback_enabled: false,
-                    },
-                },
-                cx,
-            );
-        });
-
-        assert!(!ep_store.read(cx).is_data_collection_enabled(cx));
-    });
-}
-
-// When a user had data collection enabled via the legacy KV store (with no explicit
-// setting in settings.json), toggle_data_collection must read the *resolved* state
-// (true) and write Some(false).
-#[gpui::test]
-async fn test_toggle_data_collection_from_kv_enabled_state(cx: &mut TestAppContext) {
-    let (ep_store, _channels) =
-        init_test_with_fake_client_and_legacy_data_collection(cx, Some("true"));
-
-    cx.update(|cx| {
-        assert!(
-            ep_store.read(cx).is_data_collection_enabled(cx),
-            "data collection should be enabled via KV store before toggle"
-        );
-    });
-
-    // Simulate what toggle_data_collection does: capture the resolved current
-    // state, then write its inverse.
-    let is_currently_enabled = cx.update(|cx| ep_store.read(cx).is_data_collection_enabled(cx));
-    cx.update_global::<SettingsStore, _>(|settings, cx| {
-        settings.update_user_settings(cx, |content| {
-            content
-                .project
-                .all_languages
-                .edit_predictions
-                .get_or_insert_default()
-                .allow_data_collection = Some(if is_currently_enabled {
-                EditPredictionDataCollectionChoice::No
-            } else {
-                EditPredictionDataCollectionChoice::Yes
-            });
-        });
-    });
-
-    cx.update(|cx| {
-        assert!(
-            !ep_store.read(cx).is_data_collection_enabled(cx),
-            "data collection should be disabled after toggling off from KV-enabled state"
-        );
-    });
 }
 
 #[gpui::test]

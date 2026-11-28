@@ -344,7 +344,7 @@ Here's what RustRover offers that Zed doesn't have:
 On licensing and telemetry:
 
 - **Zed is open source** (primarily GPL-licensed, with Apache-licensed components)
-- **Telemetry is optional** and can be disabled during onboarding or in settings
+- **Zed does not collect telemetry.**
 
 ## Collaboration in Zed vs. RustRover
 

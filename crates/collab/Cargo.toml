@@ -41,7 +41,6 @@ dashmap.workspace = true
 envy = "0.4.2"
 futures.workspace = true
 gpui.workspace = true
-hex.workspace = true
 livekit_api.workspace = true
 log.workspace = true
 nanoid.workspace = true
@@ -56,10 +55,8 @@ sea-orm-macros = "=1.1.10"
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 sqlx = { workspace = true, features = ["any", "migrate"] }
 strum.workspace = true
-telemetry_events.workspace = true
 text.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["full"] }

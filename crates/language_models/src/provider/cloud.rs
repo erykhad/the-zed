@@ -1,7 +1,7 @@
 use ai_onboarding::YoungAccountBanner;
 use anyhow::{Result, anyhow};
 use client::{
-    Client, RefreshLlmTokenListener, TelemetrySettings, UserStore, global_llm_token, zed_urls,
+    Client, DataRetentionSettings, RefreshLlmTokenListener, UserStore, global_llm_token, zed_urls,
 };
 use cloud_api_client::{ClientApiError, LlmApiToken};
 use cloud_api_types::OrganizationId;
@@ -81,7 +81,7 @@ impl CloudLlmTokenProvider for ClientTokenProvider {
     fn has_data_retention_consent(&self, cx: &impl AppContext) -> bool {
         cx.read_global(|settings_store: &SettingsStore, _| {
             settings_store
-                .get::<TelemetrySettings>(None)
+                .get::<DataRetentionSettings>(None)
                 .anthropic_retention
         })
     }
@@ -692,7 +692,6 @@ impl Render for ConfigurationView {
 mod tests {
     use super::*;
     use client::{Credentials, test::make_get_authenticated_user_response};
-    use clock::FakeSystemClock;
     use feature_flags::FeatureFlagAppExt as _;
     use gpui::TestAppContext;
     use http_client::{FakeHttpClient, Method, Response};
@@ -712,11 +711,7 @@ mod tests {
         gpui_tokio::init(cx);
         cx.update_flags(false, Vec::new());
 
-        let client = Client::new(
-            Arc::new(FakeSystemClock::new()),
-            FakeHttpClient::with_404_response(),
-            cx,
-        );
+        let client = Client::new(FakeHttpClient::with_404_response(), cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         RefreshLlmTokenListener::register(client.clone(), user_store.clone(), cx);
         let provider = CloudLanguageModelProvider::new(user_store.clone(), client.clone(), cx);

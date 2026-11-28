@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result};
 use chrono::Local;
 use collections::{HashMap, HashSet};
 use edit_prediction::{
-    data_collection::format_cursor_excerpt,
+    cursor_excerpt::format_cursor_excerpt,
     example_spec::ExampleSpec,
     udiff::{apply_diff_to_string, edits_for_diff},
 };

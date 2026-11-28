@@ -60,7 +60,7 @@ use prompt_store::{self, PromptBuilder, rules_to_skills_migration};
 use rope::Point;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use settings::{LanguageModelSelection, Settings as _, SettingsStore, SidebarSide};
+use settings::{LanguageModelSelection, Settings as _, SettingsStore};
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
 use util::{
@@ -261,30 +261,6 @@ pub(crate) fn open_abs_path_at_point(
 
 pub const DEFAULT_THREAD_TITLE: &str = "New Agent Thread";
 const PARALLEL_AGENT_LAYOUT_BACKFILL_KEY: &str = "parallel_agent_layout_backfilled";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AgentThreadSource {
-    AgentPanel,
-    GitPanel,
-    Sidebar,
-}
-
-impl AgentThreadSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AgentPanel => "agent_panel",
-            Self::GitPanel => "git_panel",
-            Self::Sidebar => "sidebar",
-        }
-    }
-}
-
-pub(crate) fn agent_sidebar_side(cx: &App) -> &'static str {
-    match AgentSettings::get_global(cx).sidebar_side() {
-        SidebarSide::Left => "left",
-        SidebarSide::Right => "right",
-    }
-}
 
 actions!(
     agent,
@@ -1201,7 +1177,6 @@ mod tests {
                 enabled: false,
                 threshold: agent_settings::AutoCompactThreshold::DEFAULT,
             },
-            enable_feedback: false,
             expand_edit_card: true,
             expand_terminal_card: true,
             terminal_init_command: None,

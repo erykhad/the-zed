@@ -612,7 +612,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::TerminalBlink>(render_dropdown)
         .add_basic_renderer::<settings::CursorShapeContent>(render_dropdown)
         .add_basic_renderer::<settings::EditPredictionPromptFormatContent>(render_dropdown)
-        .add_basic_renderer::<settings::EditPredictionDataCollectionChoice>(render_dropdown)
         .add_basic_renderer::<f32>(render_editable_number_field)
         .add_basic_renderer::<settings::AutoCompactThreshold>(render_text_field)
         .add_basic_renderer::<u32>(render_editable_number_field)
@@ -852,8 +851,6 @@ fn open_settings_editor_with(
     cx: &mut App,
     callback: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>) + 'static,
 ) {
-    telemetry::event!("Settings Viewed");
-
     let existing_window = cx
         .windows()
         .into_iter()
@@ -984,7 +981,6 @@ pub struct SettingsWindow {
     search_index: Option<Arc<SearchIndex>>,
     list_state: ListState,
     bottom_spacer_height: Pixels,
-    shown_errors: HashSet<String>,
     pub(crate) hidden_deleted_skills: HashSet<crate::pages::DeletedSkill>,
     pub(crate) regex_validation_error: Option<String>,
     pub(crate) sandbox_host_validation_error: Option<String>,
@@ -1894,8 +1890,6 @@ impl SettingsWindow {
                     window.remove_window();
                 })
                 .ok();
-
-                telemetry::event!("Settings Closed")
             }
         })
         .detach();
@@ -2028,7 +2022,6 @@ impl SettingsWindow {
                 .tab_index(HEADER_CONTAINER_TAB_INDEX)
                 .tab_stop(false),
             search_index: None,
-            shown_errors: HashSet::default(),
             hidden_deleted_skills: HashSet::default(),
             regex_validation_error: None,
             sandbox_host_validation_error: None,
@@ -2394,7 +2387,6 @@ impl SettingsWindow {
             .ok();
 
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            telemetry::event!("Settings Searched", query = query)
         }));
     }
 
@@ -2755,10 +2747,6 @@ impl SettingsWindow {
         }
         self.current_file = self.files[ix].0.clone();
 
-        if let SettingsUiFile::Project((_, _)) = &self.current_file {
-            telemetry::event!("Setting Project Clicked");
-        }
-
         self.build_ui(window, cx);
 
         if self
@@ -2785,10 +2773,6 @@ impl SettingsWindow {
             return;
         }
         self.current_file = self.files[ix].0.clone();
-
-        if let SettingsUiFile::Project((_, _)) = &self.current_file {
-            telemetry::event!("Setting Project Clicked");
-        }
 
         self.last_copied_skill_directory_path = None;
 
@@ -3257,27 +3241,16 @@ impl SettingsWindow {
                                                     },
                                                 ))
                                         })
-                                        .on_click({
-                                            let category = this.pages[entry.page_index].title;
-                                            let subcategory =
-                                                (!entry.is_root).then_some(entry.title);
-
-                                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                        .on_click(cx.listener(
+                                            move |this, event: &gpui::ClickEvent, window, cx| {
                                                 if this.toggle_navbar_entry_on_double_click(
-                                                        entry_index,
-                                                        event,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                {
+                                                    entry_index,
+                                                    event,
+                                                    window,
+                                                    cx,
+                                                ) {
                                                     return;
                                                 }
-
-                                                telemetry::event!(
-                                                    "Settings Navigation Clicked",
-                                                    category = category,
-                                                    subcategory = subcategory
-                                                );
 
                                                 this.open_and_scroll_to_navbar_entry(
                                                     entry_index,
@@ -3286,8 +3259,8 @@ impl SettingsWindow {
                                                     window,
                                                     cx,
                                                 );
-                                            })
-                                        })
+                                            },
+                                        ))
                                     })
                                     .collect()
                             }),
@@ -3919,12 +3892,8 @@ impl SettingsWindow {
             fn banner(
                 label: &'static str,
                 error: String,
-                shown_errors: &mut HashSet<String>,
                 cx: &mut Context<SettingsWindow>,
             ) -> impl IntoElement {
-                if shown_errors.insert(error.clone()) {
-                    telemetry::event!("Settings Error Shown", label = label, error = &error);
-                }
                 Banner::new()
                     .severity(Severity::Warning)
                     .child(
@@ -3955,7 +3924,6 @@ impl SettingsWindow {
                     this.child(banner(
                         "Failed to load your settings. Some values may be incorrect and changes may be lost.",
                         err,
-                        &mut self.shown_errors,
                         cx,
                     ))
                 })
@@ -3966,15 +3934,13 @@ impl SettingsWindow {
                             SettingsUiFile::User => "They can be automatically migrated to the latest version.",
                             SettingsUiFile::Server(_) | SettingsUiFile::Project(_)  => "They must be manually migrated to the latest version."
                         }.to_string(),
-                        &mut self.shown_errors,
                         cx,
                     )),
                     settings::MigrationStatus::Failed { error: err } if !parse_failed => this
                         .child(banner(
                             "Your settings file is out of date, automatic migration failed",
                             err.clone(),
-                            &mut self.shown_errors,
-                            cx,
+                                cx,
                         )),
                     _ => this,
                 })
@@ -4815,13 +4781,13 @@ fn open_user_settings_in_workspace(
 
 fn update_settings_file(
     file: SettingsUiFile,
-    file_name: Option<&'static str>,
+    _file_name: Option<&'static str>,
     window: &mut Window,
     cx: &mut App,
     update: impl 'static + Send + FnOnce(&mut SettingsContent, &App),
 ) -> Result<()> {
     let mut update = Some(update);
-    update_settings_file_inner(file, file_name, window, cx, &mut || {
+    update_settings_file_inner(file, window, cx, &mut || {
         Box::new(update.take().expect("called once"))
     })
 }
@@ -4829,13 +4795,10 @@ fn update_settings_file(
 #[inline(never)]
 fn update_settings_file_inner(
     file: SettingsUiFile,
-    file_name: Option<&'static str>,
     window: &mut Window,
     cx: &mut App,
     update: &mut dyn FnMut() -> Box<dyn Send + FnOnce(&mut SettingsContent, &App)>,
 ) -> Result<()> {
-    telemetry::event!("Settings Change", setting = file_name, type = file.setting_type());
-
     match file {
         SettingsUiFile::Project((worktree_id, rel_path)) => {
             let rel_path = rel_path.join(paths::local_settings_file_relative_path());
@@ -5128,12 +5091,16 @@ fn render_toggle_button<B: Into<bool> + From<bool> + Copy>(
         .disabled(disabled)
         .on_click({
             move |state, window, cx| {
-                telemetry::event!("Settings Change", setting = field.json_path, type = file.setting_type());
-
                 let state = *state == ui::ToggleState::Selected;
-                update_settings_file(file.clone(), field.json_path, window, cx, move |settings, app| {
-                    (field.write)(settings, Some(state.into()), app);
-                })
+                update_settings_file(
+                    file.clone(),
+                    field.json_path,
+                    window,
+                    cx,
+                    move |settings, app| {
+                        (field.write)(settings, Some(state.into()), app);
+                    },
+                )
                 .log_err(); // todo(settings_ui) don't log err
             }
         })
@@ -5502,7 +5469,6 @@ pub mod test {
                 search_index: None,
                 list_state: ListState::new(0, gpui::ListAlignment::Top, px(0.0)),
                 bottom_spacer_height: px(0.),
-                shown_errors: HashSet::default(),
                 hidden_deleted_skills: HashSet::default(),
                 regex_validation_error: None,
                 sandbox_host_validation_error: None,
@@ -5642,7 +5608,6 @@ pub mod test {
             search_index: None,
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(0.0)),
             bottom_spacer_height: px(0.),
-            shown_errors: HashSet::default(),
             hidden_deleted_skills: HashSet::default(),
             regex_validation_error: None,
             sandbox_host_validation_error: None,

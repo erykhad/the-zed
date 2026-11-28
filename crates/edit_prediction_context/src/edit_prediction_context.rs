@@ -164,27 +164,13 @@ impl RelatedExcerptStore {
         position: Anchor,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        let (project, snapshot, file_extension, identifier_line_count) =
-            this.read_with(cx, |this, cx| {
-                let snapshot = buffer.read(cx).snapshot();
-                let file_extension = snapshot
-                    .file()
-                    .and_then(|file| {
-                        Some(
-                            Path::new(file.file_name(cx))
-                                .extension()?
-                                .to_string_lossy()
-                                .into_owned(),
-                        )
-                    })
-                    .unwrap_or_default();
-                (
-                    this.project.upgrade(),
-                    snapshot,
-                    file_extension,
-                    this.identifier_line_count,
-                )
-            })?;
+        let (project, snapshot, identifier_line_count) = this.read_with(cx, |this, cx| {
+            (
+                this.project.upgrade(),
+                buffer.read(cx).snapshot(),
+                this.identifier_line_count,
+            )
+        })?;
         let Some(project) = project else {
             return Ok(());
         };
@@ -193,18 +179,6 @@ impl RelatedExcerptStore {
         if let Some(file) = &file {
             log::debug!("retrieving_context buffer:{}", file.path().as_unix_str());
         }
-        let (lsp_store, is_via_ssh) = project.read_with(cx, |project, _| {
-            (project.lsp_store(), project.is_via_remote_server())
-        });
-        let lsp_names = lsp_store.update(cx, |lsp_store, cx| {
-            buffer.update(cx, |buffer, cx| {
-                lsp_store
-                    .running_language_servers_for_local_buffer(buffer, cx)
-                    .map(|(_, server)| server.name().to_string())
-                    .collect::<Vec<_>>()
-            })
-        });
-
         this.update(cx, |_, cx| {
             cx.emit(RelatedExcerptStoreEvent::StartedRefresh);
         })?;
@@ -339,25 +313,10 @@ impl RelatedExcerptStore {
                 cache_hit_count += 1;
             }
         }
-        let lsp_fetch_latency_ms = start_time.elapsed().as_millis();
         mean_definition_latency /= cache_miss_count.max(1) as u32;
 
         let (new_cache, related_buffers) =
             rebuild_related_files(&project, new_cache, &cursor_distances, cx).await?;
-        let latency_ms = start_time.elapsed().as_millis();
-        let returned_excerpt_count = related_buffers
-            .iter()
-            .map(|related_buffer| related_buffer.anchor_ranges.len())
-            .sum::<usize>();
-        telemetry::event!(
-            "Edit Prediction LSP Context Retrieved",
-            lsp_names,
-            file_extension,
-            latency_ms,
-            lsp_fetch_latency_ms,
-            returned_excerpt_count,
-            is_via_ssh
-        );
 
         if let Some(file) = &file {
             log::debug!(

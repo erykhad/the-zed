@@ -1,4 +1,4 @@
-use client::telemetry;
+use client::system_info;
 use extension_host::ExtensionStore;
 use gpui::{App, ClipboardItem, PromptLevel, actions};
 use system_specs::{CopySystemSpecsIntoClipboard, SystemSpecs};
@@ -49,8 +49,8 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace
             .register_action(|_, _: &CopySystemSpecsIntoClipboard, window, cx| {
-                let os_name = telemetry::os_name(cx);
-                let specs = SystemSpecs::new(window, cx, os_name, telemetry::os_version());
+                let os_name = system_info::os_name(cx);
+                let specs = SystemSpecs::new(window, cx, os_name, system_info::os_version());
 
                 cx.spawn_in(window, async move |_, cx| {
                     let specs = specs.await.to_string();
@@ -85,8 +85,8 @@ pub fn init(cx: &mut App) {
                 cx.open_url(REQUEST_FEATURE_URL);
             })
             .register_action(move |_, _: &FileBugReport, window, cx| {
-                let os_name = telemetry::os_name(cx);
-                let specs = SystemSpecs::new(window, cx, os_name, telemetry::os_version());
+                let os_name = system_info::os_name(cx);
+                let specs = SystemSpecs::new(window, cx, os_name, system_info::os_version());
                 cx.spawn_in(window, async move |_, cx| {
                     let specs = specs.await;
                     cx.update(|_, cx| {
@@ -97,8 +97,8 @@ pub fn init(cx: &mut App) {
                 .detach();
             })
             .register_action(move |_, _: &EmailZed, window, cx| {
-                let os_name = telemetry::os_name(cx);
-                let specs = SystemSpecs::new(window, cx, os_name, telemetry::os_version());
+                let os_name = system_info::os_name(cx);
+                let specs = SystemSpecs::new(window, cx, os_name, system_info::os_version());
                 cx.spawn_in(window, async move |_, cx| {
                     let specs = specs.await;
                     cx.update(|_, cx| {

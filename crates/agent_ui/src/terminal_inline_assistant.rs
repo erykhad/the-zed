@@ -18,9 +18,6 @@ use language_model::{
     CompletionIntent, LanguageModelRegistry, LanguageModelRequest, LanguageModelRequestMessage,
     Role,
 };
-use language_models::provider::anthropic::telemetry::{
-    AnthropicCompletionType, AnthropicEventData, AnthropicEventType, report_anthropic_event,
-};
 use project::Project;
 use prompt_store::PromptBuilder;
 use std::sync::Arc;
@@ -85,7 +82,6 @@ impl TerminalInlineAssistant {
                 self.prompt_history.clone(),
                 prompt_buffer.clone(),
                 codegen,
-                session_id,
                 self.fs.clone(),
                 thread_store.clone(),
                 project.clone(),
@@ -300,50 +296,6 @@ impl TerminalInlineAssistant {
                     this.focus_handle(cx).focus(window, cx);
                 })
                 .log_err();
-
-            if let Some(model) = LanguageModelRegistry::read_global(cx).inline_assistant_model() {
-                let codegen = assist.codegen.read(cx);
-                let session_id = codegen.session_id();
-                let message_id = codegen.message_id.clone();
-                let model_telemetry_id = model.telemetry_id();
-                let model_provider_id = model.provider_id().to_string();
-
-                let (phase, event_type, anthropic_event_type) = if undo {
-                    (
-                        "rejected",
-                        "Assistant Response Rejected",
-                        AnthropicEventType::Reject,
-                    )
-                } else {
-                    (
-                        "accepted",
-                        "Assistant Response Accepted",
-                        AnthropicEventType::Accept,
-                    )
-                };
-
-                // Fire Zed telemetry
-                telemetry::event!(
-                    event_type,
-                    kind = "inline_terminal",
-                    phase = phase,
-                    model = model_telemetry_id,
-                    model_provider = model_provider_id,
-                    message_id = message_id,
-                    session_id = session_id,
-                );
-
-                report_anthropic_event(
-                    &model,
-                    AnthropicEventData {
-                        completion_type: AnthropicCompletionType::Terminal,
-                        event: anthropic_event_type,
-                        language_name: None,
-                        message_id,
-                    },
-                    cx,
-                );
-            }
 
             assist.codegen.update(cx, |codegen, cx| {
                 if undo {

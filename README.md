@@ -23,7 +23,7 @@ Other platforms are not yet available:
 
 ### Contributing
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.
+See the [development docs](./docs/src/development.md) for building Zed and contributor links.
 
 Also... we're hiring! Check out our [jobs](https://zed.dev/jobs) page for open roles.
 

@@ -236,12 +236,6 @@ pub struct CrashPanic {
 /// back to filling in itself when a session never reported one.
 pub const SENTRY_USER_ID: &str = "sentry[user][id]";
 
-#[derive(Debug, Clone)]
-pub struct UserInfo {
-    pub metrics_id: Option<String>,
-    pub is_staff: Option<bool>,
-}
-
 fn send_crash_server_message(crash_client: &Arc<Client>, message: CrashServerMessage) {
     let data = match serde_json::to_vec(&message) {
         Ok(data) => data,
@@ -258,19 +252,6 @@ fn send_crash_server_message(crash_client: &Arc<Client>, message: CrashServerMes
 
 pub fn set_gpu_info(crash_client: &Arc<Client>, specs: GpuSpecs) {
     send_crash_server_message(crash_client, CrashServerMessage::GPUInfo(specs));
-}
-
-pub fn set_user_info(crash_client: &Arc<Client>, info: UserInfo) {
-    set_tags(
-        crash_client,
-        [
-            (SENTRY_USER_ID, info.metrics_id),
-            (
-                "sentry[user][is_staff]",
-                info.is_staff.map(|is_staff| is_staff.to_string()),
-            ),
-        ],
-    );
 }
 
 /// Attaches a value to every crash this session produces from now on, or clears

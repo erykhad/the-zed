@@ -843,10 +843,6 @@ impl Item for LspLogView {
         "LSP Logs".into()
     }
 
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        None
-    }
-
     fn as_searchable(
         &self,
         handle: &Entity<Self>,

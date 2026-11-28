@@ -52,7 +52,7 @@ use ui::{
     Avatar, ButtonLike, ContextMenu, ContextMenuEntry, IconWithIndicator, Indicator, PopoverMenu,
     PopoverMenuHandle, TintColor, Tooltip, prelude::*, utils::platform_title_bar_height,
 };
-use update_version::UpdateVersion;
+use update_version::{UpdateVersion, update_available_label};
 use util::ResultExt;
 use workspace::{
     AccessibleMode, MultiWorkspace, ToggleWorktreeSecurity, Workspace,
@@ -1184,11 +1184,9 @@ impl TitleBar {
             client::Status::UpgradeRequired => {
                 let auto_updater = auto_update::AutoUpdater::get(cx);
                 let label = match auto_updater.map(|auto_update| auto_update.read(cx).status()) {
-                    Some(AutoUpdateStatus::Updated { .. }) => "Please restart Zed to Collaborate",
-                    Some(AutoUpdateStatus::Installing { .. })
-                    | Some(AutoUpdateStatus::Downloading { .. })
-                    | Some(AutoUpdateStatus::Checking) => "Updating...",
+                    Some(AutoUpdateStatus::Checking) => "Checking for Updates...",
                     Some(AutoUpdateStatus::Idle)
+                    | Some(AutoUpdateStatus::Available { .. })
                     | Some(AutoUpdateStatus::Errored { .. })
                     | None => "Please update Zed to Collaborate",
                 };
@@ -1197,12 +1195,6 @@ impl TitleBar {
                     Button::new("connection-status", label)
                         .label_size(LabelSize::Small)
                         .on_click(|_, window, cx| {
-                            if let Some(auto_updater) = auto_update::AutoUpdater::get(cx)
-                                && auto_updater.read(cx).status().is_updated()
-                            {
-                                workspace::reload(cx);
-                                return;
-                            }
                             auto_update::check(&Default::default(), window, cx);
                         })
                         .into_any_element(),
@@ -1232,8 +1224,16 @@ impl TitleBar {
             })
     }
 
+    fn apply_update_tooltip(button: ButtonLike, update_notice: Option<String>) -> ButtonLike {
+        match update_notice {
+            Some(update_notice) => button.tooltip(Tooltip::text(update_notice)),
+            None => button,
+        }
+    }
+
     pub fn render_user_menu_button(&mut self, cx: &mut Context<Self>) -> impl Element {
-        let show_update_button = self.update_version.read(cx).show_update_in_menu_bar();
+        let available_version = self.update_version.read(cx).available_version();
+        let show_update_button = available_version.is_some();
 
         let user_store = self.user_store.clone();
         let workspace = self.workspace.clone();
@@ -1259,6 +1259,7 @@ impl TitleBar {
             .collect();
 
         let show_user_picture = TitleBarSettings::get_global(cx).show_user_picture;
+        let update_notice = available_version.as_ref().map(update_available_label);
 
         let trigger = if is_signed_in && show_user_picture {
             let avatar = user_avatar.map(|avatar| Avatar::new(avatar)).map(|avatar| {
@@ -1275,22 +1276,40 @@ impl TitleBar {
                 }
             });
 
-            ButtonLike::new("user-menu")
-                .aria_label("User menu")
-                .tab_index(0isize)
-                .child(
-                    h_flex()
-                        .when_some(business_organization, |this, organization| {
-                            this.gap_2()
-                                .child(Label::new(&organization.name).size(LabelSize::Small))
-                        })
-                        .children(avatar),
-                )
+            Self::apply_update_tooltip(
+                ButtonLike::new("user-menu")
+                    .aria_label("User menu")
+                    .tab_index(0isize)
+                    .child(
+                        h_flex()
+                            .when_some(business_organization, |this, organization| {
+                                this.gap_2()
+                                    .child(Label::new(&organization.name).size(LabelSize::Small))
+                            })
+                            .children(avatar),
+                    ),
+                update_notice.clone(),
+            )
         } else {
-            ButtonLike::new("user-menu")
-                .aria_label("User menu")
-                .tab_index(0isize)
-                .child(Icon::new(IconName::ChevronDown).size(IconSize::Small))
+            let menu_icon = if show_update_button {
+                IconWithIndicator::new(
+                    Icon::new(IconName::ChevronDown).size(IconSize::Small),
+                    Some(Indicator::dot().color(Color::Accent)),
+                )
+                .indicator_border_color(Some(cx.theme().colors().title_bar_background))
+                .into_any_element()
+            } else {
+                Icon::new(IconName::ChevronDown)
+                    .size(IconSize::Small)
+                    .into_any_element()
+            };
+            Self::apply_update_tooltip(
+                ButtonLike::new("user-menu")
+                    .aria_label("User menu")
+                    .tab_index(0isize)
+                    .child(menu_icon),
+                update_notice,
+            )
         };
 
         PopoverMenu::new("user-menu")
@@ -1327,23 +1346,20 @@ impl TitleBar {
                         )
                         .separator()
                     })
-                    .when(show_update_button, |this| {
+                    .when_some(available_version.clone(), |this, available_version| {
                         this.custom_entry(
                             move |_window, _cx| {
                                 h_flex()
                                     .w_full()
-                                    .gap_1()
                                     .justify_between()
-                                    .child(Label::new("Restart to update Zed").color(Color::Accent))
                                     .child(
-                                        Icon::new(IconName::Download)
-                                            .size(IconSize::Small)
+                                        Label::new(update_available_label(&available_version))
                                             .color(Color::Accent),
                                     )
                                     .into_any_element()
                             },
                             move |_, cx| {
-                                workspace::reload(cx);
+                                auto_update::view_release_notes(&auto_update::ViewReleaseNotes, cx);
                             },
                         )
                         .separator()
