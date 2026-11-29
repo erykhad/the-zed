@@ -4217,13 +4217,11 @@ impl Editor {
     }
 
     fn active_run_indicators(
-        &mut self,
+        &self,
         range: Range<DisplayRow>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        snapshot: &EditorSnapshot,
+        cx: &App,
     ) -> HashSet<DisplayRow> {
-        let snapshot = self.snapshot(window, cx);
-
         let offset_range_start =
             snapshot.display_point_to_point(DisplayPoint::new(range.start, 0), Bias::Left);
 
@@ -4356,16 +4354,14 @@ impl Editor {
     fn active_breakpoints(
         &self,
         range: Range<DisplayRow>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        snapshot: &EditorSnapshot,
+        cx: &App,
     ) -> HashMap<DisplayRow, (Anchor, Breakpoint, Option<BreakpointSessionState>)> {
         let mut breakpoint_display_points = HashMap::default();
 
         let Some(breakpoint_store) = self.breakpoint_store.clone() else {
             return breakpoint_display_points;
         };
-
-        let snapshot = self.snapshot(window, cx);
 
         let multi_buffer_snapshot = snapshot.buffer_snapshot();
 
@@ -5082,8 +5078,8 @@ impl Editor {
 
             // Check whether the just-entered snippet ends with an auto-closable bracket.
             if self.autoclose_regions.is_empty() {
-                let snapshot = self.buffer.read(cx).snapshot(cx);
-                for selection in &mut self.selections.all::<Point>(&self.display_snapshot(cx)) {
+                let snapshot = self.display_snapshot(cx);
+                for selection in &mut self.selections.all::<Point>(&snapshot) {
                     let selection_head = selection.head();
                     let Some(scope) = snapshot.language_scope_at(selection_head) else {
                         continue;
@@ -5102,6 +5098,7 @@ impl Editor {
                         .max();
                     if let Some(max_lookup_length) = max_lookup_length {
                         let next_text = snapshot
+                            .buffer
                             .chars_at(selection_head)
                             .take(max_lookup_length)
                             .collect::<String>();
@@ -5358,9 +5355,10 @@ impl Editor {
         if self.read_only(cx) {
             return;
         }
-        let mut selections = self.selections.all_adjusted(&self.display_snapshot(cx));
+        let snapshot = self.display_snapshot(cx);
+        let mut selections = self.selections.all_adjusted(&snapshot);
         let buffer = self.buffer.read(cx);
-        let snapshot = buffer.snapshot(cx);
+        let snapshot = &snapshot.buffer;
         let rows_iter = selections.iter().map(|s| s.head().row);
         let suggested_indents = snapshot.suggested_indents(rows_iter, cx);
 
@@ -5499,12 +5497,13 @@ impl Editor {
             return;
         }
 
-        let mut selections = self.selections.all::<Point>(&self.display_snapshot(cx));
+        let snapshot = self.display_snapshot(cx);
+        let mut selections = self.selections.all::<Point>(&snapshot);
         let mut prev_edited_row = 0;
         let mut row_delta = 0;
         let mut edits = Vec::new();
         let buffer = self.buffer.read(cx);
-        let snapshot = buffer.snapshot(cx);
+        let snapshot = &snapshot.buffer;
         for selection in &mut selections {
             if selection.start.row != prev_edited_row {
                 row_delta = 0;
@@ -5795,8 +5794,9 @@ impl Editor {
         if self.read_only(cx) {
             return;
         }
+        let snapshot = self.display_snapshot(cx);
         let mut row_ranges = Vec::<Range<MultiBufferRow>>::new();
-        for selection in self.selections.all::<Point>(&self.display_snapshot(cx)) {
+        for selection in self.selections.all::<Point>(&snapshot) {
             let start = MultiBufferRow(selection.start.row);
             // Treat single line selections as if they include the next line. Otherwise this action
             // would do nothing for single line selections individual cursors.
@@ -5824,17 +5824,17 @@ impl Editor {
             row_ranges.push(start..end);
         }
 
-        let snapshot = self.buffer.read(cx).snapshot(cx);
         let mut cursor_positions = Vec::new();
         for row_range in &row_ranges {
-            let anchor = snapshot.anchor_before(Point::new(
+            let anchor = snapshot.buffer.anchor_before(Point::new(
                 row_range.end.previous_row().0,
-                snapshot.line_len(row_range.end.previous_row()),
+                snapshot.buffer.line_len(row_range.end.previous_row()),
             ));
             cursor_positions.push(anchor..anchor);
         }
 
         self.transact(window, cx, |this, window, cx| {
+            let snapshot = this.buffer.read(cx).snapshot(cx);
             for row_range in row_ranges.into_iter().rev() {
                 for row in row_range.iter_rows().rev() {
                     let end_of_line = Point::new(row.0, snapshot.line_len(row));
@@ -6021,17 +6021,13 @@ impl Editor {
             return;
         }
 
-        let snapshot = self.buffer.read(cx).snapshot(cx);
-
         let mut edits = Vec::new();
         let mut boundaries = Vec::new();
 
-        for selection in self
-            .selections
-            .all_adjusted(&self.display_snapshot(cx))
-            .iter()
-        {
+        let snapshot = self.display_snapshot(cx);
+        for selection in self.selections.all_adjusted(&snapshot).iter() {
             let Some(wrap_config) = snapshot
+                .buffer
                 .language_at(selection.start)
                 .and_then(|lang| lang.config().wrap_characters.clone())
             else {
@@ -7407,10 +7403,12 @@ impl Editor {
         if self.read_only(cx) {
             return;
         }
-        let buffer = self.buffer.read(cx).snapshot(cx);
+
+        let snapshot = self.display_snapshot(cx);
+        let buffer = &snapshot.buffer;
 
         let mut selections = Vec::new();
-        for selection in self.selections.all_adjusted(&self.display_snapshot(cx)) {
+        for selection in self.selections.all_adjusted(&snapshot) {
             let (start, end) = if selection.is_empty() {
                 let (word_range, _) = buffer.surrounding_word(selection.start, None);
                 (word_range.start, word_range.end)
@@ -9140,8 +9138,9 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selection = self.selections.newest::<Point>(&self.display_snapshot(cx));
-        let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+        let snapshot = self.display_snapshot(cx);
+        let selection = self.selections.newest::<Point>(&snapshot);
+        let multi_buffer_snapshot = &snapshot.buffer;
 
         if let Some(file_location) = maybe!({
             let (buffer, range) = multi_buffer_snapshot
@@ -10584,11 +10583,10 @@ impl Editor {
                 }
             }
             None => {
-                let selections = self
-                    .selections
-                    .all::<MultiBufferOffset>(&self.display_snapshot(cx));
+                let snapshot = self.display_snapshot(cx);
+                let selections = self.selections.all::<MultiBufferOffset>(&snapshot);
                 let multi_buffer = self.buffer.read(cx);
-                let multi_buffer_snapshot = multi_buffer.snapshot(cx);
+                let multi_buffer_snapshot = &snapshot.buffer;
                 for selection in selections {
                     for (snapshot, range, anchor) in multi_buffer_snapshot
                         .range_to_buffer_ranges_with_deleted_hunks(selection.range())
@@ -10780,16 +10778,14 @@ impl Editor {
         range: Range<MultiBufferOffsetUtf16>,
         cx: &mut App,
     ) -> Vec<Range<MultiBufferOffsetUtf16>> {
-        let selections = self
-            .selections
-            .all::<MultiBufferOffsetUtf16>(&self.display_snapshot(cx));
+        let snapshot = self.display_snapshot(cx);
+        let selections = self.selections.all::<MultiBufferOffsetUtf16>(&snapshot);
         let newest_selection = selections
             .iter()
             .max_by_key(|selection| selection.id)
             .unwrap();
         let start_delta = range.start.0.0 as isize - newest_selection.start.0.0 as isize;
         let end_delta = range.end.0.0 as isize - newest_selection.end.0.0 as isize;
-        let snapshot = self.buffer.read(cx).read(cx);
         selections
             .into_iter()
             .map(|mut selection| {
@@ -10816,9 +10812,10 @@ impl Editor {
             highlight: Option<&'a str>,
         }
 
-        let snapshot = self.buffer.read(cx).snapshot(cx);
-        let mut selection = self.selections.newest::<Point>(&self.display_snapshot(cx));
-        let max_point = snapshot.max_point();
+        let snapshot = self.display_snapshot(cx);
+        let buffer_snapshot = &snapshot.buffer;
+        let mut selection = self.selections.newest::<Point>(&snapshot);
+        let max_point = buffer_snapshot.max_point();
 
         let range = if self.selections.line_mode() {
             selection.start = Point::new(selection.start.row, 0);
@@ -10831,7 +10828,7 @@ impl Editor {
             selection.range()
         };
 
-        let chunks = snapshot.chunks(
+        let chunks = buffer_snapshot.chunks(
             range,
             LanguageAwareStyling {
                 tree_sitter: true,
