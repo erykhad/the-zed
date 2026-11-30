@@ -19,6 +19,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use workspace::Workspace;
+pub use zed_actions::auto_update::Check;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const NIGHTLY_POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -39,8 +40,6 @@ const RELEASE_TAG_COMMIT_SEPARATOR: &str = "-g";
 actions!(
     auto_update,
     [
-        /// Checks for available updates.
-        Check,
         /// Dismisses the update error message.
         DismissMessage,
         /// Opens the release notes for the current version in a browser.
