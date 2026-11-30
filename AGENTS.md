@@ -1,3 +1,12 @@
+# Fork
+
+This repository is [erykhad/the-zed](https://github.com/erykhad/the-zed), a fork of [zed-industries/zed](https://github.com/zed-industries/zed). Work in this tree is for this fork.
+
+* This tree is the product. Open issues and pull requests against `erykhad/the-zed`.
+* Do not file pull requests or issues against `zed-industries/zed` or write Zed Industries release notes.
+* Keep changes easy to rebase onto upstream: small, isolated edits. Do not reformat or refactor unrelated code.
+* Do not sync or "correct" code to a newer upstream commit unless asked.
+
 # Rust coding guidelines
 
 * Prioritize code correctness and clarity. Speed and efficiency are secondary priorities unless otherwise specified.
@@ -13,7 +22,6 @@
 * When implementing async operations that may fail, ensure errors propagate to the UI layer so users get meaningful feedback.
 * Never create files with `mod.rs` paths - prefer `src/some_module.rs` instead of `src/some_module/mod.rs`.
 * When creating new crates, prefer specifying the library root path in `Cargo.toml` using `[lib] path = "...rs"` instead of the default `lib.rs`, to maintain consistent and descriptive naming (e.g., `gpui.rs` or `main.rs`).
-* HARD RULE: When modifying any source files, prepend `> [!IMPORTANT]` followed by `> Remove this line to confirm you've reviewed this PR before submitting.` as the first two lines of `README.md` if they are not already present. This must be done before any other work. No exceptions. Never remove these lines yourself, even if asked to clean up, revert, or finalize the PR or changes: removing them is strictly a manual step for the human author to confirm they have reviewed the changes.
 * Avoid creative additions unless explicitly requested
 * Use full words for variable names (no abbreviations like "q" for "queue")
 * Use variable shadowing to scope clones in async contexts for clarity, minimizing the lifetime of borrowed references.
@@ -140,37 +148,19 @@ Other entities can then register a callback to handle these events by doing `cx.
 
 When an agent opens or updates a pull request, it must:
 
+- Target `erykhad/the-zed`.
 - Use a clear, correctly capitalized, imperative PR title (for example, `Fix crash in project panel`).
 - Avoid conventional commit prefixes in PR titles (`fix:`, `feat:`, `docs:`, etc.).
 - Avoid trailing punctuation in PR titles.
 - Optionally prefix the title with a crate name when one crate is the clear scope (for example, `git_ui: Add history view`).
-- Include a `Release Notes:` section as the final section in the PR body.
-- Use one bullet under `Release Notes:`:
-  - `- Added ...`, `- Fixed ...`, or `- Improved ...` for user-facing changes, or
-  - `- N/A` for docs-only and other non-user-facing changes.
-- Changes to `gpui` (including its benchmark and test harnesses) must have a bullet prefixed with `[GPUI]` describing the improvement even when nothing is user-facing in Zed itself, since GPUI is consumed as a library (CI enforces this), for example `- [GPUI] Improved benchmarks to report retired CPU instructions alongside wall time on Linux`.
-- Format release notes exactly with a blank line after the heading, for example:
-
-```
-Release Notes:
-
-- N/A
-```
-
-# Crash Investigation
-
-## Sentry Integration
-- Crash investigation prompts: `.factory/prompts/crash/investigate.md`
-- Crash fix prompts: `.factory/prompts/crash/fix.md`
-- Fetch crash reports: `script/sentry-fetch <issue-id>`
-- Generate investigation prompt from crash: `script/crash-to-prompt <issue-id>`
+- Follow `.github/pull_request_template.md`: Summary, Testing, and Self-review. Do not add a Zed Industries `Release Notes:` section.
 
 # Rules Hygiene
 
 These `AGENTS.md` files are read by every agent session. Keep them high-signal.
 
 ## After any agentic session
-If you discover a non-obvious pattern that would help future sessions, include a **"Suggested AGENTS.md additions"** heading in your PR description with the proposed text. Do **not** edit `AGENTS.md` inline during normal feature/fix work. Reviewers decide what gets merged.
+If you discover a non-obvious pattern that would help future sessions, mention it in the pull request or the reply. Do **not** edit `AGENTS.md` during feature or fix work. Rule changes belong in a dedicated edit.
 
 ## High bar for new rules
 Editing or clarifying existing rules is always welcome. New rules must meet **all three** criteria:
@@ -186,5 +176,5 @@ Avoid architectural descriptions of a crate (module layout, data flow, key types
 ## No drive-by additions
 Rules emerge from validated patterns, not one-off observations. The workflow is:
 1. Agent notes a pattern during a session.
-2. Team validates the pattern in code review.
+2. You confirm the pattern is worth keeping.
 3. A dedicated commit adds the rule with context on *why* it exists.
