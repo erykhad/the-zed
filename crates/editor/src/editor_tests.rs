@@ -38445,7 +38445,8 @@ async fn test_active_bookmarks(cx: &mut TestAppContext) {
     let active = ctx
         .editor
         .update_in(&mut ctx.cx, |editor: &mut Editor, window, cx| {
-            editor.active_bookmarks(DisplayRow(0)..DisplayRow(10), window, cx)
+            let snapshot = editor.snapshot(window, cx);
+            editor.active_bookmarks(DisplayRow(0)..DisplayRow(10), &snapshot, cx)
         });
     assert!(active.contains(&DisplayRow(1)));
     assert!(active.contains(&DisplayRow(3)));
@@ -38458,7 +38459,8 @@ async fn test_active_bookmarks(cx: &mut TestAppContext) {
     let active = ctx
         .editor
         .update_in(&mut ctx.cx, |editor: &mut Editor, window, cx| {
-            editor.active_bookmarks(DisplayRow(2)..DisplayRow(6), window, cx)
+            let snapshot = editor.snapshot(window, cx);
+            editor.active_bookmarks(DisplayRow(2)..DisplayRow(6), &snapshot, cx)
         });
     assert!(active.contains(&DisplayRow(3)));
     assert!(active.contains(&DisplayRow(5)));
@@ -38475,7 +38477,8 @@ async fn test_clearing_bookmark_store_notifies_editor(cx: &mut TestAppContext) {
     let active = ctx
         .editor
         .update_in(&mut ctx.cx, |editor: &mut Editor, window, cx| {
-            editor.active_bookmarks(DisplayRow(0)..DisplayRow(4), window, cx)
+            let snapshot = editor.snapshot(window, cx);
+            editor.active_bookmarks(DisplayRow(0)..DisplayRow(4), &snapshot, cx)
         });
     assert!(active.contains(&DisplayRow(1)));
     assert!(active.contains(&DisplayRow(3)));
@@ -38505,7 +38508,8 @@ async fn test_clearing_bookmark_store_notifies_editor(cx: &mut TestAppContext) {
     let active = ctx
         .editor
         .update_in(&mut ctx.cx, |editor: &mut Editor, window, cx| {
-            editor.active_bookmarks(DisplayRow(0)..DisplayRow(4), window, cx)
+            let snapshot = editor.snapshot(window, cx);
+            editor.active_bookmarks(DisplayRow(0)..DisplayRow(4), &snapshot, cx)
         });
     assert!(active.is_empty());
 }
@@ -38551,7 +38555,8 @@ async fn test_clear_bookmarks_action_repaints_workspace_editor(cx: &mut TestAppC
     });
 
     let active = editor.update_in(&mut cx, |editor, window, cx| {
-        editor.active_bookmarks(DisplayRow(0)..DisplayRow(4), window, cx)
+        let snapshot = editor.snapshot(window, cx);
+        editor.active_bookmarks(DisplayRow(0)..DisplayRow(4), &snapshot, cx)
     });
     assert!(active.contains(&DisplayRow(1)));
 
@@ -38575,7 +38580,8 @@ async fn test_clear_bookmarks_action_repaints_workspace_editor(cx: &mut TestAppC
         "workspace::ClearBookmarks should notify the editor so its gutter repaints"
     );
     let active = editor.update_in(&mut cx, |editor, window, cx| {
-        editor.active_bookmarks(DisplayRow(0)..DisplayRow(4), window, cx)
+        let snapshot = editor.snapshot(window, cx);
+        editor.active_bookmarks(DisplayRow(0)..DisplayRow(4), &snapshot, cx)
     });
     assert!(active.is_empty());
 }
