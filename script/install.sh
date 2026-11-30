@@ -1,9 +1,20 @@
 #!/usr/bin/env sh
 set -eu
 
-# Downloads a tarball from https://zed.dev/releases and unpacks it
-# into ~/.local/. If you'd prefer to do this manually, instructions are at
-# https://zed.dev/docs/linux.
+# Downloads a build from https://github.com/erykhad/the-zed/releases and installs
+# it: on Linux into ~/.local/, on macOS into /Applications.
+# Set ZED_VERSION to a release tag (for example v0.230.0-gabc1234) to install
+# that release instead of the latest one.
+
+RELEASES_URL="https://github.com/erykhad/the-zed/releases"
+
+release_asset_url() {
+    if [ "$ZED_VERSION" = "latest" ]; then
+        echo "$RELEASES_URL/latest/download/$1"
+    else
+        echo "$RELEASES_URL/download/$ZED_VERSION/$1"
+    fi
+}
 
 main() {
     platform="$(uname -s)"
@@ -83,7 +94,7 @@ linux() {
         cp "$ZED_BUNDLE_PATH" "$temp/zed-linux-$arch.tar.gz"
     else
         echo "Downloading Zed version: $ZED_VERSION"
-        curl "https://cloud.zed.dev/releases/$channel/$ZED_VERSION/download?asset=zed&arch=$arch&os=linux&source=install.sh" > "$temp/zed-linux-$arch.tar.gz"
+        curl "$(release_asset_url "zed-linux-$arch.tar.gz")" > "$temp/zed-linux-$arch.tar.gz"
     fi
 
     suffix=""
@@ -152,7 +163,7 @@ linux() {
 
 macos() {
     echo "Downloading Zed version: $ZED_VERSION"
-    curl "https://cloud.zed.dev/releases/$channel/$ZED_VERSION/download?asset=zed&os=macos&arch=$arch&source=install.sh" > "$temp/Zed-$arch.dmg"
+    curl "$(release_asset_url "Zed-$arch.dmg")" > "$temp/Zed-$arch.dmg"
     hdiutil attach -quiet "$temp/Zed-$arch.dmg" -mountpoint "$temp/mount"
     app="$(cd "$temp/mount/"; echo *.app)"
     echo "Installing $app"

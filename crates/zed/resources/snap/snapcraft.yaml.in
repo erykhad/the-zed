@@ -9,10 +9,9 @@ description: |
 grade: "$SNAP_GRADE"
 confinement: classic
 compression: lzo
-website: https://zed.dev/
-source-code: https://github.com/zed-industries/zed
-issues: https://github.com/zed-industries/zed/issues
-contact: https://zed.dev/community-links#support-and-feedback
+website: https://github.com/erykhad/the-zed
+source-code: https://github.com/erykhad/the-zed
+issues: https://github.com/erykhad/the-zed/issues
 
 parts:
   zed:

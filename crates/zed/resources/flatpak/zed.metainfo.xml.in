@@ -6,8 +6,8 @@
 
     <name>$APP_NAME</name>
     <summary>High-performance, multiplayer code editor</summary>
-    <developer id="dev.zed">
-        <name translate="no">Zed Industries, Inc.</name>
+    <developer id="io.github.erykhad">
+        <name translate="no">erykhad</name>
     </developer>
     <description>
         <p>
@@ -35,12 +35,9 @@
     </content_rating>
 
     <url type="homepage">https://zed.dev</url>
-    <url type="bugtracker">https://github.com/zed-industries/zed/issues</url>
-    <url type="faq">https://zed.dev/faq</url>
+    <url type="bugtracker">https://github.com/erykhad/the-zed/issues</url>
     <url type="help">https://zed.dev/docs/getting-started</url>
-    <url type="contact">https://zed.dev/community-links</url>
-    <url type="vcs-browser">https://github.com/zed-industries/zed</url>
-    <url type="contribute">https://github.com/zed-industries/zed/blob/main/CONTRIBUTING.md</url>
+    <url type="vcs-browser">https://github.com/erykhad/the-zed</url>
 
     <supports>
         <internet>offline-only</internet>

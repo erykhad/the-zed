@@ -10,9 +10,9 @@ open_result=false
 local_install=false
 can_code_sign=false
 
-# This must match the team in the provisioning profile.
-IDENTITY="Zed Industries, Inc."
-APPLE_NOTARIZATION_TEAM="MQ55VZLNZQ"
+# The name of your Developer ID Application certificate, for example
+# "Developer ID Application: Jane Doe (ABCDE12345)". Only used when signing.
+IDENTITY="${MACOS_SIGNING_IDENTITY:-}"
 
 # Function for displaying help info
 help_info() {
@@ -141,6 +141,10 @@ else
 fi
 
 if [[ -n "${MACOS_CERTIFICATE:-}" && -n "${MACOS_CERTIFICATE_PASSWORD:-}" && -n "${APPLE_NOTARIZATION_KEY:-}" && -n "${APPLE_NOTARIZATION_KEY_ID:-}" && -n "${APPLE_NOTARIZATION_ISSUER_ID:-}" ]]; then
+    if [[ -z "$IDENTITY" ]]; then
+        echo "MACOS_SIGNING_IDENTITY must be set to the certificate name when signing secrets are provided." >&2
+        exit 1
+    fi
     can_code_sign=true
 
     echo "Setting up keychain for code signing..."
@@ -232,8 +236,9 @@ function sign_app_binaries() {
     echo "Downloading git binary"
     download_git "${target_triple}" "${app_path}/Contents/MacOS/git"
 
-    # Note: The app identifier for our development builds is the same as the app identifier for nightly.
-    cp crates/zed/contents/$channel/embedded.provisionprofile "${app_path}/Contents/"
+    # The provisioning profiles in crates/zed/contents belong to Zed Industries' Apple team.
+    # They don't match any other signing certificate, and none of the entitlements in
+    # zed.entitlements need a profile, so they are not embedded.
 
     if [[ $can_code_sign = true ]]; then
         echo "Code signing binaries"
@@ -249,11 +254,6 @@ function sign_app_binaries() {
         echo "This bundle is being signed without all entitlements, some features (e.g. universal links) will not work"
         echo "====== WARNING ======"
 
-        # NOTE: if you need to test universal links you have a few paths forward:
-        # - create a PR and tag it with the `run-bundling` label, and download the .dmg file from there.
-        # - get a signing key for the MQ55VZLNZQ team from Nathan.
-        # - create your own signing key, and update references to MQ55VZLNZQ to your own team ID
-        # then comment out this line.
         cat crates/zed/resources/zed.entitlements | sed '/com.apple.developer.associated-domains/,+1d' > "${app_path}/Contents/Resources/zed.entitlements"
 
         codesign --force --deep --entitlements "${app_path}/Contents/Resources/zed.entitlements" --sign ${MACOS_SIGNING_KEY:- -} "${app_path}" -v

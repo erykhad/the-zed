@@ -1,0 +1,131 @@
+# Builds the Linux tarballs and remote servers for x86_64 and aarch64 and adds
+# them to this commit's GitHub release. Run it alone to release only Linux, or
+# through fork_release to release every platform. If one architecture fails, the
+# other is still uploaded. The app's updater and remote development
+# (crates/auto_update) depend on the release tag format
+# `v<version>-g<7 character SHA>` and on the asset file names.
+name: release_linux
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: '1'
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release once the files are uploaded
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        clean: false
+    - id: compute-tag
+      name: Compute release tag
+      run: echo "tag=v$(script/get-crate-version zed)-g${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+    outputs:
+      tag: ${{ steps.compute-tag.outputs.tag }}
+    timeout-minutes: 15
+  bundle_linux:
+    needs:
+    - tag
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - arch: x86_64
+          runner: ubuntu-22.04
+        - arch: aarch64
+          runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      ZED_RELEASES_REPOSITORY: ${{ github.repository }}
+      CC: clang-18
+      CXX: clang++-18
+      LLD: /usr/bin/ld.lld-18
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        clean: false
+    - name: Set up sccache
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+    - name: Set stable release channel
+      run: echo stable > crates/zed/RELEASE_CHANNEL
+    - name: Free disk space
+      run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+    - name: Install Linux dependencies
+      run: ./script/linux
+    - name: Download WASI SDK
+      run: ./script/download-wasi-sdk
+    # Ubuntu 22.04 keeps the required glibc version low, but its own clang is
+    # too old to build webrtc-sys.
+    - name: Install clang 18
+      run: |
+        sudo curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc
+        echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-18.list
+        sudo apt-get update
+        sudo apt-get install -y clang-18 lld-18
+    - name: Bundle
+      run: ./script/bundle-linux --skip-sentry
+    - name: Upload zed-linux-${{ matrix.arch }}.tar.gz
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: zed-linux-${{ matrix.arch }}.tar.gz
+        path: target/release/zed-linux-${{ matrix.arch }}.tar.gz
+        if-no-files-found: error
+    - name: Upload zed-remote-server-linux-${{ matrix.arch }}.gz
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: zed-remote-server-linux-${{ matrix.arch }}.gz
+        path: target/zed-remote-server-linux-${{ matrix.arch }}.gz
+        if-no-files-found: error
+    timeout-minutes: 300
+  upload:
+    needs:
+    - tag
+    - bundle_linux
+    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        sparse-checkout: script
+    - name: Download artifacts
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        path: release-artifacts
+    - name: Upload to release
+      run: |
+        shopt -s nullglob
+        files=(release-artifacts/*/*)
+        script/upload-fork-release "$TAG" "$PUBLISH" "${files[@]}"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ needs.tag.outputs.tag }}
+        PUBLISH: ${{ inputs.publish }}
+    timeout-minutes: 30
+concurrency:
+  group: release-linux-${{ github.sha }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash -euxo pipefail {0}

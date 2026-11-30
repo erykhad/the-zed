@@ -1,0 +1,114 @@
+# Builds the macOS DMG and remote server and adds them to this commit's GitHub
+# release. Run it alone to release only macOS, or through fork_release to
+# release every platform. The app's updater and remote development
+# (crates/auto_update) depend on the release tag format
+# `v<version>-g<7 character SHA>` and on the asset file names.
+name: release_macos
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: '1'
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release once the files are uploaded
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        clean: false
+    - id: compute-tag
+      name: Compute release tag
+      run: echo "tag=v$(script/get-crate-version zed)-g${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+    outputs:
+      tag: ${{ steps.compute-tag.outputs.tag }}
+    timeout-minutes: 15
+  bundle_mac_aarch64:
+    needs:
+    - tag
+    runs-on: macos-26
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      ZED_RELEASES_REPOSITORY: ${{ github.repository }}
+      # Code signing and notarization. Bundling signs ad hoc when any of the
+      # certificate or notarization values are empty.
+      MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      APPLE_NOTARIZATION_KEY: ${{ secrets.APPLE_NOTARIZATION_KEY }}
+      APPLE_NOTARIZATION_KEY_ID: ${{ secrets.APPLE_NOTARIZATION_KEY_ID }}
+      APPLE_NOTARIZATION_ISSUER_ID: ${{ secrets.APPLE_NOTARIZATION_ISSUER_ID }}
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        clean: false
+    - name: Set up sccache
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+    - name: Set stable release channel
+      run: echo stable > crates/zed/RELEASE_CHANNEL
+    - name: Set up Node
+      uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4
+      with:
+        node-version: '24'
+        check-latest: true
+        package-manager-cache: false
+    - name: Bundle
+      run: ./script/bundle-mac aarch64-apple-darwin
+    - name: Upload Zed-aarch64.dmg
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: Zed-aarch64.dmg
+        path: target/aarch64-apple-darwin/release/Zed-aarch64.dmg
+        if-no-files-found: error
+    - name: Upload zed-remote-server-macos-aarch64.gz
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: zed-remote-server-macos-aarch64.gz
+        path: target/zed-remote-server-macos-aarch64.gz
+        if-no-files-found: error
+    timeout-minutes: 300
+  upload:
+    needs:
+    - tag
+    - bundle_mac_aarch64
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        sparse-checkout: script
+    - name: Download artifacts
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        path: release-artifacts
+    - name: Upload to release
+      run: script/upload-fork-release "$TAG" "$PUBLISH" release-artifacts/*/*
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ needs.tag.outputs.tag }}
+        PUBLISH: ${{ inputs.publish }}
+    timeout-minutes: 30
+concurrency:
+  group: release-macos-${{ github.sha }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash -euxo pipefail {0}

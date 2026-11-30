@@ -19,17 +19,54 @@ Download a build of this fork from [Releases](https://github.com/erykhad/the-zed
 
 Each release also includes `zed-remote-server-*` files, which Zed downloads automatically for remote development. Installed builds check this repository's releases for updates.
 
-Release builds are not code signed. On Windows, SmartScreen may warn before the installer runs: choose **More info** → **Run anyway**. On macOS, Gatekeeper blocks the app on first launch: allow it under **System Settings** → **Privacy & Security**, or run `xattr -dr com.apple.quarantine /Applications/Zed.app`.
+On macOS and Linux you can also install the latest release from a terminal with [`script/install.sh`](./script/install.sh).
+
+Release builds are not code signed unless signing is set up (see [Code signing](#code-signing)). On Windows, SmartScreen may warn before the installer runs: choose **More info** → **Run anyway**. On macOS, Gatekeeper blocks the app on first launch: allow it under **System Settings** → **Privacy & Security**, or run `xattr -dr com.apple.quarantine /Applications/Zed.app`.
 
 #### Publishing a release
 
-Releases are built by the [`fork_release`](./.github/workflows/fork_release.yml) workflow, which is started manually:
+Releases are built by GitHub Actions workflows, all started manually from the [Actions](https://github.com/erykhad/the-zed/actions) tab with **Run workflow**:
 
-1. Push the commit you want to release to `main`.
-2. Open [Actions → fork_release](https://github.com/erykhad/the-zed/actions/workflows/fork_release.yml), click **Run workflow**, and pick the branch.
-3. The workflow builds all platforms in parallel, then publishes a GitHub release tagged `v<version>-g<short SHA>` and marks it as latest.
+| Workflow | Builds |
+| --- | --- |
+| [`fork_release`](./.github/workflows/fork_release.yml) | Every platform below, then publishes one release |
+| [`release_windows`](./.github/workflows/release_windows.yml) | Windows x86_64 |
+| [`release_macos`](./.github/workflows/release_macos.yml) | macOS Apple silicon |
+| [`release_linux`](./.github/workflows/release_linux.yml) | Linux x86_64 and aarch64 |
 
-Each commit can be released only once. To rebuild the same commit, delete its release and tag first.
+Every workflow adds its files to the release for the commit it runs on, tagged `v<version>-g<short SHA>`, and marks that release as latest. A platform that fails to build doesn't block the others, and you can re-run one platform's workflow later to add or replace its files in the same release. To release several platforms at once, use `fork_release` rather than starting the single-platform workflows together, so they don't each create a release for the same commit.
+
+#### Code signing
+
+Signing is optional. Each platform is signed when its secrets and variables are set under **Settings** → **Secrets and variables** → **Actions**, and is left unsigned otherwise.
+
+**macOS** needs a paid Apple Developer account:
+
+1. In Xcode or on [developer.apple.com](https://developer.apple.com/account/resources/certificates/list), create a **Developer ID Application** certificate. Export it from Keychain Access as a `.p12` file with a password.
+2. In [App Store Connect](https://appstoreconnect.apple.com/access/integrations/api), create an API key for notarization and download the `.p8` file.
+3. Add these to the repository:
+
+| Name | Type | Value |
+| --- | --- | --- |
+| `MACOS_SIGNING_IDENTITY` | Variable | The certificate's full name, for example `Developer ID Application: Jane Doe (ABCDE12345)`. `security find-identity -v -p codesigning` lists it. |
+| `MACOS_CERTIFICATE` | Secret | The `.p12` file, base64 encoded (`base64 -i cert.p12`) |
+| `MACOS_CERTIFICATE_PASSWORD` | Secret | The `.p12` password |
+| `APPLE_NOTARIZATION_KEY` | Secret | The contents of the `.p8` file |
+| `APPLE_NOTARIZATION_KEY_ID` | Secret | The API key's ID |
+| `APPLE_NOTARIZATION_ISSUER_ID` | Secret | The issuer ID shown above the API keys list |
+
+**Windows** uses [Azure Trusted Signing](https://learn.microsoft.com/azure/trusted-signing/). After creating a Trusted Signing account and certificate profile, plus an app registration with the *Trusted Signing Certificate Profile Signer* role on it, add:
+
+| Name | Type | Value |
+| --- | --- | --- |
+| `AZURE_SIGNING_TENANT_ID` | Secret | The app registration's tenant ID |
+| `AZURE_SIGNING_CLIENT_ID` | Secret | The app registration's client ID |
+| `AZURE_SIGNING_CLIENT_SECRET` | Secret | A client secret for the app registration |
+| `AZURE_SIGNING_ACCOUNT_NAME` | Variable | The Trusted Signing account name |
+| `AZURE_SIGNING_CERT_PROFILE_NAME` | Variable | The certificate profile name |
+| `AZURE_SIGNING_ENDPOINT` | Variable | The account's endpoint, for example `https://weu.codesigning.azure.net/` |
+
+The Windows 11 Explorer context menu entry ships as a package that must be signed by the publisher it declares, so it only installs from signed builds. To enable it with your certificate, set `Publisher` in `crates/explorer_command_injector/AppxManifest.xml` to your certificate's subject. Then replace the publisher ID at the end of the stable `AppxFullName` in `script/bundle-windows.ps1` (`japxn1gcva8rg`) with the one Windows derives from that subject.
 
 You can also build from source using the guides under [Developing Zed](#developing-zed).
 

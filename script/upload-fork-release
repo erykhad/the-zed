@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+
+# Adds files to the GitHub release for a tag, creating the release as a draft if
+# it doesn't exist yet, so each platform's release workflow can contribute its
+# own files to one release per commit.
+#
+# Usage: script/upload-fork-release <tag> <publish: true|false> [files...]
+#
+# With publish=true the release is published and marked as latest afterwards.
+# Requires GH_REPO and GITHUB_SHA to be set, as they are in GitHub Actions.
+
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+    echo "Usage: $0 <tag> <publish: true|false> [files...]" >&2
+    exit 1
+fi
+
+tag=$1
+publish=$2
+shift 2
+
+if [[ $# -eq 0 ]]; then
+    echo "No release files were built, so there is nothing to upload." >&2
+    exit 1
+fi
+
+if ! gh release view "$tag" > /dev/null 2>&1; then
+    gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" --generate-notes
+fi
+
+gh release upload "$tag" "$@" --clobber
+
+if [[ "$publish" == true ]]; then
+    gh release edit "$tag" --draft=false --latest
+fi
