@@ -5,7 +5,7 @@ use anyhow::anyhow;
 use auto_update::{AutoUpdateEvent, AutoUpdateStatus, AutoUpdater, UpdateCheckType};
 use gpui::{Empty, Render, Task};
 use semver::Version;
-use ui::{UpdateButton, prelude::*};
+use ui::{Tooltip, UpdateButton, prelude::*};
 
 const UP_TO_DATE_DISPLAY_DURATION: Duration = Duration::from_secs(4);
 
@@ -75,11 +75,17 @@ impl UpdateVersion {
     pub fn update_simulation(&mut self, cx: &mut Context<Self>) {
         let next_state = match self.status {
             AutoUpdateStatus::Idle => AutoUpdateStatus::Checking,
-            AutoUpdateStatus::Checking => AutoUpdateStatus::Available {
+            AutoUpdateStatus::Checking => AutoUpdateStatus::Downloading {
                 version: Version::new(1, 99, 0),
-                release_url: "https://github.com".to_string(),
+                progress: Some(0.5),
             },
-            AutoUpdateStatus::Available { .. } => AutoUpdateStatus::Errored {
+            AutoUpdateStatus::Downloading { .. } => AutoUpdateStatus::Installing {
+                version: Version::new(1, 99, 0),
+            },
+            AutoUpdateStatus::Installing { .. } => AutoUpdateStatus::Updated {
+                version: Version::new(1, 99, 0),
+            },
+            AutoUpdateStatus::Updated { .. } => AutoUpdateStatus::Errored {
                 error: Arc::new(anyhow!("Network timeout")),
             },
             AutoUpdateStatus::Errored { .. } => AutoUpdateStatus::Idle,
@@ -92,15 +98,8 @@ impl UpdateVersion {
         cx.notify()
     }
 
-    /// The newer version and the URL of its release page, if one is available.
-    pub fn available_update(&self) -> Option<(Version, String)> {
-        match &self.status {
-            AutoUpdateStatus::Available {
-                version,
-                release_url,
-            } => Some((version.clone(), release_url.clone())),
-            _ => None,
-        }
+    pub fn show_update_in_menu_bar(&self) -> bool {
+        self.is_dismissed() && self.status.is_updated()
     }
 
     fn is_dismissed(&self) -> bool {
@@ -117,6 +116,10 @@ impl UpdateVersion {
         }
         cx.notify()
     }
+
+    fn version_tooltip_message(version: &Version) -> String {
+        UpdateButton::version_tooltip_message(version)
+    }
 }
 
 impl Render for UpdateVersion {
@@ -131,6 +134,35 @@ impl Render for UpdateVersion {
             AutoUpdateStatus::Checking if self.update_check_type.is_manual() => {
                 UpdateButton::checking().into_any_element()
             }
+            AutoUpdateStatus::Downloading { version, progress } => {
+                let rendered_version = version.clone();
+                let tooltip = Tooltip::element(move |_, cx| {
+                    let status = AutoUpdater::get(cx).map(|updater| updater.read(cx).status());
+                    let message = match &status {
+                        Some(AutoUpdateStatus::Downloading { version, progress }) => {
+                            UpdateButton::downloading_tooltip_message(version, *progress)
+                        }
+                        _ => Self::version_tooltip_message(&rendered_version),
+                    };
+                    Label::new(message).into_any_element()
+                });
+                UpdateButton::downloading(*progress)
+                    .tooltip_fn(tooltip)
+                    .into_any_element()
+            }
+            AutoUpdateStatus::Installing { version } => {
+                let version = Self::version_tooltip_message(version);
+                UpdateButton::installing(version).into_any_element()
+            }
+            AutoUpdateStatus::Updated { version } => {
+                let version = Self::version_tooltip_message(version);
+                UpdateButton::updated(version)
+                    .on_click(|_, _, cx| {
+                        workspace::reload(cx);
+                    })
+                    .on_dismiss(cx.listener(|this, _, _window, cx| this.dismiss(cx)))
+                    .into_any_element()
+            }
             AutoUpdateStatus::Errored { error } => {
                 let error_str = error.to_string();
                 UpdateButton::errored(error_str)
@@ -140,15 +172,9 @@ impl Render for UpdateVersion {
                     .on_dismiss(cx.listener(|this, _, _window, cx| this.dismiss(cx)))
                     .into_any_element()
             }
-            AutoUpdateStatus::Idle
-            | AutoUpdateStatus::Checking { .. }
-            | AutoUpdateStatus::Available { .. } => Empty.into_any_element(),
+            AutoUpdateStatus::Idle | AutoUpdateStatus::Checking { .. } => Empty.into_any_element(),
         }
     }
-}
-
-pub fn update_available_label(version: &Version) -> String {
-    format!("Zed {version} is available")
 }
 
 #[cfg(test)]
@@ -158,10 +184,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_update_available_label() {
-        assert_eq!(
-            update_available_label(&Version::new(1, 2, 3)),
-            "Zed 1.2.3 is available"
+    fn test_version_tooltip_message() {
+        let message = UpdateVersion::version_tooltip_message(&Version::new(1, 0, 0));
+
+        assert_eq!(message, "Update to Version: 1.0.0");
+
+        let message = UpdateVersion::version_tooltip_message(
+            &"1.0.0-g0123456".parse().expect("version should parse"),
         );
+
+        assert_eq!(message, "Update to Version: 1.0.0-g0123456");
+    }
+
+    #[test]
+    fn test_downloading_tooltip_message() {
+        let version = Version::new(1, 0, 0);
+
+        let message = UpdateButton::downloading_tooltip_message(&version, None);
+        assert_eq!(message, "Update to Version: 1.0.0");
+
+        let message = UpdateButton::downloading_tooltip_message(&version, Some(0.454));
+        assert_eq!(message, "Update to Version: 1.0.0 (45% downloaded)");
+
+        let message = UpdateButton::downloading_tooltip_message(&version, Some(1.5));
+        assert_eq!(message, "Update to Version: 1.0.0 (100% downloaded)");
     }
 }

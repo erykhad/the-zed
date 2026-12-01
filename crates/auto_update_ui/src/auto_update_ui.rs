@@ -1,6 +1,8 @@
 use auto_update::{AutoUpdater, ViewReleaseNotes, view_release_notes};
 use db::kvp::Dismissable;
-use gpui::{App, DismissEvent, EventEmitter, FocusHandle, Focusable, Window, actions, prelude::*};
+use gpui::{
+    App, DismissEvent, EventEmitter, FocusHandle, Focusable, TaskExt, Window, actions, prelude::*,
+};
 use project::DisableAiSettings;
 use release_channel::ReleaseChannel;
 use semver::Version;
@@ -24,6 +26,7 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    notify_if_app_was_updated(cx);
     cx.observe_new(|workspace: &mut Workspace, _window, cx| {
         workspace.register_action(|_workspace, _: &ViewReleaseNotesLocally, _window, cx| {
             view_release_notes(&ViewReleaseNotes, cx);
@@ -188,4 +191,35 @@ fn show_update_notification(cx: &mut App) {
             },
         );
     }
+}
+
+/// Shows a notification across all workspaces if an update was previously automatically installed
+/// and this notification had not yet been shown.
+pub fn notify_if_app_was_updated(cx: &mut App) {
+    let Some(updater) = AutoUpdater::get(cx) else {
+        return;
+    };
+
+    if let ReleaseChannel::Nightly = ReleaseChannel::global(cx) {
+        return;
+    }
+
+    let should_show_notification = updater.read(cx).should_show_update_notification(cx);
+
+    cx.spawn(async move |cx| {
+        let should_show_notification = should_show_notification.await?;
+
+        if should_show_notification {
+            cx.update(|cx| {
+                show_update_notification(cx);
+                updater.update(cx, |updater, cx| {
+                    updater
+                        .set_should_show_update_notification(false, cx)
+                        .detach_and_log_err(cx);
+                });
+            });
+        }
+        anyhow::Ok(())
+    })
+    .detach();
 }

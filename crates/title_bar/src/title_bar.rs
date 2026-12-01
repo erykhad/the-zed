@@ -46,7 +46,7 @@ use ui::{
     Avatar, ButtonLike, ContextMenu, ContextMenuEntry, IconWithIndicator, Indicator, PopoverMenu,
     TintColor, Tooltip, prelude::*, utils::platform_title_bar_height,
 };
-use update_version::{UpdateVersion, update_available_label};
+use update_version::UpdateVersion;
 use util::ResultExt;
 use workspace::{
     AccessibleMode, MultiWorkspace, ToggleWorktreeSecurity, Workspace,
@@ -60,6 +60,7 @@ pub use onboarding_banner::restore_banner;
 const MAX_PROJECT_NAME_LENGTH: usize = 40;
 const MAX_BRANCH_NAME_LENGTH: usize = 40;
 const MAX_SHORT_SHA_LENGTH: usize = 8;
+const RESTART_TO_UPDATE_LABEL: &str = "Restart to update Zed";
 
 actions!(
     workspace,
@@ -1080,8 +1081,7 @@ impl TitleBar {
     }
 
     pub fn render_user_menu_button(&mut self, cx: &mut Context<Self>) -> impl Element {
-        let available_update = self.update_version.read(cx).available_update();
-        let show_update_button = available_update.is_some();
+        let show_update_button = self.update_version.read(cx).show_update_in_menu_bar();
 
         let user = self.user_store.read(cx).current_user();
 
@@ -1090,9 +1090,7 @@ impl TitleBar {
         let is_signed_in = user.is_some();
 
         let show_user_picture = TitleBarSettings::get_global(cx).show_user_picture;
-        let update_notice = available_update
-            .as_ref()
-            .map(|(version, _)| update_available_label(version));
+        let update_notice = show_update_button.then(|| RESTART_TO_UPDATE_LABEL.to_string());
 
         let trigger = if is_signed_in && show_user_picture {
             let avatar = user_avatar.map(|avatar| Avatar::new(avatar)).map(|avatar| {
@@ -1148,27 +1146,27 @@ impl TitleBar {
                 let is_custom = matches!(current_layout, WindowLayout::Custom(_));
 
                 ContextMenu::build(window, cx, |menu, _, _cx| {
-                    menu.when_some(
-                        available_update.clone(),
-                        |this, (available_version, release_url)| {
-                            this.custom_entry(
-                                move |_window, _cx| {
-                                    h_flex()
-                                        .w_full()
-                                        .justify_between()
-                                        .child(
-                                            Label::new(update_available_label(&available_version))
-                                                .color(Color::Accent),
-                                        )
-                                        .into_any_element()
-                                },
-                                move |_, cx| {
-                                    cx.open_url(&release_url);
-                                },
-                            )
-                            .separator()
-                        },
-                    )
+                    menu.when(show_update_button, |this| {
+                        this.custom_entry(
+                            move |_window, _cx| {
+                                h_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .justify_between()
+                                    .child(Label::new(RESTART_TO_UPDATE_LABEL).color(Color::Accent))
+                                    .child(
+                                        Icon::new(IconName::Download)
+                                            .size(IconSize::Small)
+                                            .color(Color::Accent),
+                                    )
+                                    .into_any_element()
+                            },
+                            move |_, cx| {
+                                workspace::reload(cx);
+                            },
+                        )
+                        .separator()
+                    })
                     .action("Settings", zed_actions::OpenSettings.boxed_clone())
                     .action("Keymap", Box::new(zed_actions::OpenKeymap))
                     .action(

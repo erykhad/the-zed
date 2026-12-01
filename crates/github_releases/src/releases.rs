@@ -52,6 +52,19 @@ pub async fn latest_github_release(
     pre_release: bool,
     http: Arc<dyn HttpClient>,
 ) -> anyhow::Result<GithubRelease> {
+    github_releases(repo_name_with_owner, http)
+        .await?
+        .into_iter()
+        .filter(|release| !require_assets || !release.assets.is_empty())
+        .find(|release| release.pre_release == pre_release)
+        .context("finding a prerelease")
+}
+
+/// Returns the repository's published releases, newest first.
+pub async fn github_releases(
+    repo_name_with_owner: &str,
+    http: Arc<dyn HttpClient>,
+) -> anyhow::Result<Vec<GithubRelease>> {
     let url = format!("{GITHUB_API_URL}/repos/{repo_name_with_owner}/releases");
 
     let request = github_api_request(&url)?;
@@ -76,8 +89,8 @@ pub async fn latest_github_release(
         );
     }
 
-    let releases = match serde_json::from_slice::<Vec<GithubRelease>>(body.as_slice()) {
-        Ok(releases) => releases,
+    match serde_json::from_slice::<Vec<GithubRelease>>(body.as_slice()) {
+        Ok(releases) => Ok(releases),
 
         Err(err) => {
             log::error!("Error deserializing: {err:?}");
@@ -87,13 +100,7 @@ pub async fn latest_github_release(
             );
             anyhow::bail!("error deserializing latest release: {err:?}");
         }
-    };
-
-    releases
-        .into_iter()
-        .filter(|release| !require_assets || !release.assets.is_empty())
-        .find(|release| release.pre_release == pre_release)
-        .context("finding a prerelease")
+    }
 }
 
 pub async fn get_release_by_tag_name(
