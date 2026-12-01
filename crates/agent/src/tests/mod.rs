@@ -10,7 +10,6 @@ use anyhow::Result;
 use client::{Client, RefreshLlmTokenListener, UserStore};
 use collections::IndexMap;
 use context_server::{ContextServer, ContextServerCommand, ContextServerId};
-use feature_flags::FeatureFlagAppExt as _;
 use fs::{FakeFs, Fs};
 use futures::{
     FutureExt as _, StreamExt,
@@ -194,6 +193,7 @@ pub(crate) struct FakeThreadEnvironment {
     subagent_handle: Option<Rc<FakeSubagentHandle>>,
     terminal_creations: Arc<AtomicUsize>,
     terminal_output_limits: std::cell::RefCell<Vec<Option<u64>>>,
+    terminal_sandbox_wraps: std::cell::RefCell<Vec<bool>>,
     subagent_models: std::cell::RefCell<Vec<Option<AgentModelId>>>,
 }
 
@@ -216,6 +216,10 @@ impl FakeThreadEnvironment {
         self.terminal_creations.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn terminal_sandbox_wraps(&self) -> Vec<bool> {
+        self.terminal_sandbox_wraps.borrow().clone()
+    }
+
     pub(crate) fn terminal_output_limits(&self) -> Vec<Option<u64>> {
         self.terminal_output_limits.borrow().clone()
     }
@@ -232,10 +236,13 @@ impl crate::ThreadEnvironment for FakeThreadEnvironment {
         _extra_env: Vec<(String, String)>,
         _cwd: Option<std::path::PathBuf>,
         output_byte_limit: Option<u64>,
-        _sandbox_wrap: Option<acp_thread::SandboxWrap>,
+        sandbox_wrap: Option<acp_thread::SandboxWrap>,
         _cx: &mut AsyncApp,
     ) -> Task<Result<Rc<dyn crate::TerminalHandle>>> {
         self.terminal_creations.fetch_add(1, Ordering::SeqCst);
+        self.terminal_sandbox_wraps
+            .borrow_mut()
+            .push(sandbox_wrap.is_some());
         self.terminal_output_limits
             .borrow_mut()
             .push(output_byte_limit);
@@ -6113,10 +6120,6 @@ async fn test_spawn_agent_tool_rejects_model_when_resuming(cx: &mut TestAppConte
 #[gpui::test]
 async fn test_subagent_tool_call_end_to_end(cx: &mut TestAppContext) {
     let fake = init_test(cx);
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["subagents".to_string()]);
-    });
-
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
         "/",
@@ -6262,10 +6265,6 @@ async fn test_subagent_tool_call_end_to_end(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_subagent_tool_output_does_not_include_thinking(cx: &mut TestAppContext) {
     let fake = init_test(cx);
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["subagents".to_string()]);
-    });
-
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
         "/",
@@ -6421,10 +6420,6 @@ async fn test_subagent_tool_output_does_not_include_thinking(cx: &mut TestAppCon
 #[gpui::test]
 async fn test_subagent_tool_call_cancellation_during_task_prompt(cx: &mut TestAppContext) {
     let fake = init_test(cx);
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["subagents".to_string()]);
-    });
-
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
         "/",
@@ -6559,10 +6554,6 @@ async fn test_subagent_tool_call_cancellation_during_task_prompt(cx: &mut TestAp
 #[gpui::test]
 async fn test_subagent_tool_resume_session(cx: &mut TestAppContext) {
     let fake = init_test(cx);
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["subagents".to_string()]);
-    });
-
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
         "/",
@@ -6766,10 +6757,6 @@ async fn test_subagent_tool_resume_session(cx: &mut TestAppContext) {
 async fn test_subagent_thread_inherits_parent_thread_properties(cx: &mut TestAppContext) {
     let fake = init_test(cx);
 
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["subagents".to_string()]);
-    });
-
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(path!("/test"), json!({})).await;
     let project = Project::test(fs, [path!("/test").as_ref()], cx).await;
@@ -6922,10 +6909,6 @@ async fn test_subagent_thread_model_selection(cx: &mut TestAppContext) {
 async fn test_max_subagent_depth_prevents_tool_registration(cx: &mut TestAppContext) {
     let fake = init_test(cx);
 
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["subagents".to_string()]);
-    });
-
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(path!("/test"), json!({})).await;
     let project = Project::test(fs, [path!("/test").as_ref()], cx).await;
@@ -6970,7 +6953,7 @@ async fn test_max_subagent_depth_prevents_tool_registration(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn test_lsp_tools_gated_by_feature_flag(cx: &mut TestAppContext) {
+async fn test_default_tools_are_exposed_to_the_model(cx: &mut TestAppContext) {
     let fake = init_test(cx);
 
     let fs = FakeFs::new(cx.executor());
@@ -6998,120 +6981,34 @@ async fn test_lsp_tools_gated_by_feature_flag(cx: &mut TestAppContext) {
         thread
     });
 
-    let lsp_tool_names = [
+    thread
+        .update(cx, |thread, cx| {
+            thread.send(ClientUserMessageId::new(), ["hello"], cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let completion = fake.pending_completions().pop().unwrap();
+    let tool_names = tool_names_for_completion(&completion);
+    for name in [
         FindReferencesTool::NAME,
         GetCodeActionsTool::NAME,
         ApplyCodeActionTool::NAME,
         GoToDefinitionTool::NAME,
-    ];
-
-    // All LSP tools and the rename tool should be registered on the thread
-    // regardless of the flag, since the feature flags only control exposure
-    // to the model rather than registration.
-    thread.read_with(cx, |thread, _| {
-        for name in &lsp_tool_names {
-            assert!(
-                thread.has_registered_tool(name),
-                "expected LSP tool {name} to be registered"
-            );
-        }
+        RenameTool::NAME,
+        CreateThreadTool::NAME,
+        ListAgentsAndModelsTool::NAME,
+    ] {
         assert!(
-            thread.has_registered_tool(RenameTool::NAME),
-            "expected rename tool to be registered"
-        );
-    });
-
-    // Without the `lsp-tool` flag, sending a message should produce a
-    // completion request whose tool list excludes the LSP tools.
-    // The rename tool is on its own `rename-tool` flag with
-    // `enabled_for_staff`, so it is already visible in debug builds.
-    thread
-        .update(cx, |thread, cx| {
-            thread.send(ClientUserMessageId::new(), ["hello"], cx)
-        })
-        .unwrap();
-    cx.run_until_parked();
-
-    let completion = fake.pending_completions().pop().unwrap();
-    let tool_names = tool_names_for_completion(&completion);
-    for name in &lsp_tool_names {
-        assert!(
-            !tool_names.iter().any(|t| t == name),
-            "expected LSP tool {name} to be hidden without the lsp-tool flag, \
-             but completion tools were: {tool_names:?}"
+            tool_names.iter().any(|tool| tool == name),
+            "expected {name} to be exposed, but completion tools were: {tool_names:?}"
         );
     }
-    assert!(
-        tool_names.iter().any(|t| t == RenameTool::NAME),
-        "expected rename tool to be visible (enabled_for_staff in debug builds), \
-         but completion tools were: {tool_names:?}"
-    );
-    // Sanity check: a non-LSP default tool should still be exposed.
-    assert!(
-        tool_names.iter().any(|t| t == ReadFileTool::NAME),
-        "expected non-LSP tools to still be exposed, got: {tool_names:?}"
-    );
-    fake.end_last(&model);
-    cx.run_until_parked();
-
-    // Enable the `lsp-tool` flag and send another message; the LSP tools
-    // should now appear in the completion request.
-    cx.update(|cx| {
-        cx.update_flags(false, vec!["lsp-tool".to_string()]);
-    });
-
-    thread
-        .update(cx, |thread, cx| {
-            thread.send(ClientUserMessageId::new(), ["hello again"], cx)
-        })
-        .unwrap();
-    cx.run_until_parked();
-
-    let completion = fake.pending_completions().pop().unwrap();
-    let tool_names = tool_names_for_completion(&completion);
-    for name in &lsp_tool_names {
-        assert!(
-            tool_names.iter().any(|t| t == name),
-            "expected LSP tool {name} to be exposed when lsp-tool flag is on, \
-             but completion tools were: {tool_names:?}"
-        );
-    }
-    assert!(
-        tool_names.iter().any(|t| t == RenameTool::NAME),
-        "expected rename tool to still be exposed, \
-         but completion tools were: {tool_names:?}"
-    );
 }
 
 #[gpui::test]
-async fn test_thread_tools_feature_gating(cx: &mut TestAppContext) {
-    let fake = init_test(cx);
-
-    // `CreateThreadToolFeatureFlag::enabled_for_staff()` returns true, which
-    // means tests in debug builds resolve it to ON unless we explicitly
-    // override it via `FeatureFlagsSettings`. Register the settings type and
-    // install an (empty) `FeatureFlagStore` global so the `cx.has_flag` path
-    // actually consults overrides instead of falling back to the
-    // staff-debug-build default.
-    cx.update(|cx| {
-        SettingsStore::update_global(cx, |store, _| {
-            store.register_setting::<feature_flags::FeatureFlagsSettings>();
-        });
-        cx.update_flags(false, vec![]);
-    });
-
-    fn set_flag_override(value: &str, cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |content| {
-                    content
-                        .feature_flags
-                        .get_or_insert_default()
-                        .insert("create-thread-tool".to_string(), value.to_string());
-                });
-            });
-        });
-    }
+async fn test_toggling_the_thread_sandbox_is_saved_with_the_thread(cx: &mut TestAppContext) {
+    init_test(cx);
 
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(path!("/test"), json!({})).await;
@@ -7120,82 +7017,33 @@ async fn test_thread_tools_feature_gating(cx: &mut TestAppContext) {
     let context_server_store = project.read_with(cx, |project, _| project.context_server_store());
     let context_server_registry =
         cx.new(|cx| ContextServerRegistry::new(context_server_store.clone(), cx));
-    let model = fake.model("fake");
-    let environment = Rc::new(cx.update(|cx| {
-        FakeThreadEnvironment::default().with_terminal(FakeTerminalHandle::new_never_exits(cx))
-    }));
-
     let thread = cx.new(|cx| {
-        let mut thread = Thread::new(
+        Thread::new(
             project,
             project_context,
             context_server_registry,
             Templates::new(),
-            Some(model.clone()),
+            None,
             cx,
+        )
+    });
+
+    for sandboxed in [false, true] {
+        thread.update(cx, |thread, cx| {
+            thread.set_sandboxed_for_thread(sandboxed, cx)
+        });
+        assert_eq!(
+            thread.read_with(cx, |thread, _| thread.sandboxed_for_thread()),
+            sandboxed
         );
-        thread.add_default_tools(environment, cx);
-        thread
-    });
-
-    // Both tools are registered regardless of feature state. Only creating a
-    // sibling thread is gated; model discovery is also used by subagents.
-    thread.read_with(cx, |thread, _| {
-        assert!(thread.has_registered_tool(CreateThreadTool::NAME));
-        assert!(thread.has_registered_tool(ListAgentsAndModelsTool::NAME));
-    });
-
-    // Flag explicitly off: model discovery remains available.
-    set_flag_override("off", cx);
-    thread
-        .update(cx, |thread, cx| {
-            thread.send(ClientUserMessageId::new(), ["hello"], cx)
-        })
-        .unwrap();
-    cx.run_until_parked();
-
-    let completion = fake.pending_completions().pop().unwrap();
-    let tool_names = tool_names_for_completion(&completion);
-    assert!(!tool_names.iter().any(|tool| tool == CreateThreadTool::NAME));
-    assert!(
-        tool_names
-            .iter()
-            .any(|tool| tool == ListAgentsAndModelsTool::NAME)
-    );
-    // Sanity check: an unrelated default tool should still be exposed.
-    assert!(
-        tool_names.iter().any(|t| t == ReadFileTool::NAME),
-        "expected non-sibling-thread tools to still be exposed, got: {tool_names:?}"
-    );
-    fake.end_last(&model);
-    cx.run_until_parked();
-
-    // Flag explicitly on: the next completion request includes both tools.
-    set_flag_override("on", cx);
-    thread
-        .update(cx, |thread, cx| {
-            thread.send(ClientUserMessageId::new(), ["hello again"], cx)
-        })
-        .unwrap();
-    cx.run_until_parked();
-
-    let completion = fake.pending_completions().pop().unwrap();
-    let tool_names = tool_names_for_completion(&completion);
-    assert!(tool_names.iter().any(|tool| tool == CreateThreadTool::NAME));
-    assert!(
-        tool_names
-            .iter()
-            .any(|tool| tool == ListAgentsAndModelsTool::NAME)
-    );
+        let saved = thread.read_with(cx, |thread, cx| thread.to_db(cx)).await;
+        assert_eq!(saved.sandbox_grants.unsandboxed, !sandboxed);
+    }
 }
 
 #[gpui::test]
 async fn test_parent_cancel_stops_subagent(cx: &mut TestAppContext) {
     let fake = init_test(cx);
-
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["subagents".to_string()]);
-    });
 
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(path!("/test"), json!({})).await;
@@ -7784,10 +7632,6 @@ async fn test_subagent_error_propagation(cx: &mut TestAppContext) {
         settings.auto_compact.enabled = false;
         AgentSettings::override_global(settings, cx);
     });
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["subagents".to_string()]);
-    });
-
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
         "/",

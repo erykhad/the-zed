@@ -72,7 +72,7 @@ pub async fn validate_header<B>(mut req: Request<B>, next: Next<B>) -> impl Into
             github_login: response_body.user.github_login,
             avatar_url: response_body.user.avatar_url,
             name: response_body.user.name,
-            admin: response_body.user.is_staff,
+            admin: false,
             connected_once: response_body.user.has_connected_to_collab_once,
         };
 

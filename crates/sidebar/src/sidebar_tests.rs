@@ -18232,3 +18232,39 @@ fn updated_entries(sidebar: &Entity<Sidebar>, cx: &mut gpui::VisualTestContext) 
     cx.run_until_parked();
     visible_entries_as_strings(sidebar, cx)
 }
+
+#[test]
+fn test_worktree_label_mode_selects_chip_fields() {
+    let chips = |branch_name: Option<&'static str>, mode| {
+        apply_worktree_label_mode(
+            vec![ThreadItemWorktreeInfo {
+                worktree_name: Some("feature".into()),
+                branch_name: branch_name.map(Into::into),
+                full_path: "/worktrees/feature".into(),
+                highlight_positions: Vec::new(),
+                kind: ui::WorktreeKind::Linked,
+            }],
+            mode,
+        )
+        .into_iter()
+        .map(|chip| (chip.worktree_name, chip.branch_name))
+        .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        chips(Some("topic"), AgentThreadWorktreeLabel::Both),
+        [(Some("feature".into()), Some("topic".into()))]
+    );
+    assert_eq!(
+        chips(Some("topic"), AgentThreadWorktreeLabel::Worktree),
+        [(Some("feature".into()), None)]
+    );
+    assert_eq!(
+        chips(Some("topic"), AgentThreadWorktreeLabel::Branch),
+        [(None, Some("topic".into()))]
+    );
+    assert_eq!(
+        chips(None, AgentThreadWorktreeLabel::Branch),
+        [(Some("feature".into()), None)]
+    );
+}

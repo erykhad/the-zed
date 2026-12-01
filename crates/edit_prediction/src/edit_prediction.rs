@@ -20,7 +20,6 @@ use credentials_provider::CredentialsProvider;
 use db::kvp::{Dismissable, KeyValueStore};
 use edit_prediction_context::{RelatedExcerptStore, RelatedExcerptStoreEvent, RelatedFile};
 use edit_prediction_types::EditPredictionRequestTrigger;
-use feature_flags::{FeatureFlag, FeatureFlagAppExt as _, PresenceFlag, register_feature_flag};
 use futures::{
     AsyncReadExt as _, FutureExt as _, StreamExt as _,
     channel::mpsc::{self, UnboundedReceiver},
@@ -28,7 +27,6 @@ use futures::{
 };
 use git::repository::FileHistoryChangedFileSets;
 use gpui::BackgroundExecutor;
-use gpui::TaskExt;
 use gpui::http_client::Url;
 use gpui::{
     App, AsyncApp, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity, actions,
@@ -122,18 +120,6 @@ const ZED_PREDICT_DATA_COLLECTION_CHOICE: &str = "zed_predict_data_collection_ch
 const REJECT_REQUEST_DEBOUNCE: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT_BACKOFF: Duration = Duration::from_secs(10);
 
-pub struct EditPredictionJumpsFeatureFlag;
-
-impl FeatureFlag for EditPredictionJumpsFeatureFlag {
-    const NAME: &'static str = "edit_prediction_jumps";
-    type Value = PresenceFlag;
-
-    fn enabled_for_staff() -> bool {
-        false
-    }
-}
-register_feature_flag!(EditPredictionJumpsFeatureFlag);
-
 #[derive(Clone)]
 struct EditPredictionStoreGlobal(Entity<EditPredictionStore>);
 
@@ -153,7 +139,6 @@ pub struct EditPredictionStore {
     client: Arc<Client>,
     user_store: Entity<UserStore>,
     llm_token: LlmApiToken,
-    _fetch_experiments_task: Task<()>,
     _user_store_subscription: gpui::Subscription,
     projects: HashMap<EntityId, ProjectState>,
     update_required: bool,
@@ -161,7 +146,6 @@ pub struct EditPredictionStore {
     zeta2_raw_config: Option<Zeta2RawConfig>,
     request_backoff_until: Option<Instant>,
     preferred_experiment: Option<String>,
-    available_experiments: Vec<String>,
     pub mercury: Mercury,
     reject_predictions_tx: mpsc::UnboundedSender<EditPredictionRejectionPayload>,
     rateable_predictions: VecDeque<EditPrediction>,
@@ -862,20 +846,6 @@ impl EditPredictionStore {
         })
         .detach();
 
-        let mut current_user = user_store.read(cx).watch_current_user();
-        let fetch_experiments_task = cx.spawn(async move |this, cx| {
-            while current_user.borrow().is_none() {
-                current_user.next().await;
-            }
-
-            this.update(cx, |this, cx| {
-                if cx.is_staff() {
-                    this.refresh_available_experiments(cx);
-                }
-            })
-            .log_err();
-        });
-
         let user_store_subscription = cx.subscribe(&user_store, |_, user_store, event, cx| {
             if let client::user::Event::PrivateUserInfoUpdated = event {
                 show_free_plan_edit_predictions_ended_notice_once(&user_store, cx);
@@ -889,14 +859,12 @@ impl EditPredictionStore {
             client,
             user_store,
             llm_token,
-            _fetch_experiments_task: fetch_experiments_task,
             _user_store_subscription: user_store_subscription,
             update_required: false,
             edit_prediction_model: EditPredictionModel::Zeta,
             zeta2_raw_config: Self::zeta2_raw_config_from_env(),
             request_backoff_until: None,
             preferred_experiment: None,
-            available_experiments: Vec::new(),
             mercury: Mercury::new(cx),
 
             reject_predictions_tx: reject_tx,
@@ -955,78 +923,6 @@ impl EditPredictionStore {
 
     pub fn preferred_experiment(&self) -> Option<&str> {
         self.preferred_experiment.as_deref()
-    }
-
-    pub fn set_preferred_experiment(&mut self, experiment: Option<String>) {
-        self.preferred_experiment = experiment;
-    }
-
-    pub fn available_experiments(&self) -> &[String] {
-        &self.available_experiments
-    }
-
-    pub fn active_experiment(&self) -> Option<&str> {
-        self.preferred_experiment.as_deref().or_else(|| {
-            self.rateable_predictions
-                .iter()
-                .find_map(|p| p.model_version.as_ref())
-                .and_then(|model_version| model_version.strip_prefix("zeta2:"))
-        })
-    }
-
-    pub fn refresh_available_experiments(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let llm_token = self.llm_token.clone();
-        let app_version = AppVersion::global(cx);
-        let is_jumps_api = cx.has_flag::<EditPredictionJumpsFeatureFlag>();
-        let organization_id = self
-            .user_store
-            .read(cx)
-            .current_organization()
-            .map(|organization| organization.id.clone());
-
-        cx.spawn(async move |this, cx| {
-            let experiments = cx
-                .background_spawn(async move {
-                    let organization_id =
-                        organization_id.ok_or_else(|| anyhow!("No organization selected."))?;
-                    let url = client.http_client().build_zed_llm_url(
-                        "/edit_prediction_experiments",
-                        &[("is_jumps_api", if is_jumps_api { "true" } else { "false" })],
-                    )?;
-                    let mut response = client
-                        .authenticated_llm_request(&llm_token, organization_id, |token| {
-                            Ok(http_client::Request::builder()
-                                .method(Method::GET)
-                                .uri(url.as_ref())
-                                .header("Authorization", format!("Bearer {token}"))
-                                .header(ZED_VERSION_HEADER_NAME, app_version.to_string())
-                                .body(Default::default())?)
-                        })
-                        .await?;
-                    if response.status().is_success() {
-                        let mut body = Vec::new();
-                        response.body_mut().read_to_end(&mut body).await?;
-                        let experiments: Vec<String> = serde_json::from_slice(&body)?;
-                        Ok(experiments)
-                    } else {
-                        let mut body = String::new();
-                        response.body_mut().read_to_string(&mut body).await?;
-                        anyhow::bail!(
-                            "Failed to fetch experiments: {:?}\nBody: {}",
-                            response.status(),
-                            body
-                        );
-                    }
-                })
-                .await?;
-            this.update(cx, |this, cx| {
-                this.available_experiments = experiments;
-                cx.notify();
-            })?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
     }
 
     pub fn icons(&self, cx: &App) -> edit_prediction_types::EditPredictionIconSet {
@@ -2234,36 +2130,17 @@ impl EditPredictionStore {
             Point::new(diagnostic_search_start, 0)..Point::new(diagnostic_search_end, 0);
 
         let related_files = self.context_for_project(&project, cx);
-        let allow_jump = is_cloud_zeta && cx.has_flag::<EditPredictionJumpsFeatureFlag>();
+        let allow_jump = false;
         let mode = match all_language_settings(snapshot.file(), cx).edit_predictions_mode() {
             EditPredictionsMode::Eager => PredictEditsMode::Eager,
             EditPredictionsMode::Subtle => PredictEditsMode::Subtle,
         };
 
-        let buffer_id = active_buffer.read(cx).remote_id();
-        let repository_url = project
-            .read(cx)
-            .git_store()
-            .read(cx)
-            .repository_and_path_for_buffer_id(buffer_id, cx)
-            .and_then(|(repository, _)| {
-                let snapshot = repository.read(cx).snapshot();
-                snapshot
-                    .remote_origin_url
-                    .clone()
-                    .or_else(|| snapshot.remote_upstream_url.clone())
-            });
-
-        let is_staff_zed_repo = cx.is_staff()
-            && repository_url
-                .as_ref()
-                .is_some_and(|url| is_zed_industries_repo(url));
-        let is_open_source = is_staff_zed_repo
-            || (snapshot
-                .file()
-                .map_or(false, |file| self.is_file_open_source(&project, file, cx))
-                && events.iter().all(|event| event.in_open_source_repo())
-                && related_files.iter().all(|file| file.in_open_source_repo));
+        let is_open_source = snapshot
+            .file()
+            .map_or(false, |file| self.is_file_open_source(&project, file, cx))
+            && events.iter().all(|event| event.in_open_source_repo())
+            && related_files.iter().all(|file| file.in_open_source_repo);
 
         let editable_context = allow_jump.then(|| {
             self.collect_editable_context(
@@ -2885,12 +2762,4 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
-}
-
-fn is_zed_industries_repo(url: &str) -> bool {
-    url.strip_prefix("https://github.com/zed-industries/")
-        .or_else(|| url.strip_prefix("http://github.com/zed-industries/"))
-        .or_else(|| url.strip_prefix("git@github.com:zed-industries/"))
-        .or_else(|| url.strip_prefix("ssh://git@github.com/zed-industries/"))
-        .is_some_and(|repo| !repo.is_empty())
 }

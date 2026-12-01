@@ -97,7 +97,6 @@ dependencies = [
  "collections",
  "diffy",
  "env_logger 0.11.8",
- "feature_flags",
  "file_icons",
  "futures 0.3.34",
  "gpui",
@@ -268,7 +267,6 @@ dependencies = [
  "editor",
  "env_logger 0.11.8",
  "eval_utils",
- "feature_flags",
  "fs",
  "futures 0.3.34",
  "git",
@@ -384,7 +382,6 @@ dependencies = [
  "client",
  "collections",
  "env_logger 0.11.8",
- "feature_flags",
  "fs",
  "futures 0.3.34",
  "gpui",
@@ -484,7 +481,6 @@ dependencies = [
  "eval_utils",
  "extension",
  "extension_host",
- "feature_flags",
  "file_icons",
  "fs",
  "futures 0.3.34",
@@ -2633,7 +2629,6 @@ dependencies = [
  "audio",
  "client",
  "collections",
- "feature_flags",
  "fs",
  "futures 0.3.34",
  "gpui",
@@ -3085,7 +3080,6 @@ dependencies = [
  "collections",
  "credentials_provider",
  "derive_more",
- "feature_flags",
  "fs",
  "futures 0.3.34",
  "gpui",
@@ -4667,7 +4661,6 @@ dependencies = [
  "db",
  "debugger_tools",
  "editor",
- "feature_flags",
  "file_icons",
  "futures 0.3.34",
  "fuzzy",
@@ -5199,7 +5192,6 @@ dependencies = [
  "edit_prediction_context",
  "edit_prediction_metrics",
  "edit_prediction_types",
- "feature_flags",
  "fs",
  "futures 0.3.34",
  "git",
@@ -5372,7 +5364,6 @@ dependencies = [
  "edit_prediction",
  "edit_prediction_types",
  "editor",
- "feature_flags",
  "fs",
  "futures 0.3.34",
  "gpui",
@@ -5414,7 +5405,6 @@ dependencies = [
  "db",
  "edit_prediction_types",
  "emojis",
- "feature_flags",
  "file_icons",
  "fs",
  "futures 0.3.34",
@@ -5845,7 +5835,6 @@ dependencies = [
  "debug_adapter_extension",
  "env_logger 0.11.8",
  "extension",
- "feature_flags",
  "fs",
  "futures 0.3.34",
  "gpui",
@@ -6185,29 +6174,6 @@ name = "fearless_simd"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
-
-[[package]]
-name = "feature_flags"
-version = "0.1.0"
-dependencies = [
- "collections",
- "feature_flags_macros",
- "fs",
- "gpui",
- "inventory",
- "schemars 1.0.4",
- "serde_json",
- "settings",
-]
-
-[[package]]
-name = "feature_flags_macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
 
 [[package]]
 name = "feedback"
@@ -9135,7 +9101,6 @@ dependencies = [
  "collections",
  "dap",
  "extension",
- "feature_flags",
  "fs",
  "gpui",
  "language",
@@ -9581,7 +9546,6 @@ dependencies = [
  "deepseek",
  "extension",
  "extension_host",
- "feature_flags",
  "fs",
  "futures 0.3.34",
  "google_ai",
@@ -15059,7 +15023,6 @@ dependencies = [
  "collections",
  "command_palette_hooks",
  "editor",
- "feature_flags",
  "file_icons",
  "futures 0.3.34",
  "gpui",
@@ -16356,7 +16319,6 @@ dependencies = [
  "editor",
  "extension",
  "extension_host",
- "feature_flags",
  "fs",
  "futures 0.3.34",
  "fuzzy",
@@ -16524,7 +16486,6 @@ dependencies = [
  "db",
  "editor",
  "extension",
- "feature_flags",
  "fs",
  "git",
  "git_ui_core",
@@ -22323,7 +22284,6 @@ dependencies = [
  "extension",
  "extension_host",
  "extensions_ui",
- "feature_flags",
  "feedback",
  "file_finder",
  "fs",

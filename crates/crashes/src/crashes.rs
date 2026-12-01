@@ -737,7 +737,7 @@ mod tests {
         server.receive(CrashServerMessage::SetTags(vec![
             (SENTRY_USER_ID.to_string(), Some("metrics-1".to_string())),
             (
-                "sentry[user][is_staff]".to_string(),
+                "sentry[user][username]".to_string(),
                 Some("true".to_string()),
             ),
             (
@@ -753,14 +753,14 @@ mod tests {
             server.tags.lock().clone(),
             BTreeMap::from([
                 (SENTRY_USER_ID.to_string(), "metrics-1".to_string()),
-                ("sentry[user][is_staff]".to_string(), "true".to_string()),
+                ("sentry[user][username]".to_string(), "true".to_string()),
                 ("sentry[tags][custom]".to_string(), "second".to_string()),
             ])
         );
 
         server.receive(CrashServerMessage::SetTags(vec![
             (SENTRY_USER_ID.to_string(), None),
-            ("sentry[user][is_staff]".to_string(), None),
+            ("sentry[user][username]".to_string(), None),
         ]));
         assert_eq!(
             server.tags.lock().clone(),
@@ -787,7 +787,7 @@ mod tests {
                 "minidump_error": null,
                 "gpus": [],
                 "active_gpu": null,
-                "user_info": { "metrics_id": "metrics-1", "is_staff": true }
+                "user_info": { "metrics_id": "metrics-1" }
             }"#,
         )
         .expect("crash data from an older build must still parse");

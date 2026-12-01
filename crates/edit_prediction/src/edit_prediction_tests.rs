@@ -18,7 +18,6 @@ use cloud_llm_client::{
 };
 use db::AppDatabase;
 use edit_prediction_types::EditPredictionRequestTrigger;
-use feature_flags::FeatureFlagsSettings;
 use futures::{
     AsyncReadExt, FutureExt, StreamExt,
     channel::{mpsc, oneshot},
@@ -35,7 +34,7 @@ use language::{
 };
 use lsp::LanguageServerId;
 use parking_lot::Mutex;
-use pretty_assertions::{assert_eq, assert_matches};
+use pretty_assertions::assert_eq;
 use project::{FakeFs, Project};
 use serde_json::json;
 use settings::SettingsStore;
@@ -56,140 +55,6 @@ use crate::{
 };
 
 use super::*;
-
-#[gpui::test]
-async fn test_current_state(cx: &mut TestAppContext) {
-    let (ep_store, mut requests) = init_test_with_fake_client(cx);
-    cx.update(|cx| set_jumps_feature_flag_override(cx, "on"));
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        "/root",
-        json!({
-            "1.txt": "Hello!\nHow\nBye\n",
-            "2.txt": "Hola!\nComo\nAdios\n"
-        }),
-    )
-    .await;
-    let project = Project::test(fs, vec![path!("/root").as_ref()], cx).await;
-
-    let buffer1 = project
-        .update(cx, |project, cx| {
-            let path = project.find_project_path(path!("/root/1.txt"), cx).unwrap();
-            project.set_active_path(Some(path.clone()), cx);
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-    let snapshot1 = buffer1.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let position = snapshot1.anchor_before(language::Point::new(1, 3));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_project(&project, cx);
-        ep_store.register_buffer(&buffer1, &project, cx);
-    });
-
-    // Prediction for current file
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.refresh_prediction_from_buffer(
-            project.clone(),
-            buffer1.clone(),
-            position,
-            Duration::ZERO,
-            EditPredictionRequestTrigger::Other,
-            cx,
-        )
-    });
-    let (_request, respond_tx) = requests.predict_v4.next().await.unwrap();
-
-    respond_tx
-        .send(PredictEditsV4Response {
-            request_id: Uuid::new_v4().to_string(),
-            patch: indoc! {r"
-                --- a/root/1.txt
-                +++ b/root/1.txt
-                @@ ... @@
-                 Hello!
-                -How
-                +How are you?
-                 Bye
-            "}
-            .to_string(),
-            model_version: None,
-        })
-        .unwrap();
-
-    cx.run_until_parked();
-
-    ep_store.update(cx, |ep_store, cx| {
-        let prediction = ep_store
-            .prediction_at(&buffer1, None, &project, cx)
-            .unwrap();
-        assert_matches!(prediction, BufferEditPrediction::Local { .. });
-    });
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.reject_current_prediction(EditPredictionRejectReason::Discarded, &project, cx);
-    });
-}
-
-#[gpui::test]
-async fn test_refresh_prediction_from_buffer_honors_debounce_duration(cx: &mut TestAppContext) {
-    let (ep_store, mut requests) = init_test_with_fake_client(cx);
-    cx.update(|cx| set_jumps_feature_flag_override(cx, "on"));
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        "/root",
-        json!({
-            "foo.md": "Hello!\n"
-        }),
-    )
-    .await;
-
-    let project = Project::test(fs, vec![path!("/root").as_ref()], cx).await;
-
-    let buffer = project
-        .update(cx, |project, cx| {
-            let path = project.find_project_path(path!("root/foo.md"), cx).unwrap();
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-    let snapshot = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let position = snapshot.anchor_before(language::Point::new(0, 0));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_project(&project, cx);
-        ep_store.register_buffer(&buffer, &project, cx);
-        ep_store.refresh_prediction_from_buffer(
-            project.clone(),
-            buffer.clone(),
-            position,
-            Duration::from_millis(100),
-            EditPredictionRequestTrigger::Other,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-
-    // The configured debounce duration should prevent the request from being sent immediately.
-    assert_no_predict_request_ready(&mut requests.predict_v4);
-
-    cx.background_executor
-        .advance_clock(Duration::from_millis(150));
-    cx.run_until_parked();
-
-    let (_request, respond_tx) = requests.predict_v4.next().await.unwrap();
-    respond_tx
-        .send(PredictEditsV4Response {
-            request_id: Uuid::new_v4().to_string(),
-            patch: "--- a/root/foo.md\n+++ b/root/foo.md\n@@ ... @@\n Hello!\n+world\n".to_string(),
-            model_version: None,
-        })
-        .unwrap();
-
-    cx.run_until_parked();
-}
 
 #[gpui::test]
 async fn test_refresh_prediction_from_buffer_suppressed_while_following(cx: &mut TestAppContext) {
@@ -2807,10 +2672,6 @@ struct RequestChannels {
         PredictEditsV3Request,
         oneshot::Sender<PredictEditsV3Response>,
     )>,
-    predict_v4: mpsc::UnboundedReceiver<(
-        PredictEditsV4Request,
-        oneshot::Sender<PredictEditsV4Response>,
-    )>,
     reject: mpsc::UnboundedReceiver<(RejectEditPredictionsBody, oneshot::Sender<()>)>,
 }
 
@@ -2821,11 +2682,9 @@ fn init_test_with_fake_client(
         cx.set_global(AppDatabase::test_new());
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
-        disable_jumps_feature_flag(cx);
         zlog::init_test();
 
         let (predict_req_tx, predict_req_rx) = mpsc::unbounded();
-        let (predict_v4_req_tx, predict_v4_req_rx) = mpsc::unbounded();
         let (reject_req_tx, reject_req_rx) = mpsc::unbounded();
 
         let http_client = FakeHttpClient::create({
@@ -2833,7 +2692,6 @@ fn init_test_with_fake_client(
                 let uri = req.uri().path().to_string();
                 let mut body = req.into_body();
                 let predict_req_tx = predict_req_tx.clone();
-                let predict_v4_req_tx = predict_v4_req_tx.clone();
                 let reject_req_tx = reject_req_tx.clone();
                 async move {
                     let resp = match uri.as_str() {
@@ -2849,27 +2707,6 @@ fn init_test_with_fake_client(
 
                             let (res_tx, res_rx) = oneshot::channel::<PredictEditsV3Response>();
                             predict_req_tx.unbounded_send((req, res_tx)).unwrap();
-                            let response = res_rx.await?;
-                            if response.request_id == REQUEST_TIMEOUT_RESPONSE_ID {
-                                return Ok(Response::builder()
-                                    .status(http_client::http::StatusCode::REQUEST_TIMEOUT)
-                                    .body(
-                                        http_client::http::StatusCode::REQUEST_TIMEOUT
-                                            .as_str()
-                                            .into(),
-                                    )
-                                    .unwrap());
-                            }
-                            serde_json::to_string(&response).unwrap()
-                        }
-                        "/predict_edits/v4" => {
-                            let mut buf = Vec::new();
-                            body.read_to_end(&mut buf).await.ok();
-                            let decompressed = zstd::decode_all(&buf[..]).unwrap();
-                            let req = serde_json::from_slice(&decompressed).unwrap();
-
-                            let (res_tx, res_rx) = oneshot::channel::<PredictEditsV4Response>();
-                            predict_v4_req_tx.unbounded_send((req, res_tx)).unwrap();
                             let response = res_rx.await?;
                             if response.request_id == REQUEST_TIMEOUT_RESPONSE_ID {
                                 return Ok(Response::builder()
@@ -2915,7 +2752,6 @@ fn init_test_with_fake_client(
             user_store,
             RequestChannels {
                 predict: predict_req_rx,
-                predict_v4: predict_v4_req_rx,
                 reject: reject_req_rx,
             },
         )
@@ -3421,26 +3257,6 @@ fn init_test(cx: &mut TestAppContext) {
         cx.set_global(AppDatabase::test_new());
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
-        disable_jumps_feature_flag(cx);
-    });
-}
-
-fn disable_jumps_feature_flag(cx: &mut App) {
-    SettingsStore::update_global(cx, |store, _| {
-        store.register_setting::<FeatureFlagsSettings>();
-    });
-    set_jumps_feature_flag_override(cx, "off");
-    cx.update_flags(false, vec![]);
-}
-
-fn set_jumps_feature_flag_override(cx: &mut App, value: &str) {
-    SettingsStore::update_global(cx, |store, cx| {
-        store.update_user_settings(cx, |content| {
-            content.feature_flags.get_or_insert_default().insert(
-                EditPredictionJumpsFeatureFlag::NAME.to_string(),
-                value.to_string(),
-            );
-        });
     });
 }
 

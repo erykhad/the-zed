@@ -35,7 +35,6 @@ use agent_client_protocol::{
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
-use feature_flags::{AcpBetaFeatureFlag, FeatureFlagAppExt as _};
 use futures::{Future, channel::mpsc};
 use gpui::{App, AppContext as _, AsyncApp, Entity, SharedString, Subscription, Task, WeakEntity};
 use project::agent_server_store::{
@@ -143,26 +142,22 @@ pub async fn connect(
     default_config_options: HashMap<String, settings::AgentConfigOptionValue>,
     cx: &mut AsyncApp,
 ) -> Result<Rc<dyn acp_thread::AgentConnection>> {
-    let negotiation_error = if cx.update(|cx| cx.has_flag::<AcpBetaFeatureFlag>()) {
-        match AcpV2Connection::stdio(
-            agent_id.clone(),
-            project.clone(),
-            command.clone(),
-            agent_server_store.clone(),
-            cx,
-        )
-        .await
+    let negotiation_error = match AcpV2Connection::stdio(
+        agent_id.clone(),
+        project.clone(),
+        command.clone(),
+        agent_server_store.clone(),
+        cx,
+    )
+    .await
+    {
+        Ok(connection) => return Ok(Rc::new(connection)),
+        Err(error)
+            if error.is::<UnsupportedVersion>() || error.is::<InvalidInitializeResponse>() =>
         {
-            Ok(connection) => return Ok(Rc::new(connection)),
-            Err(error)
-                if error.is::<UnsupportedVersion>() || error.is::<InvalidInitializeResponse>() =>
-            {
-                Some(error)
-            }
-            Err(error) => return Err(error),
+            error
         }
-    } else {
-        None
+        Err(error) => return Err(error),
     };
     v1::connect(
         agent_id,
@@ -174,10 +169,7 @@ pub async fn connect(
         cx,
     )
     .await
-    .map_err(|error| match negotiation_error {
-        Some(negotiation) => fallback_failure(error, negotiation),
-        None => error,
-    })
+    .map_err(|error| fallback_failure(error, negotiation_error))
 }
 
 fn v1_only_mismatch(error: &agent_client_protocol::Error) -> bool {
@@ -1311,29 +1303,6 @@ fn handle_v2_complete_elicitation(
     })
 }
 
-#[cfg(test)]
-fn set_acp_beta(enabled: bool, cx: &mut App) {
-    use gpui::UpdateGlobal as _;
-
-    cx.update_flags(
-        false,
-        if enabled {
-            vec!["acp-beta".into()]
-        } else {
-            vec![]
-        },
-    );
-    settings::SettingsStore::update_global(cx, |store, cx| {
-        store.update_user_settings(cx, |settings| {
-            settings
-                .feature_flags
-                .get_or_insert_default()
-                .insert("acp-beta".into(), if enabled { "on" } else { "off" }.into());
-        });
-    });
-    assert_eq!(cx.has_flag::<AcpBetaFeatureFlag>(), enabled);
-}
-
 #[cfg(all(test, unix))]
 mod selection_tests {
     use super::*;
@@ -1341,10 +1310,9 @@ mod selection_tests {
     use serde_json::json;
 
     #[gpui::test]
-    async fn beta_selection_retries_v1_on_a_fresh_connection(cx: &mut TestAppContext) {
+    async fn selection_retries_v1_on_a_fresh_connection(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut store = settings::SettingsStore::test(cx);
-            store.register_setting::<feature_flags::FeatureFlagsSettings>();
             cx.set_global(store);
             release_channel::init("0.0.0".parse().expect("version"), cx);
         });
@@ -1356,17 +1324,15 @@ mod selection_tests {
         let mislabeled_v1 = r#""result":{"protocolVersion":2,"agentInfo":{"name":"antigravity-acp","version":"1.5.2"},"agentCapabilities":{"loadSession":true},"authMethods":[]}"#;
         let malformed_v2 = r#""result":{"protocolVersion":2,"info":{"name":"missing-version"}}"#;
         let malformed_version = r#""result":{"protocolVersion":"malformed"}"#;
-        for (beta, response, v1_response, exit_after_response, expected, requests) in [
-            (false, v2, v1, false, Some(false), "1"),
-            (true, v2, v1, false, Some(true), "2"),
-            (true, v1, v1, false, Some(false), "2 1"),
-            (true, mislabeled_v1, v1, false, Some(false), "2 1"),
-            (true, mislabeled_v1, mislabeled_v1, false, None, "2 1"),
-            (true, malformed_v2, v1, false, Some(false), "2 1"),
-            (true, malformed_v2, v1, true, Some(false), "2 1"),
-            (true, malformed_v2, malformed_version, true, None, "2 1"),
+        for (response, v1_response, exit_after_response, expected, requests) in [
+            (v2, v1, false, Some(true), "2"),
+            (v1, v1, false, Some(false), "2 1"),
+            (mislabeled_v1, v1, false, Some(false), "2 1"),
+            (mislabeled_v1, mislabeled_v1, false, None, "2 1"),
+            (malformed_v2, v1, false, Some(false), "2 1"),
+            (malformed_v2, v1, true, Some(false), "2 1"),
+            (malformed_v2, malformed_version, true, None, "2 1"),
             (
-                true,
                 r#""error":{"code":-32022,"message":"Unsupported protocol version","data":{"requested":2,"supported":[1]}}"#,
                 v1,
                 false,
@@ -1374,7 +1340,6 @@ mod selection_tests {
                 "2 1",
             ),
             (
-                true,
                 r#""error":{"code":-32022,"message":"Unsupported protocol version","data":{"requested":2,"supported":[1]}}"#,
                 v1,
                 true,
@@ -1382,7 +1347,6 @@ mod selection_tests {
                 "2 1",
             ),
             (
-                true,
                 r#""error":{"code":-32022,"message":"Unsupported protocol version","data":{"requested":2,"supported":[3]}}"#,
                 v1,
                 true,
@@ -1390,7 +1354,6 @@ mod selection_tests {
                 "2",
             ),
             (
-                true,
                 r#""error":{"code":-32022,"message":"Unsupported protocol version","data":{"requested":2,"supported":[1,2]}}"#,
                 v1,
                 false,
@@ -1398,7 +1361,6 @@ mod selection_tests {
                 "2",
             ),
             (
-                true,
                 r#""error":{"code":-32602,"message":"Bad initialize parameters"}"#,
                 v1,
                 false,
@@ -1406,7 +1368,6 @@ mod selection_tests {
                 "2",
             ),
             (
-                true,
                 r#""result":{"protocolVersion":1},"error":{"code":-32022,"message":"Invalid envelope","data":{"requested":2,"supported":[1]}}"#,
                 v1,
                 true,
@@ -1414,7 +1375,6 @@ mod selection_tests {
                 "2",
             ),
             (
-                true,
                 r#""error":{"code":-32700,"message":"Could not parse client input"}"#,
                 v1,
                 false,
@@ -1422,7 +1382,6 @@ mod selection_tests {
                 "2",
             ),
             (
-                true,
                 r#""result":{"protocolVersion":3,"info":{"name":"future","version":"1"}}"#,
                 v1,
                 false,
@@ -1430,20 +1389,16 @@ mod selection_tests {
                 "2",
             ),
             (
-                true,
                 r#""result":{"info":{"name":"malformed","version":"1"}}"#,
                 v1,
                 false,
                 Some(false),
                 "2 1",
             ),
-            (true, malformed_version, v1, false, Some(false), "2 1"),
-            (true, r#""result":null"#, v1, false, Some(false), "2 1"),
-            (true, "", v1, true, None, "2"),
+            (malformed_version, v1, false, Some(false), "2 1"),
+            (r#""result":null"#, v1, false, Some(false), "2 1"),
+            ("", v1, true, None, "2"),
         ] {
-            cx.update(|cx| {
-                set_acp_beta(beta, cx);
-            });
             let trace = directory.path().join("connections");
             std::fs::write(&trace, "").expect("clear trace");
             let command = AgentServerCommand {
@@ -1517,7 +1472,6 @@ done
                     connection.clone().downcast::<AcpV2Connection>().is_some(),
                     v2
                 );
-                cx.update(|cx| set_acp_beta(false, cx));
                 assert_eq!(
                     connection.description_format(),
                     if v2 {
@@ -1525,7 +1479,7 @@ done
                     } else {
                         acp_thread::AgentDescriptionFormat::PlainText
                     },
-                    "descriptions follow the negotiated connection, not the current beta flag"
+                    "descriptions follow the negotiated connection"
                 );
                 assert_eq!(
                     connection.clone().downcast::<AcpV2Connection>().is_some(),
@@ -1633,7 +1587,6 @@ done
     async fn claude_adapter_initialize_smoke(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut store = settings::SettingsStore::test(cx);
-            store.register_setting::<feature_flags::FeatureFlagsSettings>();
             cx.set_global(store);
             release_channel::init("0.0.0".parse().expect("version"), cx);
         });
@@ -1642,12 +1595,7 @@ done
         let config = directory.path().join("claude-config");
         std::fs::create_dir(&config).expect("isolated Claude configuration");
         let project = Project::example([directory.path()], &mut cx.to_async()).await;
-        for (beta, adapter_v2, expected_v2) in [
-            (false, true, false),
-            (true, true, true),
-            (true, false, false),
-        ] {
-            cx.update(|cx| set_acp_beta(beta, cx));
+        for (adapter_v2, expected_v2) in [(true, true), (false, false)] {
             let command = AgentServerCommand {
                 path: "npx".into(),
                 args: vec![
@@ -1693,13 +1641,8 @@ done
                 _ => panic!("Claude adapter handshake timed out"),
             };
             let actual_v2 = connection.clone().downcast::<AcpV2Connection>().is_some();
-            assert_eq!(
-                actual_v2, expected_v2,
-                "beta={beta} adapter_v2={adapter_v2}"
-            );
-            println!(
-                "Claude ACP 0.94.0: beta={beta}, adapter_v2={adapter_v2}, selected_v2={actual_v2}"
-            );
+            assert_eq!(actual_v2, expected_v2, "adapter_v2={adapter_v2}");
+            println!("Claude ACP 0.94.0: adapter_v2={adapter_v2}, selected_v2={actual_v2}");
             connection.shutdown();
             drop(connection);
             cx.run_until_parked();

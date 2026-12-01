@@ -5882,6 +5882,11 @@ impl ThreadView {
 
     pub fn render_sandbox_status(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let status = self.refresh_sandbox_status(cx)?;
+        // A thread cannot be sandboxed when settings disable sandboxing, because
+        // it is then given the unsandboxed tool set, so there is nothing to toggle.
+        let toggleable_thread = matches!(status.settings_sandbox, ThreadSandbox::Sandboxed(_))
+            .then(|| self.as_native_thread(cx))
+            .flatten();
         let settings_sandbox = status.settings_sandbox.clone();
         let thread_sandbox = status.thread_sandbox.clone();
         let baseline = status.baseline_writable_paths;
@@ -5929,26 +5934,65 @@ impl ThreadView {
             }
         };
 
+        fn open_sandbox_settings(window: &mut Window, cx: &mut App) {
+            window.dispatch_action(
+                Box::new(zed_actions::OpenSettingsAt {
+                    path: zed_actions::AGENT_SANDBOX_SETTINGS_PATH.to_string(),
+                    target: None,
+                }),
+                cx,
+            );
+        }
+
+        let button = IconButton::new("sandbox-status", icon)
+            .icon_size(IconSize::Small)
+            .icon_color(icon_color);
+        let tooltip = Tooltip::element(move |_window, _cx| tooltip.clone().into_any_element());
+
+        let control = match toggleable_thread {
+            Some(thread) => {
+                let thread = thread.downgrade();
+                PopoverMenu::new("sandbox-status-menu")
+                    .trigger_with_tooltip(button, tooltip)
+                    .menu(move |window, cx| {
+                        let sandboxed = thread
+                            .read_with(cx, |thread, _| thread.sandboxed_for_thread())
+                            .log_err()?;
+                        let thread = thread.clone();
+                        Some(ContextMenu::build(window, cx, move |menu, _window, _cx| {
+                            menu.toggleable_entry(
+                                "Sandbox This Thread",
+                                sandboxed,
+                                IconPosition::Start,
+                                None,
+                                move |_window, cx| {
+                                    thread
+                                        .update(cx, |thread, cx| {
+                                            thread.set_sandboxed_for_thread(!sandboxed, cx)
+                                        })
+                                        .log_err();
+                                },
+                            )
+                            .separator()
+                            .entry(
+                                "Sandbox Settings…",
+                                None,
+                                open_sandbox_settings,
+                            )
+                        }))
+                    })
+                    .into_any_element()
+            }
+            None => button
+                .tooltip(tooltip)
+                .on_click(|_, window, cx| open_sandbox_settings(window, cx))
+                .into_any_element(),
+        };
+
         Some(
             h_flex()
                 .gap_1()
-                .child(
-                    IconButton::new("sandbox-status", icon)
-                        .icon_size(IconSize::Small)
-                        .icon_color(icon_color)
-                        .tooltip(Tooltip::element(move |_window, _cx| {
-                            tooltip.clone().into_any_element()
-                        }))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(
-                                Box::new(zed_actions::OpenSettingsAt {
-                                    path: zed_actions::AGENT_SANDBOX_SETTINGS_PATH.to_string(),
-                                    target: None,
-                                }),
-                                cx,
-                            );
-                        }),
-                )
+                .child(control)
                 .child(Divider::vertical())
                 .into_any_element(),
         )

@@ -578,6 +578,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::TerminalDockPosition>(render_dropdown)
         .add_basic_renderer::<settings::DockPosition>(render_dropdown)
         .add_basic_renderer::<settings::SidebarDockPosition>(render_dropdown)
+        .add_basic_renderer::<settings::AgentThreadWorktreeLabel>(render_dropdown)
         .add_basic_renderer::<settings::GitGutterSetting>(render_dropdown)
         .add_basic_renderer::<settings::GitDateStyle>(render_dropdown)
         .add_basic_renderer::<settings::GitHunkStyleSetting>(render_dropdown)
@@ -1832,17 +1833,6 @@ impl SettingsWindow {
         })
         .detach();
 
-        use feature_flags::FeatureFlagAppExt as _;
-        let mut last_is_staff = cx.is_staff();
-        cx.observe_global_in::<feature_flags::FeatureFlagStore>(window, move |this, window, cx| {
-            let is_staff = cx.is_staff();
-            if is_staff != last_is_staff {
-                last_is_staff = is_staff;
-                this.rebuild_pages(window, cx);
-            }
-        })
-        .detach();
-
         cx.observe_global_in::<SkillIndex>(window, |this, _window, cx| {
             if let Some(skill_index) = cx.try_global::<SkillIndex>() {
                 this.hidden_deleted_skills.retain(|deleted_skill| {
@@ -2551,15 +2541,6 @@ impl SettingsWindow {
         self.update_matches(cx);
 
         cx.notify();
-    }
-
-    fn rebuild_pages(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
-        self.pages.clear();
-        self.navbar_entries.clear();
-        self.navbar_focus_subscriptions.clear();
-        self.content_handles.clear();
-        self.build_ui(window, cx);
-        self.build_search_index();
     }
 
     #[track_caller]

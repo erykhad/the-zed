@@ -1203,6 +1203,8 @@
       "default_width": 300,
       // Automatically open the Threads Sidebar when opening a folder in an existing window.
       "auto_open": true,
+      // What thread worktree chips show. Can be "both", "worktree" or "branch".
+      "worktree_label": "both",
     },
     // Default fixed width when the agent panel is docked to the left or right and
     // `flexible` is false.

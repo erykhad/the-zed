@@ -4506,12 +4506,9 @@ mod internal_tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     async fn test_native_terminal_tool_releases_pty_resources(cx: &mut TestAppContext) {
-        use feature_flags::FeatureFlagAppExt as _;
-
         init_test(cx);
         cx.executor().allow_parking();
         cx.update(|cx| {
-            cx.update_flags(true, vec!["sandboxing".to_string()]);
             let mut settings = agent_settings::AgentSettings::get_global(cx).clone();
             settings.tool_permissions.default = settings::ToolPermissionMode::Confirm;
             settings.tool_permissions.tools.remove(TerminalTool::NAME);

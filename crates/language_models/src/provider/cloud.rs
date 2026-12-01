@@ -692,7 +692,6 @@ impl Render for ConfigurationView {
 mod tests {
     use super::*;
     use client::{Credentials, test::make_get_authenticated_user_response};
-    use feature_flags::FeatureFlagAppExt as _;
     use gpui::TestAppContext;
     use http_client::{FakeHttpClient, Method, Response};
     use std::sync::{
@@ -709,7 +708,6 @@ mod tests {
         let app_version = AppVersion::global(cx);
         release_channel::init_test(app_version, release_channel::ReleaseChannel::Dev, cx);
         gpui_tokio::init(cx);
-        cx.update_flags(false, Vec::new());
 
         let client = Client::new(FakeHttpClient::with_404_response(), cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));

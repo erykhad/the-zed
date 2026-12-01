@@ -9,7 +9,6 @@ use client::{
     proto::{self, PeerId},
 };
 use collections::{BTreeMap, HashMap, HashSet};
-use feature_flags::FeatureFlagAppExt;
 use fs::Fs;
 use futures::StreamExt;
 use gpui::{
@@ -1391,7 +1390,7 @@ impl Room {
             return Task::ready(Err(anyhow!("live-kit was not initialized")));
         };
 
-        let is_staff = cx.is_staff();
+        let is_staff = false;
         let user_name = self
             .user_store
             .read(cx)

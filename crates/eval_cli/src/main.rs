@@ -44,7 +44,6 @@ use agent::{NativeAgent, NativeAgentConnection, Templates, ThreadStore};
 use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::{Context, Result};
 use clap::Parser;
-use feature_flags::FeatureFlagAppExt as _;
 
 use futures::{FutureExt, select_biased};
 use gpui::{AppContext as _, AsyncApp, Entity, UpdateGlobal};
@@ -92,10 +91,6 @@ struct Args {
     /// Directory for output artifacts (result.json, thread.md, thread.json).
     #[arg(long, default_value = ".")]
     output_dir: PathBuf,
-
-    /// Disable staff mode (staff mode is enabled by default).
-    #[arg(long)]
-    no_staff: bool,
 
     /// Reasoning effort level for models that support thinking (low, medium, high).
     /// Defaults to "high" for thinking-capable models.
@@ -201,22 +196,6 @@ fn main() {
 
     app.run(move |cx| {
         let app_state = headless::init(cx);
-        cx.set_staff(!args.no_staff);
-
-        // Eval hook: enable additional feature-flag-gated tools (e.g. the LSP
-        // navigation tools behind `lsp-tool` / `rename-tool`) so experiments can
-        // measure the agent with tools that aren't yet GA. Comma-separated flag
-        // names; unset in production.
-        if let Ok(raw_flags) = std::env::var("ZED_EVAL_ENABLE_FLAGS") {
-            let flags: Vec<String> = raw_flags
-                .split(',')
-                .map(|flag| flag.trim().to_string())
-                .filter(|flag| !flag.is_empty())
-                .collect();
-            if !flags.is_empty() {
-                cx.update_flags(!args.no_staff, flags);
-            }
-        }
 
         let openai_compatible_providers_json = openai_compatible_providers_override();
         let anthropic_available_models_json = anthropic_available_models_override();

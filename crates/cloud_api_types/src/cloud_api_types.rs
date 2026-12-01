@@ -22,7 +22,6 @@ pub const ZED_SYSTEM_ID_HEADER_NAME: &str = "x-zed-system-id";
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct GetAuthenticatedUserResponse {
     pub user: AuthenticatedUser,
-    pub feature_flags: Vec<String>,
     #[serde(default)]
     pub organizations: Vec<Organization>,
     #[serde(default)]
@@ -43,7 +42,6 @@ pub struct AuthenticatedUser {
     pub avatar_url: String,
     pub github_login: String,
     pub name: Option<String>,
-    pub is_staff: bool,
     pub accepted_tos_at: Option<Timestamp>,
     pub has_connected_to_collab_once: bool,
 }
