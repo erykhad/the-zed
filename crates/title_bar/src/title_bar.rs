@@ -61,14 +61,11 @@ const MAX_PROJECT_NAME_LENGTH: usize = 40;
 const MAX_BRANCH_NAME_LENGTH: usize = 40;
 const MAX_SHORT_SHA_LENGTH: usize = 8;
 
-actions!([
-    /// A debug action to simulate an update being available to test the update banner UI.
-    SimulateUpdateAvailable
-]);
-
 actions!(
     workspace,
     [
+        /// A debug action to simulate an update being available to test the update banner UI.
+        SimulateUpdateAvailable,
         /// Switches to the classic, editor-focused panel layout.
         UseClassicLayout,
         /// Switches to the agentic panel layout.
