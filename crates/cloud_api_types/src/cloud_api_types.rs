@@ -3,7 +3,6 @@ pub mod internal_api;
 mod known_or_unknown;
 mod plan;
 mod timestamp;
-pub mod websocket_protocol;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -79,19 +78,6 @@ pub struct OrganizationConfiguration {
 pub struct OrganizationEditPredictionConfiguration {
     pub is_enabled: bool,
     pub is_feedback_enabled: bool,
-}
-
-#[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
-pub struct LlmToken(pub String);
-
-#[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
-pub struct CreateLlmTokenBody {
-    pub organization_id: OrganizationId,
-}
-
-#[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
-pub struct CreateLlmTokenResponse {
-    pub token: LlmToken,
 }
 
 #[derive(Debug, Default, PartialEq, Clone, Serialize, Deserialize)]

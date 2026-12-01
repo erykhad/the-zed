@@ -1,7 +1,6 @@
 use super::{Client, Status, TypedEnvelope, proto};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
-use cloud_api_client::websocket_protocol::MessageToClient;
 use cloud_api_client::{
     GetAuthenticatedUserResponse, KnownOrUnknown, Organization, OrganizationId, Plan, PlanInfo,
     UpdateSystemSettingsBody,
@@ -155,10 +154,6 @@ impl UserStore {
         ];
 
         client.sign_out_tx.lock().replace(sign_out_tx);
-        client.add_message_to_client_handler({
-            let this = cx.weak_entity();
-            move |message, cx| Self::handle_message_to_client(this.clone(), message, cx)
-        });
 
         Self {
             users: Default::default(),
@@ -832,36 +827,6 @@ impl UserStore {
         }) {
             cx.emit(Event::OrganizationChanged);
         }
-    }
-
-    fn handle_message_to_client(this: WeakEntity<Self>, message: &MessageToClient, cx: &App) {
-        match message {
-            MessageToClient::UserUpdated => {}
-            MessageToClient::NotificationsUpdated | MessageToClient::SettingsUpdated => return,
-        }
-
-        cx.spawn(async move |cx| {
-            let (cloud_client, system_id) = cx
-                .update(|cx| {
-                    this.read_with(cx, |this, _cx| {
-                        this.client.upgrade().map(|client| {
-                            let system_id = client.system_id().map(|id| id.to_string());
-                            (client.cloud_client(), system_id)
-                        })
-                    })
-                })?
-                .ok_or(anyhow::anyhow!("Failed to get Cloud client"))?;
-
-            let response = cloud_client.get_authenticated_user(system_id).await?;
-            cx.update(|cx| {
-                this.update(cx, |this, cx| {
-                    this.update_authenticated_user(response, cx);
-                })
-            })?;
-
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
     }
 
     pub fn watch_current_user(&self) -> watch::Receiver<Option<Arc<User>>> {

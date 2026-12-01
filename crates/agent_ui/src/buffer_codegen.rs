@@ -1236,9 +1236,7 @@ impl CodegenAlternative {
                         return;
                     }
                     Ok(
-                        LanguageModelCompletionEvent::Queued { .. }
-                        | LanguageModelCompletionEvent::Started
-                        | LanguageModelCompletionEvent::Text(_)
+                        LanguageModelCompletionEvent::Text(_)
                         | LanguageModelCompletionEvent::Thinking { .. }
                         | LanguageModelCompletionEvent::RedactedThinking { .. }
                         | LanguageModelCompletionEvent::ReasoningDetails(_)
@@ -1313,9 +1311,7 @@ impl CodegenAlternative {
                             }
                         }
                         Ok(
-                            LanguageModelCompletionEvent::Queued { .. }
-                            | LanguageModelCompletionEvent::Started
-                            | LanguageModelCompletionEvent::Text(_)
+                            LanguageModelCompletionEvent::Text(_)
                             | LanguageModelCompletionEvent::Thinking { .. }
                             | LanguageModelCompletionEvent::RedactedThinking { .. }
                             | LanguageModelCompletionEvent::StartMessage { .. }
@@ -1925,12 +1921,6 @@ mod tests {
         let (buffer, codegen) = new_tool_based_codegen(cx);
         let events_tx = simulate_tool_based_completion(&codegen, cx);
 
-        events_tx
-            .unbounded_send(LanguageModelCompletionEvent::Queued { position: 1 })
-            .unwrap();
-        events_tx
-            .unbounded_send(LanguageModelCompletionEvent::Started)
-            .unwrap();
         events_tx
             .unbounded_send(LanguageModelCompletionEvent::StartMessage {
                 message_id: "message_1".into(),

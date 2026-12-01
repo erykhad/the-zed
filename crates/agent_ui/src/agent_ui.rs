@@ -991,8 +991,8 @@ mod tests {
         };
 
         let hosted = Arc::new(FakeLanguageModelProvider::new(
-            language_model::ZED_CLOUD_PROVIDER_ID,
-            language_model::ZED_CLOUD_PROVIDER_NAME,
+            LanguageModelProviderId("hosted".into()),
+            LanguageModelProviderName("Hosted".into()),
         ));
         let claude = hosted.update_model("fake", |model| {
             model.id = LanguageModelId("claude-opus-4-6".into());
@@ -1022,7 +1022,7 @@ mod tests {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |settings| {
                     let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("zed.dev", "claude-opus-4-6"));
+                    agent.default_model = Some(selection("hosted", "claude-opus-4-6"));
                 });
             });
             init_language_model_settings(cx);
@@ -1034,8 +1034,8 @@ mod tests {
         cx.run_until_parked();
 
         let luna_only = Arc::new(FakeLanguageModelProvider::new(
-            language_model::ZED_CLOUD_PROVIDER_ID,
-            language_model::ZED_CLOUD_PROVIDER_NAME,
+            LanguageModelProviderId("hosted".into()),
+            LanguageModelProviderName("Hosted".into()),
         ));
         let luna = luna_only.update_model("fake", |model| {
             model.id = LanguageModelId("gpt-6-luna".into());
@@ -1072,8 +1072,8 @@ mod tests {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |settings| {
                     let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("zed.dev", "gpt-6-luna"));
-                    agent.commit_message_model = Some(selection("zed.dev", "claude-opus-4-6"));
+                    agent.default_model = Some(selection("hosted", "gpt-6-luna"));
+                    agent.commit_message_model = Some(selection("hosted", "claude-opus-4-6"));
                 });
             });
         });
