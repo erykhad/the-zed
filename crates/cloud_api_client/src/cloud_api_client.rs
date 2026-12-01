@@ -5,7 +5,7 @@ pub use cloud_api_types::*;
 use futures::AsyncReadExt as _;
 use http_client::http::request;
 use http_client::{
-    AsyncBody, HttpClientWithUrl, HttpRequestExt, Json, Method, Request, Response, StatusCode,
+    AsyncBody, HttpClientWithUrl, HttpRequestExt, Method, Request, Response, StatusCode,
 };
 use parking_lot::RwLock;
 use serde::de::DeserializeOwned;
@@ -117,25 +117,6 @@ impl CloudApiClient {
             });
 
         self.send_authenticated_json_request(request_builder, AsyncBody::default())
-            .await
-    }
-
-    pub async fn update_system_settings(
-        &self,
-        system_id: String,
-        body: UpdateSystemSettingsBody,
-    ) -> Result<SystemSettings, ClientApiError> {
-        let request_builder = Request::builder()
-            .method(Method::PATCH)
-            .uri(
-                self.http_client
-                    .build_zed_cloud_url("/client/system_settings")
-                    .map_err(ClientApiError::RequestBuildFailed)?
-                    .as_ref(),
-            )
-            .header(ZED_SYSTEM_ID_HEADER_NAME, system_id);
-
-        self.send_authenticated_json_request(request_builder, Json(body))
             .await
     }
 
