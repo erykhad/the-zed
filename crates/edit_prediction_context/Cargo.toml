@@ -20,8 +20,6 @@ futures.workspace = true
 gpui.workspace = true
 language.workspace = true
 log.workspace = true
-lsp.workspace = true
-parking_lot.workspace = true
 project.workspace = true
 smallvec.workspace = true
 text.workspace = true
@@ -32,6 +30,7 @@ zeta_prompt.workspace = true
 [dev-dependencies]
 env_logger.workspace = true
 indoc.workspace = true
+parking_lot.workspace = true
 futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }

@@ -16,7 +16,6 @@ doctest = false
 anyhow.workspace = true
 imara-diff.workspace = true
 serde = { workspace = true, features = ["derive"] }
-strum.workspace = true
 
 [dev-dependencies]
 indoc.workspace = true

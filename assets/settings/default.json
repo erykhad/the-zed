@@ -1968,7 +1968,7 @@
     // Whether to show the edit prediction button in the status bar.
     "button": true,
     // Which edit prediction provider to use.
-    "provider": "zed",
+    "provider": "copilot",
     // Disable edit predictions for files matching these glob patterns.
     //
     // Use `"..."` to add patterns without repeating Zed's defaults. In project
@@ -2023,21 +2023,11 @@
       "max_tokens": 150,
       "prediction_debounce": 150,
     },
-    "ollama": {
-      "api_url": "http://localhost:11434",
-      "model": "qwen2.5-coder:7b-base",
-      "prompt_format": "infer",
-      "max_output_tokens": 64,
-      "prediction_debounce": 0,
-    },
     "open_ai_compatible_api": {
       "api_url": "",
       "model": "",
       "prompt_format": "infer",
       "max_output_tokens": 64,
-      "prediction_debounce": 0,
-    },
-    "zed": {
       "prediction_debounce": 0,
     },
     "mercury": {

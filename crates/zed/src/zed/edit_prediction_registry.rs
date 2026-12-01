@@ -1,10 +1,10 @@
-use client::{Client, UserStore};
+use client::Client;
 use codestral::{CodestralEditPredictionDelegate, load_codestral_api_key};
 use collections::HashMap;
 use copilot::CopilotEditPredictionDelegate;
 use edit_prediction::{EditPredictionModel, ZedEditPredictionDelegate, fim};
 use editor::{EditPredictionRequestTrigger, Editor};
-use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, WeakEntity};
+use gpui::{AnyWindowHandle, App, AppContext as _, Context, WeakEntity};
 use language::language_settings::{
     EditPredictionPromptFormat, EditPredictionProvider, all_language_settings,
 };
@@ -13,14 +13,13 @@ use settings::SettingsStore;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use ui::Window;
 
-pub fn init(client: Arc<Client>, user_store: Entity<UserStore>, cx: &mut App) {
-    edit_prediction::EditPredictionStore::global(&client, &user_store, cx);
+pub fn init(client: Arc<Client>, cx: &mut App) {
+    edit_prediction::EditPredictionStore::global(cx);
 
     let editors: Rc<RefCell<HashMap<WeakEntity<Editor>, AnyWindowHandle>>> = Rc::default();
     cx.observe_new({
         let editors = editors.clone();
         let client = client.clone();
-        let user_store = user_store.clone();
         move |editor: &mut Editor, window, cx: &mut Context<Editor>| {
             if !editor.mode().is_full() {
                 return;
@@ -49,7 +48,6 @@ pub fn init(client: Arc<Client>, user_store: Entity<UserStore>, cx: &mut App) {
                 provider_config,
                 EditPredictionRequestTrigger::EditorCreated,
                 &client,
-                user_store.clone(),
                 window,
                 cx,
             );
@@ -58,28 +56,6 @@ pub fn init(client: Arc<Client>, user_store: Entity<UserStore>, cx: &mut App) {
     .detach();
 
     cx.on_action(clear_edit_prediction_store_edit_history);
-
-    cx.subscribe(&user_store, {
-        let editors = editors.clone();
-        let client = client.clone();
-
-        move |user_store, event, cx| match event {
-            client::user::Event::PrivateUserInfoUpdated
-            | client::user::Event::OrganizationChanged => {
-                let provider_config = edit_prediction_provider_config_for_settings(cx);
-                assign_edit_prediction_providers(
-                    &editors,
-                    provider_config,
-                    EditPredictionRequestTrigger::UserInfoChanged,
-                    &client,
-                    user_store,
-                    cx,
-                );
-            }
-            _ => {}
-        }
-    })
-    .detach();
 
     cx.observe_global::<SettingsStore>({
         let mut previous_config = edit_prediction_provider_config_for_settings(cx);
@@ -93,7 +69,6 @@ pub fn init(client: Arc<Client>, user_store: Entity<UserStore>, cx: &mut App) {
                     new_provider_config,
                     EditPredictionRequestTrigger::ProviderChanged,
                     &client,
-                    user_store.clone(),
                     cx,
                 );
             }
@@ -108,16 +83,9 @@ fn edit_prediction_provider_config_for_settings(cx: &App) -> Option<EditPredicti
     match provider {
         EditPredictionProvider::None => None,
         EditPredictionProvider::Copilot => Some(EditPredictionProviderConfig::Copilot),
-        EditPredictionProvider::Zed => {
-            Some(EditPredictionProviderConfig::Zed(EditPredictionModel::Zeta))
-        }
         EditPredictionProvider::Codestral => Some(EditPredictionProviderConfig::Codestral),
-        EditPredictionProvider::Ollama | EditPredictionProvider::OpenAiCompatibleApi => {
-            let custom_settings = if provider == EditPredictionProvider::Ollama {
-                settings.ollama.as_ref()?
-            } else {
-                settings.open_ai_compatible_api.as_ref()?
-            };
+        EditPredictionProvider::OpenAiCompatibleApi => {
+            let custom_settings = settings.open_ai_compatible_api.as_ref()?;
 
             let mut format = custom_settings.prompt_format;
             if format == EditPredictionPromptFormat::Infer {
@@ -129,20 +97,18 @@ fn edit_prediction_provider_config_for_settings(cx: &App) -> Option<EditPredicti
                 }
             }
 
-            if matches!(format, EditPredictionPromptFormat::Zeta(_)) {
-                Some(EditPredictionProviderConfig::Zed(EditPredictionModel::Zeta))
-            } else if format == EditPredictionPromptFormat::Sweep {
-                Some(EditPredictionProviderConfig::Zed(
+            if format == EditPredictionPromptFormat::Sweep {
+                Some(EditPredictionProviderConfig::Store(
                     EditPredictionModel::SweepPrompt,
                 ))
             } else {
-                Some(EditPredictionProviderConfig::Zed(
+                Some(EditPredictionProviderConfig::Store(
                     EditPredictionModel::Fim { format },
                 ))
             }
         }
 
-        EditPredictionProvider::Mercury => Some(EditPredictionProviderConfig::Zed(
+        EditPredictionProvider::Mercury => Some(EditPredictionProviderConfig::Store(
             EditPredictionModel::Mercury,
         )),
     }
@@ -152,22 +118,8 @@ fn edit_prediction_provider_config_for_settings(cx: &App) -> Option<EditPredicti
 enum EditPredictionProviderConfig {
     Copilot,
     Codestral,
-    Zed(EditPredictionModel),
-}
-
-impl EditPredictionProviderConfig {
-    fn name(&self) -> &'static str {
-        match self {
-            EditPredictionProviderConfig::Copilot => "Copilot",
-            EditPredictionProviderConfig::Codestral => "Codestral",
-            EditPredictionProviderConfig::Zed(model) => match model {
-                EditPredictionModel::Zeta => "Zeta",
-                EditPredictionModel::Fim { .. } => "FIM",
-                EditPredictionModel::SweepPrompt => "Sweep Prompt",
-                EditPredictionModel::Mercury => "Mercury",
-            },
-        }
-    }
+    /// A provider served by the shared `EditPredictionStore`.
+    Store(EditPredictionModel),
 }
 
 fn clear_edit_prediction_store_edit_history(_: &edit_prediction::ClearHistory, cx: &mut App) {
@@ -181,7 +133,6 @@ fn assign_edit_prediction_providers(
     provider_config: Option<EditPredictionProviderConfig>,
     trigger: EditPredictionRequestTrigger,
     client: &Arc<Client>,
-    user_store: Entity<UserStore>,
     cx: &mut App,
 ) {
     if provider_config == Some(EditPredictionProviderConfig::Codestral) {
@@ -195,7 +146,6 @@ fn assign_edit_prediction_providers(
                     provider_config,
                     trigger,
                     client,
-                    user_store.clone(),
                     window,
                     cx,
                 );
@@ -209,7 +159,6 @@ fn assign_edit_prediction_provider(
     provider_config: Option<EditPredictionProviderConfig>,
     trigger: EditPredictionRequestTrigger,
     client: &Arc<Client>,
-    user_store: Entity<UserStore>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
@@ -223,7 +172,7 @@ fn assign_edit_prediction_provider(
             );
         }
         Some(EditPredictionProviderConfig::Copilot) => {
-            let ep_store = edit_prediction::EditPredictionStore::global(client, &user_store, cx);
+            let ep_store = edit_prediction::EditPredictionStore::global(cx);
             let Some(project) = editor.project().cloned() else {
                 return;
             };
@@ -245,20 +194,8 @@ fn assign_edit_prediction_provider(
             let provider = cx.new(|_| CodestralEditPredictionDelegate::new(http_client));
             editor.set_edit_prediction_provider(Some(provider), trigger, window, cx);
         }
-        Some(EditPredictionProviderConfig::Zed(model)) => {
-            let ep_store = edit_prediction::EditPredictionStore::global(client, &user_store, cx);
-
-            if let Some(organization_configuration) =
-                user_store.read(cx).current_organization_configuration()
-            {
-                if !organization_configuration.edit_prediction.is_enabled {
-                    editor.set_edit_prediction_provider::<ZedEditPredictionDelegate>(
-                        None, trigger, window, cx,
-                    );
-
-                    return;
-                }
-            }
+        Some(EditPredictionProviderConfig::Store(model)) => {
+            let ep_store = edit_prediction::EditPredictionStore::global(cx);
 
             if let Some(project) = editor.project() {
                 ep_store.update(cx, |ep_store, cx| {
@@ -268,9 +205,7 @@ fn assign_edit_prediction_provider(
                     }
                 });
 
-                let provider = cx.new(|cx| {
-                    ZedEditPredictionDelegate::new(project.clone(), &client, &user_store, cx)
-                });
+                let provider = cx.new(|cx| ZedEditPredictionDelegate::new(project.clone(), cx));
                 editor.set_edit_prediction_provider(Some(provider), trigger, window, cx);
             }
         }
@@ -280,7 +215,6 @@ fn assign_edit_prediction_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use editor::MultiBuffer;
     use gpui::{BorrowAppContext, TestAppContext};
     use settings::{EditPredictionPromptFormatContent, EditPredictionProvider, SettingsStore};
     use workspace::AppState;
@@ -320,21 +254,18 @@ mod tests {
         assert!(
             matches!(
                 config,
-                Some(EditPredictionProviderConfig::Zed(
+                Some(EditPredictionProviderConfig::Store(
                     EditPredictionModel::SweepPrompt,
                 ))
             ),
             "expected self-hosted sweep prompt format to route to SweepPrompt"
         );
 
-        let provider_name = config.map(|config| config.name());
-        assert_eq!(provider_name, Some("Sweep Prompt"));
-
         drop(app_state);
     }
 
     #[gpui::test]
-    async fn test_ollama_provider_routes_to_fim_model(cx: &mut TestAppContext) {
+    async fn test_fim_format_is_inferred_from_model_name(cx: &mut TestAppContext) {
         let app_state = cx.update(|cx| {
             let app_state = AppState::test(cx);
             client::init(&app_state.client, cx);
@@ -347,13 +278,17 @@ mod tests {
                 store.update_user_settings(cx, |settings| {
                     settings.project.all_languages.edit_predictions =
                         Some(settings::EditPredictionSettingsContent {
-                            provider: Some(EditPredictionProvider::Ollama),
-                            ollama: Some(settings::OllamaEditPredictionSettingsContent {
-                                api_url: Some("http://localhost:11434".to_string()),
-                                model: Some("qwen2.5-coder:3b".to_string().into()),
-                                prompt_format: Some(EditPredictionPromptFormatContent::Infer),
-                                ..Default::default()
-                            }),
+                            provider: Some(EditPredictionProvider::OpenAiCompatibleApi),
+                            open_ai_compatible_api: Some(
+                                settings::CustomEditPredictionProviderSettingsContent {
+                                    api_url: Some(
+                                        "http://localhost:8080/v1/completions".to_string(),
+                                    ),
+                                    model: Some("qwen2.5-coder:3b".to_string()),
+                                    prompt_format: Some(EditPredictionPromptFormatContent::Infer),
+                                    ..Default::default()
+                                },
+                            ),
                             ..Default::default()
                         });
                 });
@@ -364,7 +299,7 @@ mod tests {
         assert!(
             matches!(
                 config,
-                Some(EditPredictionProviderConfig::Zed(
+                Some(EditPredictionProviderConfig::Store(
                     EditPredictionModel::Fim {
                         format: EditPredictionPromptFormat::Qwen,
                     }
@@ -373,103 +308,6 @@ mod tests {
             "expected qwen2.5-coder model to infer the Qwen FIM prompt format"
         );
 
-        let provider_name = config.map(|config| config.name());
-        assert_eq!(provider_name, Some("FIM"));
-
         drop(app_state);
-    }
-
-    #[gpui::test]
-    async fn test_subscribe_uses_stale_provider_config_after_settings_change(
-        cx: &mut TestAppContext,
-    ) {
-        let app_state = cx.update(|cx| {
-            let app_state = AppState::test(cx);
-            client::init(&app_state.client, cx);
-            language_model::init(cx);
-            client::RefreshLlmTokenListener::register(
-                app_state.client.clone(),
-                app_state.user_store.clone(),
-                cx,
-            );
-            editor::init(cx);
-            app_state
-        });
-
-        // Override the default provider to None so the subscribe closure
-        // captures None at init time. (The test default is Zed/Zeta1, which
-        // is a no-op on project-less editors and would mask the bug.)
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store: &mut SettingsStore, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.project.all_languages.edit_predictions =
-                        Some(settings::EditPredictionSettingsContent {
-                            provider: Some(EditPredictionProvider::None),
-                            ..Default::default()
-                        });
-                });
-            });
-        });
-
-        cx.update(|cx| {
-            init(app_state.client.clone(), app_state.user_store.clone(), cx);
-        });
-
-        // Create an editor in a window so observe_new registers it.
-        let editor = cx.add_window(|window, cx| {
-            let buffer = cx.new(|_cx| MultiBuffer::new(language::Capability::ReadWrite));
-            Editor::new(editor::EditorMode::full(), buffer, None, window, cx)
-        });
-
-        editor
-            .update(cx, |editor, _window, _cx| {
-                assert!(
-                    editor.edit_prediction_provider().is_none(),
-                    "editor should start with no provider when settings = None"
-                );
-            })
-            .unwrap();
-
-        // Change settings to Codestral. The observe_global closure updates its
-        // own copy of provider_config and assigns Codestral to all editors.
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store: &mut SettingsStore, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.project.all_languages.edit_predictions =
-                        Some(settings::EditPredictionSettingsContent {
-                            provider: Some(EditPredictionProvider::Codestral),
-                            ..Default::default()
-                        });
-                });
-            });
-        });
-
-        editor
-            .update(cx, |editor, _window, _cx| {
-                assert!(
-                    editor.edit_prediction_provider().is_some(),
-                    "editor should have a provider after changing settings to Codestral"
-                );
-            })
-            .unwrap();
-
-        // Emit PrivateUserInfoUpdated. The subscribe closure should use the
-        // CURRENT provider config (Codestral), but due to the bug it uses the
-        // stale init-time value (None) and clears the provider.
-        cx.update(|cx| {
-            app_state.user_store.update(cx, |_, cx| {
-                cx.emit(client::user::Event::PrivateUserInfoUpdated);
-            });
-        });
-        cx.run_until_parked();
-
-        editor
-            .update(cx, |editor, _window, _cx| {
-                assert!(
-                    editor.edit_prediction_provider().is_some(),
-                    "BUG: subscribe closure used stale provider_config (None) instead of current (Codestral)"
-                );
-            })
-            .unwrap();
     }
 }

@@ -30,7 +30,6 @@ mod proto_diagnostics_tests;
 
 pub use crate::language_settings::{
     AutoIndentMode, EditPredictionPromptFormat, EditPredictionsMode, IndentGuideSettings,
-    ZetaVersion,
 };
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;

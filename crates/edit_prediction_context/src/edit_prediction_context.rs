@@ -18,20 +18,12 @@ use std::{
 use util::{RangeExt as _, ResultExt};
 
 mod assemble_excerpts;
-mod bm25_context;
 #[cfg(test)]
 mod edit_prediction_context_tests;
-mod editable_context;
 #[cfg(test)]
 mod fake_definition_lsp;
-mod git_log_context;
 
-pub use editable_context::{
-    EditHistoryContextEntry, OracleTarget, collect_editable_context,
-    limit_retrieved_context_to_bytes,
-};
-
-pub use zeta_prompt::{ContextSource, RelatedExcerpt, RelatedFile};
+pub use zeta_prompt::{RelatedExcerpt, RelatedFile};
 
 const IDENTIFIER_LINE_COUNT: u32 = 3;
 const MAX_CONTEXT_IDENTIFIER_COUNT: usize = 32;
@@ -475,7 +467,6 @@ impl RelatedBuffer {
             path,
             excerpts: cached.excerpts.clone(),
             max_row: buffer.max_point().row,
-            in_open_source_repo: false,
         };
         return related_file;
     }
@@ -492,7 +483,6 @@ impl RelatedBuffer {
                     row_range: start.row..end.row,
                     text: buffer.text_for_range(start..end).collect::<String>().into(),
                     order,
-                    context_source: ContextSource::Lsp,
                 }
             })
             .collect::<Vec<_>>();
