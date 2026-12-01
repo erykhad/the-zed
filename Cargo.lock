@@ -515,7 +515,6 @@ dependencies = [
  "pretty_assertions",
  "project",
  "prompt_store",
- "proto",
  "rand 0.9.4",
  "release_channel",
  "remote",
@@ -2723,7 +2722,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cloud_api_client",
- "collections",
  "credentials_provider",
  "futures 0.3.34",
  "gpui",
@@ -2740,7 +2738,6 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "settings",
- "text",
  "time",
  "tiny_http",
  "url",
@@ -2883,7 +2880,6 @@ name = "command_palette"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "client",
  "command_palette_hooks",
  "db",
  "editor",
@@ -4484,7 +4480,6 @@ dependencies = [
  "indoc",
  "language",
  "language_model",
- "languages",
  "log",
  "open_ai",
  "parking_lot",
@@ -4535,7 +4530,6 @@ dependencies = [
 name = "edit_prediction_types"
 version = "0.1.0"
 dependencies = [
- "client",
  "gpui",
  "icons",
  "language",
@@ -15864,14 +15858,11 @@ dependencies = [
  "fs",
  "git_ui_core",
  "gpui",
- "icons",
  "path",
  "platform_title_bar",
  "project",
  "recent_projects",
  "remote",
- "remote_connection",
- "rpc",
  "schemars 1.0.4",
  "semver",
  "serde",
