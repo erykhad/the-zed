@@ -4883,9 +4883,6 @@ impl Thread {
                     max_attempts: 1,
                 })
             }
-            // Retrying won't help until the user consents to data retention
-            // or switches models.
-            DataRetentionConsentRequired { .. } => None,
             // Retrying won't help until the thread picks another model.
             ModelUnavailable { .. } => None,
             // `Other` includes mid-stream mapping failures that can be caused by

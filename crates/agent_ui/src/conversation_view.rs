@@ -116,7 +116,6 @@ pub use thread_view::*;
 
 #[derive(Debug)]
 pub(crate) enum ThreadError {
-    DataRetentionConsentRequired,
     Refusal,
     AuthenticationRequired(SharedString),
     RateLimitExceeded {
@@ -218,7 +217,6 @@ impl From<&anyhow::Error> for ThreadError {
                 | HttpSend { provider, .. } => Self::StreamError {
                     provider: provider.to_string().into(),
                 },
-                DataRetentionConsentRequired { .. } => Self::DataRetentionConsentRequired,
                 _ => Self::Other {
                     message: format!("{:#}", error).into(),
                 },
@@ -4479,21 +4477,6 @@ pub(crate) mod tests {
             ThreadError::from(&error),
             ThreadError::NoModelSelected
         ));
-    }
-
-    #[test]
-    fn test_data_retention_error_maps_from_provider_error() {
-        // The agent wraps the provider error in a fresh `anyhow::Error`, so
-        // the mapping must downcast to `LanguageModelCompletionError` rather
-        // than matching on the anyhow error directly.
-        let provider_error = LanguageModelCompletionError::DataRetentionConsentRequired {
-            model_name: "Claude Fable 5".to_string(),
-        };
-        let error = ThreadError::from(anyhow!(provider_error));
-        assert!(
-            matches!(error, ThreadError::DataRetentionConsentRequired),
-            "expected ThreadError::DataRetentionConsentRequired, got: {error:?}"
-        );
     }
 
     #[test]

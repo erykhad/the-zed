@@ -188,14 +188,6 @@ impl ProviderErrorCategory {
 
 #[derive(Error, Debug)]
 pub enum LanguageModelCompletionError {
-    /// The model requires the user to consent to the upstream provider
-    /// retaining inference logs (see `LanguageModel::requires_data_retention`)
-    /// and that consent has not been given.
-    #[error(
-        "{model_name} cannot be offered with Zero Data Retention. \
-        Anthropic will retain inference logs."
-    )]
-    DataRetentionConsentRequired { model_name: String },
     #[error("missing {provider} API key")]
     NoApiKey { provider: LanguageModelProviderName },
     /// A rejection reported by the language model provider itself, as
@@ -318,8 +310,7 @@ impl LanguageModelCompletionError {
                         || retry_after.is_some())
             }
             Self::ApiReadResponseError { .. } | Self::HttpSend { .. } => true,
-            Self::DataRetentionConsentRequired { .. }
-            | Self::NoApiKey { .. }
+            Self::NoApiKey { .. }
             | Self::SerializeRequest { .. }
             | Self::BuildRequestBody { .. }
             | Self::DeserializeResponse { .. }
@@ -348,8 +339,7 @@ impl LanguageModelCompletionError {
             Self::ApiReadResponseError { .. } | Self::HttpSend { .. } => {
                 exponential_backoff(attempt)
             }
-            Self::DataRetentionConsentRequired { .. }
-            | Self::NoApiKey { .. }
+            Self::NoApiKey { .. }
             | Self::SerializeRequest { .. }
             | Self::BuildRequestBody { .. }
             | Self::DeserializeResponse { .. }

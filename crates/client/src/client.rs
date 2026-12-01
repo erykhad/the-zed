@@ -17,7 +17,7 @@ use http_client::{HttpClientWithUrl, http::Request, read_proxy_from_env};
 use parking_lot::{Mutex, RwLock};
 use postage::watch;
 use serde::{Deserialize, Serialize};
-use settings::{RegisterSetting, Settings, SettingsContent};
+use settings::{RegisterSetting, Settings};
 use std::{
     future::Future,
     path::PathBuf,
@@ -289,20 +289,6 @@ impl Default for ClientState {
         Self {
             credentials: None,
             status: watch::channel_with(Status::SignedOut),
-        }
-    }
-}
-
-#[derive(Copy, Clone, Deserialize, Debug, RegisterSetting)]
-pub struct DataRetentionSettings {
-    pub anthropic_retention: bool,
-}
-
-impl settings::Settings for DataRetentionSettings {
-    fn from_settings(content: &SettingsContent) -> Self {
-        let telemetry = content.telemetry.as_ref().unwrap();
-        Self {
-            anthropic_retention: telemetry.anthropic_retention.unwrap(),
         }
     }
 }
@@ -703,7 +689,7 @@ mod tests {
     use gpui::{AppContext as _, BackgroundExecutor, TestAppContext};
     use http_client::FakeHttpClient;
     use parking_lot::Mutex;
-    use settings::SettingsStore;
+    use settings::{SettingsContent, SettingsStore};
     use std::future;
 
     #[test]
