@@ -398,8 +398,7 @@ impl ProjectSearch {
         workspace: WeakEntity<Workspace>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let capability = project.read(cx).capability();
-        let excerpts = cx.new(|_| MultiBuffer::new(capability));
+        let excerpts = cx.new(|_| MultiBuffer::new(language::Capability::ReadWrite));
         let excerpts_subscription = Self::subscribe_to_excerpts(&excerpts, cx);
         let workspace_subscription = Self::subscribe_to_workspace(&workspace, cx);
 

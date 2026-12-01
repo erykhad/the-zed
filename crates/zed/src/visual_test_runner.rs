@@ -979,7 +979,7 @@ fn init_app_state(cx: &mut App) -> Arc<AppState> {
     let client = client::Client::new(http_client, cx);
     let session = cx.new(|cx| session::AppSession::new(Session::test(), cx));
     let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
-    let workspace_store = cx.new(|cx| workspace::WorkspaceStore::new(client.clone(), cx));
+    let workspace_store = cx.new(|_| workspace::WorkspaceStore::new());
 
     theme_settings::init(theme::LoadThemes::JustBase, cx);
     client::init(&client, cx);

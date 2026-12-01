@@ -1,4 +1,4 @@
-use super::{Client, Status, proto};
+use super::{Client, Status};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
 use cloud_api_client::{
@@ -8,27 +8,12 @@ use cloud_api_client::{
 use cloud_api_types::OrganizationConfiguration;
 use collections::HashMap;
 use futures::{StreamExt, channel::mpsc};
-use gpui::{
-    App, AppContext as _, Context, EventEmitter, SharedString, SharedUri, Task, TaskExt, WeakEntity,
-};
+use gpui::{AppContext as _, Context, EventEmitter, SharedString, SharedUri, Task};
 use postage::{sink::Sink, watch};
-use rpc::proto::{RequestMessage, UsersResponse};
 use std::sync::{Arc, Weak};
-use text::ReplicaId;
 use util::ResultExt;
 
 pub type LegacyUserId = u64;
-
-#[derive(
-    Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, serde::Serialize, serde::Deserialize,
-)]
-pub struct ChannelId(pub u64);
-
-impl std::fmt::Display for ChannelId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
 pub struct ProjectId(pub u64);
@@ -39,25 +24,12 @@ impl ProjectId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ParticipantIndex(pub u32);
-
 #[derive(Default, Debug)]
 pub struct User {
     pub legacy_id: LegacyUserId,
     pub username: SharedString,
     pub avatar_uri: SharedUri,
     pub name: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Collaborator {
-    pub peer_id: proto::PeerId,
-    pub replica_id: ReplicaId,
-    pub user_id: LegacyUserId,
-    pub is_host: bool,
-    pub committer_name: Option<String>,
-    pub committer_email: Option<String>,
 }
 
 impl PartialOrd for User {
@@ -81,8 +53,6 @@ impl PartialEq for User {
 impl Eq for User {}
 
 pub struct UserStore {
-    users: HashMap<u64, Arc<User>>,
-    participant_indices: HashMap<u64, ParticipantIndex>,
     plan_info: Option<PlanInfo>,
     current_user: watch::Receiver<Option<Arc<User>>>,
     current_organization: Option<Arc<Organization>>,
@@ -92,11 +62,9 @@ pub struct UserStore {
     client: Weak<Client>,
     _maintain_current_user: Task<Result<()>>,
     _handle_sign_out: Task<()>,
-    weak_self: WeakEntity<Self>,
 }
 
 pub enum Event {
-    ParticipantIndicesChanged,
     PrivateUserInfoUpdated,
     PlanUpdated,
     OrganizationChanged,
@@ -112,14 +80,12 @@ impl UserStore {
         client.sign_out_tx.lock().replace(sign_out_tx);
 
         Self {
-            users: Default::default(),
             current_user: current_user_rx,
             current_organization: None,
             organizations: Vec::new(),
             plans_by_organization: HashMap::default(),
             configuration_by_organization: HashMap::default(),
             plan_info: None,
-            participant_indices: Default::default(),
             client: Arc::downgrade(&client),
             _maintain_current_user: cx.spawn(async move |this, cx| {
                 let mut status = client.status();
@@ -131,9 +97,7 @@ impl UserStore {
                         return Ok(());
                     };
                     match status {
-                        Status::Authenticated
-                        | Status::Reauthenticated
-                        | Status::Connected { .. } => {
+                        Status::SignedIn => {
                             if let Some(user_id) = client.user_id() {
                                 let system_id = client.system_id().map(|id| id.to_string());
                                 let response = client
@@ -164,9 +128,8 @@ impl UserStore {
                                     .ok();
 
                                 cx.update(|cx| {
-                                    if let Some((user, response)) = current_user_and_response {
+                                    if let Some((_, response)) = current_user_and_response {
                                         this.update(cx, |this, cx| {
-                                            this.users.insert(user_id, user);
                                             this.update_authenticated_user(response, cx)
                                         })
                                     } else {
@@ -186,9 +149,6 @@ impl UserStore {
                                 cx.notify();
                             })?;
                         }
-                        Status::ConnectionLost => {
-                            this.update(cx, |_, cx| cx.notify())?;
-                        }
                         _ => {}
                     }
                 }
@@ -207,69 +167,7 @@ impl UserStore {
                     client.sign_out(cx).await;
                 }
             }),
-            weak_self: cx.weak_entity(),
         }
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn clear_cache(&mut self) {
-        self.users.clear();
-    }
-
-    pub fn get_users(
-        &self,
-        user_ids: Vec<u64>,
-        cx: &Context<Self>,
-    ) -> Task<Result<Vec<Arc<User>>>> {
-        let mut user_ids_to_fetch = user_ids.clone();
-        user_ids_to_fetch.retain(|id| !self.users.contains_key(id));
-
-        cx.spawn(async move |this, cx| {
-            if !user_ids_to_fetch.is_empty() {
-                this.update(cx, |this, cx| {
-                    this.load_users(
-                        proto::GetUsers {
-                            user_ids: user_ids_to_fetch,
-                        },
-                        cx,
-                    )
-                })?
-                .await?;
-            }
-
-            this.read_with(cx, |this, _| {
-                user_ids
-                    .iter()
-                    .map(|user_id| {
-                        this.users
-                            .get(user_id)
-                            .cloned()
-                            .with_context(|| format!("user {user_id} not found"))
-                    })
-                    .collect()
-            })?
-        })
-    }
-
-    pub fn get_cached_user(&self, user_id: u64) -> Option<Arc<User>> {
-        self.users.get(&user_id).cloned()
-    }
-
-    pub fn get_user(&self, user_id: u64, cx: &Context<Self>) -> Task<Result<Arc<User>>> {
-        if let Some(user) = self.users.get(&user_id).cloned() {
-            return Task::ready(Ok(user));
-        }
-
-        let load_users = self.get_users(vec![user_id], cx);
-        cx.spawn(async move |this, cx| {
-            load_users.await?;
-            this.read_with(cx, |this, _| {
-                this.users
-                    .get(&user_id)
-                    .cloned()
-                    .context("server responded with no users")
-            })?
-        })
     }
 
     pub fn current_user(&self) -> Option<Arc<User>> {
@@ -500,98 +398,6 @@ impl UserStore {
 
     pub fn watch_current_user(&self) -> watch::Receiver<Option<Arc<User>>> {
         self.current_user.clone()
-    }
-
-    fn load_users(
-        &self,
-        request: impl RequestMessage<Response = UsersResponse>,
-        cx: &Context<Self>,
-    ) -> Task<Result<Vec<Arc<User>>>> {
-        let client = self.client.clone();
-        cx.spawn(async move |this, cx| {
-            if let Some(rpc) = client.upgrade() {
-                let response = rpc.request(request).await.context("error loading users")?;
-                let users = response.users;
-
-                this.update(cx, |this, _| this.insert(users))
-            } else {
-                Ok(Vec::new())
-            }
-        })
-    }
-
-    pub fn insert(&mut self, users: Vec<proto::User>) -> Vec<Arc<User>> {
-        let mut ret = Vec::with_capacity(users.len());
-        for user in users {
-            let user = User::new(user);
-            self.users.insert(user.legacy_id, user.clone());
-            ret.push(user)
-        }
-        ret
-    }
-
-    pub fn set_participant_indices(
-        &mut self,
-        participant_indices: HashMap<u64, ParticipantIndex>,
-        cx: &mut Context<Self>,
-    ) {
-        if participant_indices != self.participant_indices {
-            self.participant_indices = participant_indices;
-            cx.emit(Event::ParticipantIndicesChanged);
-        }
-    }
-
-    pub fn participant_indices(&self) -> &HashMap<u64, ParticipantIndex> {
-        &self.participant_indices
-    }
-
-    pub fn participant_names(
-        &self,
-        user_ids: impl Iterator<Item = u64>,
-        cx: &App,
-    ) -> HashMap<u64, SharedString> {
-        let mut ret = HashMap::default();
-        let mut missing_user_ids = Vec::new();
-        for id in user_ids {
-            if let Some(username) = self.get_cached_user(id).map(|u| u.username.clone()) {
-                ret.insert(id, username);
-            } else {
-                missing_user_ids.push(id)
-            }
-        }
-        if !missing_user_ids.is_empty() {
-            let this = self.weak_self.clone();
-            cx.spawn(async move |cx| {
-                this.update(cx, |this, cx| this.get_users(missing_user_ids, cx))?
-                    .await
-            })
-            .detach_and_log_err(cx);
-        }
-        ret
-    }
-}
-
-impl User {
-    fn new(message: proto::User) -> Arc<Self> {
-        Arc::new(User {
-            legacy_id: message.id,
-            username: message.username.into(),
-            avatar_uri: message.avatar_url.into(),
-            name: message.name,
-        })
-    }
-}
-
-impl Collaborator {
-    pub fn from_proto(message: proto::Collaborator) -> Result<Self> {
-        Ok(Self {
-            peer_id: message.peer_id.context("invalid peer id")?,
-            replica_id: ReplicaId::new(message.replica_id as u16),
-            user_id: message.user_id as LegacyUserId,
-            is_host: message.is_host,
-            committer_name: message.committer_name,
-            committer_email: message.committer_email,
-        })
     }
 }
 

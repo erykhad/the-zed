@@ -245,7 +245,7 @@ impl Onboarding {
         window
             .spawn(cx, async move |mut cx| {
                 client
-                    .sign_in_with_optional_connect(true, &cx)
+                    .sign_in(true, &cx)
                     .await
                     .notify_workspace_async_err(workspace, &mut cx);
             })

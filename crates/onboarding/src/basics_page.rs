@@ -492,11 +492,7 @@ fn render_zed_agent_button(user_store: &Entity<UserStore>, cx: &mut App) -> impl
     let is_pro = matches!(plan, Some(Plan::ZedPro));
     let is_trial = matches!(plan, Some(Plan::ZedProTrial));
 
-    let is_signed_out = status.is_signed_out()
-        || matches!(
-            status,
-            client::Status::AuthenticationError | client::Status::ConnectionError
-        );
+    let is_signed_out = status.is_signed_out() || status == client::Status::AuthenticationError;
     let is_signing_in = status.is_signing_in();
     let is_signed_in = !is_signed_out;
 
@@ -544,7 +540,7 @@ fn render_zed_agent_button(user_store: &Entity<UserStore>, cx: &mut App) -> impl
             } else {
                 this.on_click(move |_, _, cx| {
                     let client = Client::global(cx);
-                    cx.spawn(async move |cx| client.sign_in_with_optional_connect(true, cx).await)
+                    cx.spawn(async move |cx| client.sign_in(true, cx).await)
                         .detach_and_log_err(cx);
                 })
             }
