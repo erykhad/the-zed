@@ -14,9 +14,6 @@ extend-exclude = [
     "crates/extension_suggest/src/extension_suggest.rs",
     "crates/theme/src/icon_theme.rs",
 
-    # Some mock data is flagged as typos.
-    "crates/assistant_tools/src/web_search_tool.rs",
-
     # Vendored JSON schemas from SchemaStore.
     "crates/json_schema_store/src/schemas/",
 
