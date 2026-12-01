@@ -24365,6 +24365,9 @@ async fn test_completion_replacing_surrounding_text_with_multicursors(cx: &mut T
 
         buf.to_offsetˇ  // newest cursor
     "};
+    // The editor can resolve a completion as soon as the menu opens, so each
+    // scenario has to listen for that request before showing completions.
+    let resolve_request = handle_resolve_completion_request(&mut cx, None);
     cx.set_state(initial_state);
     cx.update_editor(|editor, window, cx| {
         editor.show_completions(&ShowCompletions, window, cx);
@@ -24384,7 +24387,7 @@ async fn test_completion_replacing_surrounding_text_with_multicursors(cx: &mut T
             .unwrap()
     });
     cx.assert_editor_state(expected);
-    handle_resolve_completion_request(&mut cx, None).await;
+    resolve_request.await;
     apply_additional_edits.await.unwrap();
 
     // scenario: surrounding text matches surroundings of newest cursor, inserting at the end
@@ -24419,6 +24422,7 @@ async fn test_completion_replacing_surrounding_text_with_multicursors(cx: &mut T
 
         foo_and_barˇ
     "};
+    let resolve_request = handle_resolve_completion_request(&mut cx, None);
     cx.set_state(initial_state);
     cx.update_editor(|editor, window, cx| {
         editor.show_completions(&ShowCompletions, window, cx);
@@ -24438,7 +24442,7 @@ async fn test_completion_replacing_surrounding_text_with_multicursors(cx: &mut T
             .unwrap()
     });
     cx.assert_editor_state(expected);
-    handle_resolve_completion_request(&mut cx, None).await;
+    resolve_request.await;
     apply_additional_edits.await.unwrap();
 
     // scenario: surrounding text matches surroundings of newest cursor, inserted at the middle
@@ -24468,6 +24472,7 @@ async fn test_completion_replacing_surrounding_text_with_multicursors(cx: &mut T
 
         foo_and_barˇ
     "};
+    let resolve_request = handle_resolve_completion_request(&mut cx, None);
     cx.set_state(initial_state);
     cx.update_editor(|editor, window, cx| {
         editor.show_completions(&ShowCompletions, window, cx);
@@ -24487,7 +24492,7 @@ async fn test_completion_replacing_surrounding_text_with_multicursors(cx: &mut T
             .unwrap()
     });
     cx.assert_editor_state(expected);
-    handle_resolve_completion_request(&mut cx, None).await;
+    resolve_request.await;
     apply_additional_edits.await.unwrap();
 }
 
@@ -42520,7 +42525,7 @@ pub fn handle_completion_request_with_insert_and_replace(
 fn handle_resolve_completion_request(
     cx: &mut EditorLspTestContext,
     edits: Option<Vec<(&'static str, &'static str)>>,
-) -> impl Future<Output = ()> {
+) -> impl Future<Output = ()> + use<> {
     let edits = edits.map(|edits| {
         edits
             .iter()
