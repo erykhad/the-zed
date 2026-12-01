@@ -437,24 +437,22 @@ See [Restricting Capabilities](../extensions/capabilities.md#restricting-capabil
 
 ## Audio {#audio}
 
-- Description: Select audio devices for calls.
+- Description: Select the audio output device.
 - Setting: `audio`
 - Default:
 
 ```json [settings]
 {
   "audio": {
-    "experimental.output_audio_device": null,
-    "experimental.input_audio_device": null
+    "experimental.output_audio_device": null
   }
 }
 ```
 
-Select devices in the Settings Editor, which stores their device IDs in these fields.
+Select the device in the Settings Editor, which stores its device ID in this field.
 Use `null` for the system default.
 Unavailable devices fall back to the system default.
 The dots are part of the literal property names, not nested objects.
-See [Audio Settings](../collaboration/overview.md#audio-settings) for more information.
 
 ## Autosave
 
@@ -1026,21 +1024,11 @@ For the case of "open", regular selection behavior can be achieved by holding `a
 
 - Description: Which edit prediction provider to use
 - Setting: `provider`
-- Default: `"zed"`
+- Default: `"copilot"`
 
 **Options**
 
-1. Use Zeta as the edit prediction provider:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "provider": "zed"
-  }
-}
-```
-
-2. Use Copilot as the edit prediction provider:
+1. Use Copilot as the edit prediction provider:
 
 ```json [settings]
 {
@@ -1050,7 +1038,7 @@ For the case of "open", regular selection behavior can be achieved by holding `a
 }
 ```
 
-3. Turn off edit predictions across all providers
+2. Turn off edit predictions across all providers
 
 ```json [settings]
 {
@@ -1060,7 +1048,7 @@ For the case of "open", regular selection behavior can be achieved by holding `a
 }
 ```
 
-Other provider values are `"codestral"`, `"ollama"`, `"open_ai_compatible_api"`, and `"mercury"`.
+Other provider values are `"codestral"`, `"open_ai_compatible_api"`, and `"mercury"`.
 See [Other Providers](../ai/edit-prediction.md#other-providers) for setup.
 
 ### Display {#edit-prediction-display-and-data-collection}
@@ -1071,10 +1059,7 @@ These settings belong inside the `edit_predictions` object.
 | ----------------------- | ----------- | --------------------------------------------------------------------------------------------------- |
 | `mode`                  | `"eager"`   | Use `"eager"` for inline predictions, or `"subtle"` to preview with a modifier key where supported. |
 
-`"yes"` opts in and `"no"` opts out, subject to account and organization policy.
-Only open-source projects are eligible.
-Other providers' data policies are not affected.
-See [Switching Modes](../ai/edit-prediction.md#switching-modes) and [Edit Prediction Training Data](../ai/ai-improvement.md#edit-predictions).
+See [Switching Modes](../ai/edit-prediction.md#switching-modes).
 
 ### Copilot Predictions {#edit-predictions-copilot}
 
@@ -1123,32 +1108,6 @@ See [Switching Modes](../ai/edit-prediction.md#switching-modes) and [Edit Predic
 - `api_url`: Codestral API URL.
 - `model`: Model used for completions.
 - `max_tokens`: Maximum generated tokens per completion.
-
-### Ollama Predictions {#edit-predictions-ollama}
-
-- Description: Ollama settings for edit predictions.
-- Setting: `ollama`
-- Default:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "ollama": {
-      "api_url": "http://localhost:11434",
-      "model": "qwen2.5-coder:7b-base",
-      "prompt_format": "infer",
-      "max_output_tokens": 64
-    }
-  }
-}
-```
-
-**Options**
-
-- `api_url`: URL of your Ollama server.
-- `model`: Ollama model used for predictions.
-- `prompt_format`: Prompt format for the model; `"infer"` picks one from the model name.
-- `max_output_tokens`: Maximum generated tokens.
 
 ### OpenAI-Compatible API Predictions {#edit-predictions-open-ai-compatible-api}
 
@@ -1208,7 +1167,7 @@ Relative patterns are matched against paths relative to the worktree root. Absol
 
 - Description: How long Zed waits after you stop typing before automatically requesting an edit prediction.
 - Setting: `edit_predictions.<provider>.prediction_debounce`
-- Default: `75` for GitHub Copilot, `150` for Codestral, and `0` for Zed, Mercury, Ollama, and OpenAI-compatible APIs.
+- Default: `75` for GitHub Copilot, `150` for Codestral, and `0` for Mercury and OpenAI-compatible APIs.
 
 **Options**
 
@@ -1595,7 +1554,7 @@ Numbers from `0` to `106`, with `0` disabling contrast adjustment.
 - Setting: `cursors`
 - Default: `true`
 
-Cursor indicators appear as small marks on the scrollbar showing where other collaborators' cursors are positioned in the file.
+Cursor indicators appear as small marks on the scrollbar showing where cursors are positioned in the file.
 
 **Options**
 
@@ -3487,8 +3446,7 @@ Example:
 
 In remote development, auto-fetch runs on the host that owns the checkout and
 sends repository updates to your local Zed window. Your user settings are forwarded
-to the SSH server; server settings override them. In a shared project, the host's
-settings control auto-fetch for all collaborators. Configure `git.auto_fetch` in
+to the SSH server; server settings override them. Configure `git.auto_fetch` in
 user or server settings; Git settings are not read from project `.zed/settings.json`
 files.
 
@@ -4124,8 +4082,7 @@ See [Choosing Language Servers](../configuring-languages.md#choosing-language-se
     },
     "x_ai": {
       "api_url": "https://api.x.ai/v1"
-    },
-    "zed.dev": {}
+    }
   }
 }
 ```
@@ -4680,16 +4637,6 @@ These settings belong inside the `file_finder` object.
 - `"all"`: Include indexed ignored files.
 - `"indexed"`: Exclude ignored files unless explicitly included, such as through `file_scan_inclusions`.
 - `"smart"`: Include ignored files for each searched worktree whose root is itself ignored.
-
-### Include Channels {#file-finder-include-channels}
-
-- Description: Include text channels in file finder results.
-- Setting: `include_channels`
-- Default: `false`
-
-**Options**
-
-`boolean` values
 
 ### Prefill Query from Selection {#file-finder-prefill-query-from-selection}
 
@@ -5247,16 +5194,6 @@ Examples:
 - Searching for "function" would match "function", "Function", "FUNCTION", etc.
 - Searching for "Function" would only match "Function", not "function" or "FUNCTION"
 
-## Show Call Status Icon
-
-- Description: Whether or not to show the call status icon in the status bar.
-- Setting: `show_call_status_icon`
-- Default: `true`
-
-**Options**
-
-`boolean` values
-
 ## Completions
 
 - Description: Controls how completions are processed for this language.
@@ -5506,32 +5443,6 @@ List of `integer` column numbers
 - `variables`: Custom variables for task configuration
 - `enabled`: Whether tasks are enabled
 - `prefer_lsp`: Whether to prefer LSP-provided tasks over Zed language extension ones
-
-## Telemetry
-
-- Description: Zed does not collect telemetry. The only option in this section is Anthropic retention.
-- Setting: `telemetry`
-- Default:
-
-```json [settings]
-{
-  "telemetry": {
-    "anthropic_retention": false
-  }
-}
-```
-
-**Options**
-
-### Anthropic Retention {#telemetry-anthropic-retention}
-
-- Description: Allow requests to Anthropic models that cannot be offered with Zero Data Retention.
-- Setting: `anthropic_retention`
-- Default: `false`
-
-**Options**
-
-`boolean` values
 
 ## Terminal
 
@@ -6454,8 +6365,7 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
 ## Window Title Format
 
 - Description: Template for the window title. Use `${separator}` to insert a
-  separator that is omitted when adjacent variables are empty. The collaboration
-  indicator, when present, is appended after the rendered template. If the
+  separator that is omitted when adjacent variables are empty. If the
   template renders to nothing (for example `${branch}` outside a Git
   repository), the default template is used instead.
 - Setting: `window_title_format`
@@ -7055,8 +6965,8 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `max_idle_retained_threads`            | `5`                                             | Maximum eligible idle, reloadable threads retained in memory; `0` unloads every eligible idle thread. |
 | `limit_content_width`                  | `true`                                          | Constrain and center panel content using `max_content_width`.                                         |
 | `max_content_width`                    | `850`                                           | Content-width limit in pixels when `limit_content_width` is enabled.                                  |
-| `default_model.provider`               | `"zed.dev"`                                     | Provider of the default model for new threads.                                                        |
-| `default_model.model`                  | `"claude-sonnet-4"`                             | Default model for new threads.                                                                        |
+| `default_model.provider`               | `"anthropic"`                                   | Provider of the default model for new threads.                                                        |
+| `default_model.model`                  | `"claude-sonnet-5-5"`                           | Default model for new threads.                                                                        |
 | `default_model.enable_thinking`        | `false`                                         | Enable thinking for the default model.                                                                |
 | `model_parameters`                     | `[]`                                            | Temperature overrides with optional provider/model filters; the last matching entry wins.             |
 | `tool_permissions.default`             | `"confirm"`                                     | Fallback tool permission: `"allow"`, `"deny"`, or `"confirm"`.                                        |
@@ -7163,28 +7073,6 @@ Both types also accept:
 - `default_mode`: Mode that new threads start in, for agents that support modes.
 - `default_config_options`: Default values for the agent's session options, keyed by option ID.
 - `favorite_config_option_values`: Favorited values for the agent's session options, keyed by option ID.
-
-## Collaboration Panel
-
-- Description: Customizations for the collaboration panel.
-- Setting: `collaboration_panel`
-- Default:
-
-```json [settings]
-{
-  "collaboration_panel": {
-    "button": true,
-    "dock": "right",
-    "default_width": 240
-  }
-}
-```
-
-**Options**
-
-- `button`: Whether to show the collaboration panel button in the status bar
-- `dock`: Where to dock the collaboration panel. Can be `left` or `right`
-- `default_width`: Default width of the collaboration panel
 
 ## Debuggers {#debuggers}
 
@@ -7386,23 +7274,6 @@ You can define these in user or project settings; project settings are merged on
 **Options**
 
 - `expand_outlines_with_depth`: Collapse outline items with children at this depth or deeper; `0` collapses all of them.
-
-## Calls
-
-- Description: Customize behavior when participating in a call
-- Setting: `calls`
-- Default:
-
-```json [settings]
-{
-  "calls": {
-    // Join calls with the microphone live by default
-    "mute_on_join": false,
-    // Share your project when you are the first to join a channel
-    "share_on_join": false
-  }
-}
-```
 
 ## Colorize Brackets
 
