@@ -6244,7 +6244,6 @@ mod tests {
                 "highlights_tree_view",
                 "icon_theme_selector",
                 "image_viewer",
-                "inline_assistant",
                 "journal",
                 "keymap_editor",
                 "keystroke_input",
@@ -6297,7 +6296,6 @@ mod tests {
                 "worktree_picker",
                 "zed",
                 "zed_actions",
-                "zeta",
             ];
             assert_eq!(
                 all_namespaces,
