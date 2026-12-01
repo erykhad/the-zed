@@ -1312,7 +1312,7 @@ mod selection_tests {
     #[gpui::test]
     async fn selection_retries_v1_on_a_fresh_connection(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let mut store = settings::SettingsStore::test(cx);
+            let store = settings::SettingsStore::test(cx);
             cx.set_global(store);
             release_channel::init("0.0.0".parse().expect("version"), cx);
         });
@@ -1586,7 +1586,7 @@ done
     #[cfg_attr(not(feature = "e2e"), ignore)]
     async fn claude_adapter_initialize_smoke(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let mut store = settings::SettingsStore::test(cx);
+            let store = settings::SettingsStore::test(cx);
             cx.set_global(store);
             release_channel::init("0.0.0".parse().expect("version"), cx);
         });
