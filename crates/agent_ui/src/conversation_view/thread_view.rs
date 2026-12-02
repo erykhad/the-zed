@@ -9246,7 +9246,7 @@ impl ThreadView {
         TerminalSandboxWarning {
             title,
             detail,
-            docs_url: zed_urls::sandboxing_docs(docs_section, cx).into(),
+            docs_url: zed_urls::sandboxing_docs(docs_section).into(),
         }
     }
 
@@ -9908,17 +9908,11 @@ impl ThreadView {
             .children(generic_permissions)
     }
 
-    /// A small "Learn more" link to the sandboxing docs, deep-linked to
-    /// `section` when provided. Shared by the sandbox warning and the two
-    /// sandbox approval prompts so the user can always reach an explanation of
-    /// what they're being asked about.
-    fn render_sandbox_docs_link(
-        &self,
-        id: &'static str,
-        section: Option<&str>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let url = zed_urls::sandboxing_docs(section, cx);
+    /// A small "Learn more" link to the sandboxing docs. Shared by the sandbox
+    /// warning and the two sandbox approval prompts so the user can always
+    /// reach an explanation of what they're being asked about.
+    fn render_sandbox_docs_link(&self, id: &'static str, section: Option<&str>) -> AnyElement {
+        let url = zed_urls::sandboxing_docs(section);
 
         Button::new(id, "View Sandboxing Docs")
             .label_size(LabelSize::Small)
@@ -10194,11 +10188,7 @@ impl ThreadView {
                 h_flex()
                     .px_1()
                     .py_0p5()
-                    .child(self.render_sandbox_docs_link(
-                        "sandbox-authorization-docs-link",
-                        None,
-                        cx,
-                    )),
+                    .child(self.render_sandbox_docs_link("sandbox-authorization-docs-link", None)),
             )
             .into_any_element()
     }
@@ -10406,7 +10396,6 @@ impl ThreadView {
                     .child(self.render_sandbox_docs_link(
                         "sandbox-fallback-docs-link",
                         details.docs_section.as_deref(),
-                        cx,
                     )),
             )
             .into_any_element()

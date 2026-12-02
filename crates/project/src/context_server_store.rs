@@ -2035,13 +2035,13 @@ async fn resolve_auth_required(
                 && !has_preregistered_client_id
             {
                 log::error!(
-                    "{id} authorization server supports neither CIMD nor DCR, \
+                    "{id} authorization server doesn't support Dynamic Client Registration, \
                      and no pre-registered client_id is configured"
                 );
                 return ContextServerState::Error {
                     configuration,
                     server,
-                    error: "Authorization server supports neither CIMD nor DCR. \
+                    error: "Authorization server doesn't support Dynamic Client Registration. \
                             Configure a pre-registered client_id in your settings \
                             under the \"oauth\" key."
                         .into(),

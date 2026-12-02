@@ -315,7 +315,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action(
                     "Documentation",
                     super::OpenBrowser {
-                        url: "https://zed.dev/docs".into(),
+                        url: release_channel::docs_url("SUMMARY").into(),
                     },
                 ),
                 MenuItem::action("Zed Repository", feedback::OpenZedRepo),

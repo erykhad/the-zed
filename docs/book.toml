@@ -24,8 +24,8 @@ default-description = "Learn how to use and customize Zed, the fast code editor.
 default-title = "Zed Code Editor Documentation"
 no-section-label = true
 preferred-dark-theme = "dark"
-additional-css = ["theme/page-toc.css", "theme/plugins.css", "theme/highlight.css", "theme/consent-banner.css"]
-additional-js  = ["redirects/legacy-fragment-redirects.js", "theme/page-toc.js", "theme/plugins.js", "theme/analytics.js"]
+additional-css = ["theme/page-toc.css", "theme/plugins.css", "theme/highlight.css"]
+additional-js  = ["redirects/legacy-fragment-redirects.js", "theme/page-toc.js", "theme/plugins.js"]
 
 [output.zed-html.print]
 enable = false

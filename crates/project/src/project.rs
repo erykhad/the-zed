@@ -56,7 +56,7 @@ pub use worktree_store::{DeltaClone, WorktreePaths};
 
 use anyhow::{Context as _, Result, anyhow};
 use buffer_store::{BufferStore, BufferStoreEvent};
-use client::{Client, ProjectId, TypedEnvelope, UserStore, proto};
+use client::{Client, ProjectId, TypedEnvelope, proto};
 use clock::ReplicaId;
 
 use dap::{VariableReference, client::SessionId};
@@ -121,7 +121,7 @@ use std::{
     path::{Path, PathBuf},
     pin::pin,
     str::{self, FromStr},
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
@@ -163,6 +163,7 @@ pub use lsp_store::{
 };
 pub use toolchain_store::{ToolchainStore, Toolchains};
 const MAX_PROJECT_SEARCH_HISTORY_SIZE: usize = 500;
+static TASKS_DOCS_URL: LazyLock<String> = LazyLock::new(|| release_channel::docs_url("tasks"));
 
 #[derive(Clone, Copy, Debug)]
 pub struct LocalProjectFlags {
@@ -213,7 +214,6 @@ pub struct Project {
     breakpoint_store: Entity<BreakpointStore>,
     client: Arc<Client>,
     task_store: Entity<TaskStore>,
-    user_store: Entity<UserStore>,
     fs: Arc<dyn Fs>,
     remote_client: Option<Entity<RemoteClient>>,
     git_store: Entity<GitStore>,
@@ -1181,7 +1181,6 @@ impl Project {
     pub fn local(
         client: Arc<Client>,
         node: NodeRuntime,
-        user_store: Entity<UserStore>,
         languages: Arc<LanguageRegistry>,
         fs: Arc<dyn Fs>,
         env: Option<HashMap<String, String>>,
@@ -1345,7 +1344,6 @@ impl Project {
                 languages,
                 client,
                 task_store,
-                user_store,
                 settings_observer,
                 fs,
                 remote_client: None,
@@ -1380,7 +1378,6 @@ impl Project {
         remote: Entity<RemoteClient>,
         client: Arc<Client>,
         node: NodeRuntime,
-        user_store: Entity<UserStore>,
         languages: Arc<LanguageRegistry>,
         fs: Arc<dyn Fs>,
         init_worktree_trust: bool,
@@ -1584,7 +1581,6 @@ impl Project {
                 languages,
                 client,
                 task_store,
-                user_store,
                 settings_observer,
                 fs,
                 remote_client: Some(remote.clone()),
@@ -1685,12 +1681,10 @@ impl Project {
         let languages = LanguageRegistry::test(cx.background_executor().clone());
         let http_client = http_client::FakeHttpClient::with_404_response();
         let client = cx.update(|cx| client::Client::new(http_client.clone(), cx));
-        let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let project = cx.update(|cx| {
             Project::local(
                 client,
                 node_runtime::NodeRuntime::unavailable(),
-                user_store,
                 Arc::new(languages),
                 fs,
                 None,
@@ -1742,12 +1736,10 @@ impl Project {
         let languages = LanguageRegistry::test(cx.executor());
         let http_client = http_client::FakeHttpClient::with_404_response();
         let client = cx.update(|cx| client::Client::new(http_client.clone(), cx));
-        let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let project = cx.update(|cx| {
             Project::local(
                 client,
                 node_runtime::NodeRuntime::unavailable(),
-                user_store,
                 Arc::new(languages),
                 fs,
                 None,
@@ -1870,11 +1862,6 @@ impl Project {
     #[inline]
     pub fn remote_client(&self) -> Option<Entity<RemoteClient>> {
         self.remote_client.clone()
-    }
-
-    #[inline]
-    pub fn user_store(&self) -> Entity<UserStore> {
-        self.user_store.clone()
     }
 
     #[inline]
@@ -3088,7 +3075,7 @@ impl Project {
                         notification_id: format!("local-tasks-{path:?}").into(),
                         link: Some(ToastLink {
                             label: "Open Tasks Documentation",
-                            url: "https://zed.dev/docs/tasks",
+                            url: TASKS_DOCS_URL.as_str(),
                         }),
                         message,
                     });

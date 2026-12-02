@@ -1780,7 +1780,6 @@ pub mod evals {
         cx.update(|cx| {
             gpui_tokio::init(cx);
             settings::init(cx);
-            client::init(&client, cx);
             workspace::init(app_state.clone(), cx);
             language_model::init(cx);
             language_models::init(client.clone(), cx);

@@ -64,10 +64,6 @@
 - [AI Privacy](./ai/privacy-and-security.md)
   - [Feedback and Training Data](./ai/ai-improvement.md)
 
-# Account
-
-- [Authenticate](./authentication.md)
-
 # Privacy & Security
 
 - [Worktree Trust](./worktree-trust.md)

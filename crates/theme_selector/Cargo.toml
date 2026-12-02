@@ -18,6 +18,7 @@ fuzzy.workspace = true
 gpui.workspace = true
 log.workspace = true
 picker.workspace = true
+release_channel.workspace = true
 settings.workspace = true
 theme.workspace = true
 theme_settings.workspace = true

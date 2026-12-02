@@ -1120,13 +1120,14 @@ impl ExtensionsPage {
     fn render_feature_upsell_banner(
         &self,
         label: &'static str,
-        docs_url: &'static str,
+        docs_page: &'static str,
         vim: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let docs_url = release_channel::docs_url(docs_page);
         let docs_url_button = Button::new("open_docs", "View Documentation")
             .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Small))
-            .on_click(move |_event, _window, cx| cx.open_url(docs_url));
+            .on_click(move |_event, _window, cx| cx.open_url(&docs_url));
 
         div()
             .pt_4()
@@ -1182,109 +1183,109 @@ impl ExtensionsPage {
         v_flex().children(self.upsells.iter().map(|feature| match feature {
             Feature::AgentClaude => self.render_feature_upsell_banner(
                 "Claude Agent support is built-in to Zed!",
-                "https://zed.dev/docs/ai/external-agents#claude-agent",
+                "ai/external-agents",
                 false,
                 cx,
             ),
             Feature::AgentCodex => self.render_feature_upsell_banner(
                 "Codex CLI support is built-in to Zed!",
-                "https://zed.dev/docs/ai/external-agents#codex-cli",
+                "ai/external-agents",
                 false,
                 cx,
             ),
             Feature::AgentGemini => self.render_feature_upsell_banner(
                 "Gemini CLI support is built-in to Zed!",
-                "https://zed.dev/docs/ai/external-agents#gemini-cli",
+                "ai/external-agents",
                 false,
                 cx,
             ),
             Feature::ExtensionBasedpyright => self.render_feature_upsell_banner(
                 "Basedpyright (Python language server) support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python#basedpyright",
+                "languages/python#basedpyright",
                 false,
                 cx,
             ),
             Feature::ExtensionRuff => self.render_feature_upsell_banner(
                 "Ruff (linter for Python) support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python#code-formatting--linting",
+                "languages/python#code-formatting--linting",
                 false,
                 cx,
             ),
             Feature::ExtensionTailwind => self.render_feature_upsell_banner(
                 "Tailwind CSS support is built-in to Zed!",
-                "https://zed.dev/docs/languages/tailwindcss",
+                "languages/tailwindcss",
                 false,
                 cx,
             ),
             Feature::ExtensionTy => self.render_feature_upsell_banner(
                 "Ty (Python language server) support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python",
+                "languages/python",
                 false,
                 cx,
             ),
             Feature::Git => self.render_feature_upsell_banner(
                 "Zed comes with basic Git support—more features are coming in the future.",
-                "https://zed.dev/docs/git",
+                "git",
                 false,
                 cx,
             ),
             Feature::LanguageBash => self.render_feature_upsell_banner(
                 "Shell support is built-in to Zed!",
-                "https://zed.dev/docs/languages/bash",
+                "languages/bash",
                 false,
                 cx,
             ),
             Feature::LanguageC => self.render_feature_upsell_banner(
                 "C support is built-in to Zed!",
-                "https://zed.dev/docs/languages/c",
+                "languages/c",
                 false,
                 cx,
             ),
             Feature::LanguageCpp => self.render_feature_upsell_banner(
                 "C++ support is built-in to Zed!",
-                "https://zed.dev/docs/languages/cpp",
+                "languages/cpp",
                 false,
                 cx,
             ),
             Feature::LanguageGo => self.render_feature_upsell_banner(
                 "Go support is built-in to Zed!",
-                "https://zed.dev/docs/languages/go",
+                "languages/go",
                 false,
                 cx,
             ),
             Feature::LanguagePython => self.render_feature_upsell_banner(
                 "Python support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python",
+                "languages/python",
                 false,
                 cx,
             ),
             Feature::LanguageReact => self.render_feature_upsell_banner(
                 "React support is built-in to Zed!",
-                "https://zed.dev/docs/languages/typescript",
+                "languages/typescript",
                 false,
                 cx,
             ),
             Feature::LanguageRust => self.render_feature_upsell_banner(
                 "Rust support is built-in to Zed!",
-                "https://zed.dev/docs/languages/rust",
+                "languages/rust",
                 false,
                 cx,
             ),
             Feature::LanguageTypescript => self.render_feature_upsell_banner(
                 "Typescript support is built-in to Zed!",
-                "https://zed.dev/docs/languages/typescript",
+                "languages/typescript",
                 false,
                 cx,
             ),
             Feature::OpenIn => self.render_feature_upsell_banner(
                 "Zed supports linking to a source line on GitHub and others.",
-                "https://zed.dev/docs/git#git-integrations",
+                "git#git-integrations",
                 false,
                 cx,
             ),
             Feature::Vim => self.render_feature_upsell_banner(
                 "Vim support is built-in to Zed!",
-                "https://zed.dev/docs/vim",
+                "vim",
                 true,
                 cx,
             ),

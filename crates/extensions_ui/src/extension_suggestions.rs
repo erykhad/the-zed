@@ -139,7 +139,7 @@ fn suggest_for_buffer(
                 })
                 .with_title(suggestion.title)
                 .more_info_message("Learn more")
-                .more_info_url(suggestion.docs_url)
+                .more_info_url(release_channel::docs_url(suggestion.docs_page))
                 .primary_message(suggestion.install_message)
                 .secondary_message("Don't show again")
             });

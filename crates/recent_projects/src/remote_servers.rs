@@ -1838,7 +1838,6 @@ impl RemoteServerProjects {
                                 session,
                                 app_state.client.clone(),
                                 app_state.node_runtime.clone(),
-                                app_state.user_store.clone(),
                                 app_state.languages.clone(),
                                 app_state.fs.clone(),
                                 true,
@@ -2542,9 +2541,9 @@ impl RemoteServerProjects {
                                                     .size(IconSize::XSmall),
                                             )
                                             .on_click(|_, _, cx| {
-                                                cx.open_url(
-                                                    "https://zed.dev/docs/remote-development",
-                                                );
+                                                cx.open_url(&release_channel::docs_url(
+                                                    "remote-development",
+                                                ));
                                             }),
                                     ),
                             )

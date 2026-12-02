@@ -1388,8 +1388,8 @@ fn set_fake_mcp_http_client(
                     "issuer": "https://auth.example.com",
                     "authorization_endpoint": "https://auth.example.com/authorize",
                     "token_endpoint": "https://auth.example.com/token",
-                    "code_challenge_methods_supported": ["S256"],
-                    "client_id_metadata_document_supported": true
+                    "registration_endpoint": "https://auth.example.com/register",
+                    "code_challenge_methods_supported": ["S256"]
                 }))
             } else {
                 None

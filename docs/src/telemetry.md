@@ -10,8 +10,7 @@ AI feedback.
 
 ## What Still Leaves Your Machine {#network}
 
-Signing in and requests to a model provider you configure contact those
-services.
+Requests to a model provider you configure go to that provider.
 
 When `auto_update` is on, Zed checks this fork's GitHub releases for a newer
 version, and downloads and installs it. See [Update Zed](./update.md).
