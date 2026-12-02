@@ -160,6 +160,20 @@ When an agent opens or updates a pull request, it must:
 - Optionally prefix the title with a crate name when one crate is the clear scope (for example, `git_ui: Add history view`).
 - Follow `.github/pull_request_template.md`: Summary, Testing, and Self-review. Do not add a Zed Industries `Release Notes:` section, including for docs-only pull requests (this overrides `docs/AGENTS.md`).
 
+# Agent skills
+
+## Issue tracker
+
+GitHub Issues on `erykhad/the-zed`, used through `gh`. See `docs/agents/issue-tracker.md`.
+
+## Triage labels
+
+The five default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+## Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
 # Rules Hygiene
 
 These `AGENTS.md` files are read by every agent session. Keep them high-signal.

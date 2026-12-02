@@ -1,8 +1,12 @@
 name: Report a crash
 description: Zed is crashing or freezing or hanging.
 type: Crash
-labels: "state:needs triage"
+labels: "needs-triage"
 body:
+  - type: markdown
+    attributes:
+      value: |
+        This tracker is for [erykhad/the-zed](https://github.com/erykhad/the-zed), a fork of Zed. Check [existing issues](https://github.com/erykhad/the-zed/issues) first. If the crash also happens in official Zed, report it [upstream](https://github.com/zed-industries/zed/issues) instead.
   - type: textarea
     attributes:
       label: Reproduction steps
