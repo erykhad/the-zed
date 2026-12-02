@@ -36,6 +36,7 @@ use std::{
 };
 use util::{ResultExt as _, command::new_command};
 use workspace::Workspace;
+pub use zed_actions::auto_update::Check;
 
 const SHOULD_SHOW_UPDATE_NOTIFICATION_KEY: &str = "auto-updater-should-show-updated-notification";
 
@@ -117,8 +118,6 @@ const RELEASE_TAG_COMMIT_SEPARATOR: &str = "-g";
 actions!(
     auto_update,
     [
-        /// Checks for available updates.
-        Check,
         /// Dismisses the update error message.
         DismissMessage,
         /// Opens the release notes for the current version in a browser.

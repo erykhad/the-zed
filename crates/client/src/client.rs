@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use settings::{RegisterSetting, Settings};
 use std::{
     future::Future,
-    path::PathBuf,
     pin::Pin,
     sync::{
         Arc, LazyLock,
@@ -50,9 +49,6 @@ pub static ADMIN_API_TOKEN: LazyLock<Option<String>> = LazyLock::new(|| {
         .ok()
         .filter(|s| !s.is_empty())
 });
-
-pub static ZED_APP_PATH: LazyLock<Option<PathBuf>> =
-    LazyLock::new(|| std::env::var("ZED_APP_PATH").ok().map(PathBuf::from));
 
 actions!(
     client,

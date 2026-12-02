@@ -546,7 +546,7 @@ impl EditPredictionButton {
             let language_name = language.name();
 
             menu = menu.toggleable_entry(
-                language_name.clone(),
+                language_name,
                 language_enabled,
                 IconPosition::Start,
                 None,
