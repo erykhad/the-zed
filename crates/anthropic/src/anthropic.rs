@@ -17,7 +17,6 @@ use thiserror::Error;
 
 pub use language_model_core::InputTransformation;
 
-pub mod batches;
 pub mod completion;
 
 pub const ANTHROPIC_API_URL: &str = "https://api.anthropic.com";
