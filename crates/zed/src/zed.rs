@@ -6259,7 +6259,6 @@ mod tests {
                 "buffer_search",
                 "call_hierarchy",
                 "cli",
-                "client",
                 "command_palette",
                 "console",
                 "context_server",
