@@ -69,7 +69,6 @@ fs = { workspace = true, features = ["test-support"] }
 git.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 client = { workspace = true, features = ["test-support"] }
-clock = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
 node_runtime = { workspace = true, features = ["test-support"] }

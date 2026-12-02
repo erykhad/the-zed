@@ -1,4 +1,3 @@
-pub mod batches;
 pub mod completion;
 pub mod responses;
 
