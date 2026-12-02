@@ -141,13 +141,7 @@ The `perf.data` file can be sent to Zed together with the exact commit.
 
 ### Later
 
-This can be done by Zed staff.
-
-Released Linux binaries are stripped, but the unstripped binary for every release is archived in Sentry (uploaded by `script/bundle-linux`).
-Download it from the Sentry project's Debug Files page (search by the release version or the binary's build id), then continue with the `perf buildid-cache` step below.
-Stripping preserves the build id, so the downloaded binary matches the user's `perf.data`.
-
-Alternatively, rebuild the binary with symbols:
+Released Linux binaries are stripped, and this fork's `release_linux` workflow runs `script/bundle-linux --skip-sentry`, so no unstripped copy is archived. Rebuild the binary with symbols:
 
 - Check out the commit found previously and modify `Cargo.toml`.
   Apply the following diff, then make a release build.

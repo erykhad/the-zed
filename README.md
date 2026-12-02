@@ -2,7 +2,9 @@
 
 > This is [erykhad/the-zed](https://github.com/erykhad/the-zed), a fork of [zed-industries/zed](https://github.com/zed-industries/zed). It is maintained separately. Official installers and upstream issues stay on [zed.dev](https://zed.dev) and `zed-industries/zed`.
 
-Zed is a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+Zed is a high-performance code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+
+This fork removes Zed Industries' hosted services: collaboration (calls, channels and shared projects), the Zed account's models, plans and billing, cloud edit prediction, telemetry, and feature flags. It adds updates from this repository's releases, a Claude Code usage indicator in the status bar, and a per-thread agent sandbox toggle. See [How this fork differs](./docs/src/development/fork.md) for details.
 
 ---
 
@@ -76,7 +78,9 @@ You can also build from source using the guides under [Developing Zed](#developi
 - [Building Zed for Linux](./docs/src/development/linux.md)
 - [Building Zed for Windows](./docs/src/development/windows.md)
 
-See the [development docs](./docs/src/development.md) for how the codebase is put together.
+See the [development docs](./docs/src/development.md) for how the codebase is put together, and [How this fork differs](./docs/src/development/fork.md) for the fork's scope and the commands to check only the crates you change. There is no CI on pull requests, so run those checks before merging.
+
+AI coding agents should start with [`AGENTS.md`](./AGENTS.md).
 
 ### Licensing
 

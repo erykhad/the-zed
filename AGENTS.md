@@ -6,6 +6,11 @@ This repository is [erykhad/the-zed](https://github.com/erykhad/the-zed), a fork
 * Do not file pull requests or issues against `zed-industries/zed` or write Zed Industries release notes.
 * Keep changes easy to rebase onto upstream: small, isolated edits. Do not reformat or refactor unrelated code.
 * Do not sync or "correct" code to a newer upstream commit unless asked.
+* Do not bring back removed products: collaboration (calls, channels, `collab`), Zed cloud (hosted models, plans, billing, cloud edit prediction, web search), telemetry, or feature flags. If an upstream change depends on them, leave that part out. `docs/src/development/fork.md` lists what was removed.
+* No CI runs on pull requests here. Before opening one, run `cargo check -p <crate>`, `./script/clippy -p <crate>` and `cargo test -p <crate>` for each crate you changed, and list what you ran under Testing. Without `-p`, these build the whole workspace.
+* When you delete a crate, action or setting, also search `corgi.toml`, `.config/typos.toml`, `assets/keymaps`, `assets/settings/default.json` and `docs/`. The compiler doesn't check them, and stale entries were left behind there more than once.
+* The config directory and databases are shared with upstream Zed, so keep settings and data migrations even though the fork has no users of its own.
+* Release asset names must match across `script/bundle-*`, `.github/workflows/release_*.yml` and `auto_update` (`app_asset_name`, `release_asset_name`). Change all three together.
 
 # Rust coding guidelines
 
@@ -153,7 +158,7 @@ When an agent opens or updates a pull request, it must:
 - Avoid conventional commit prefixes in PR titles (`fix:`, `feat:`, `docs:`, etc.).
 - Avoid trailing punctuation in PR titles.
 - Optionally prefix the title with a crate name when one crate is the clear scope (for example, `git_ui: Add history view`).
-- Follow `.github/pull_request_template.md`: Summary, Testing, and Self-review. Do not add a Zed Industries `Release Notes:` section.
+- Follow `.github/pull_request_template.md`: Summary, Testing, and Self-review. Do not add a Zed Industries `Release Notes:` section, including for docs-only pull requests (this overrides `docs/AGENTS.md`).
 
 # Rules Hygiene
 

@@ -115,7 +115,7 @@ How to get a symbolicated CPU profile from a released (non-dev) Zed instance.
 Use this when Zed is using a lot of CPU.
 
 Released macOS binaries are stripped of local symbols, so `sample` and Instruments show raw addresses for most frames.
-The debug symbols for every release are archived: `script/bundle-mac` uploads `zed.dwarf` to Sentry before stripping.
+This fork's release workflows don't set `SENTRY_AUTH_TOKEN`, so `script/bundle-mac` doesn't archive `zed.dwarf` for published releases. The steps below need the `zed.dwarf` written by the same `script/bundle-mac` run that built the binary you are sampling. A rebuild of the same commit has a different binary UUID.
 
 ### During the incident
 
@@ -129,12 +129,12 @@ The `zed-sample.txt` file can be sent to Zed together with the exact version.
 This can be done by Zed staff.
 
 - Find the binary UUID in the `Binary Images` section at the bottom of the sample output.
-- Download the matching `zed.dwarf` from the Sentry project's Debug Files page by searching for that UUID.
+- Find the `zed.dwarf` from the `script/bundle-mac` run that built that binary, and check that its UUID matches (`dwarfdump --uuid zed.dwarf`).
 - Resolve the addresses:
   `atos -o zed.dwarf -l <load address> <address...>`
   Each unresolved frame in the sample output prints its `load address` and absolute address.
 
-To profile a released build on your own machine with full symbols, download the matching `zed.dwarf`, convert it into a `.dSYM` bundle Spotlight can index, and re-run `sample`:
+To profile a build on your own machine with full symbols, take its matching `zed.dwarf`, convert it into a `.dSYM` bundle Spotlight can index, and re-run `sample`:
 
 ```sh
 mkdir -p Zed.dSYM/Contents/Resources/DWARF
