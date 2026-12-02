@@ -4,7 +4,6 @@ use db::kvp::KeyValueStore;
 use futures_lite::StreamExt;
 use github_releases::{
     GithubRelease, GithubReleaseAsset, get_release_by_tag_name, github_releases,
-    latest_github_release,
 };
 use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, Global,
@@ -742,7 +741,8 @@ impl AutoUpdater {
     ) -> Result<ReleaseAsset> {
         let http_client = this.read_with(cx, |this, _| this.client.http_client());
 
-        let release: GithubRelease = match version {
+        let asset_name = release_asset_name(asset, os, arch);
+        let (tag_name, release_asset) = match version {
             Some(version) => {
                 // A remote server must come from the exact same build as this client,
                 // so look up the release by this build's commit rather than its version.
@@ -750,34 +750,36 @@ impl AutoUpdater {
                     .update(|cx| AppCommitSha::try_global(cx))
                     .context("this build has no commit SHA, so its release cannot be found")?;
                 let tag = release_tag(&version, &commit_sha);
-                get_release_by_tag_name(RELEASES_REPOSITORY, &tag, http_client)
+                let GithubRelease {
+                    tag_name, assets, ..
+                } = get_release_by_tag_name(RELEASES_REPOSITORY, &tag, http_client)
                     .await
-                    .with_context(|| format!("fetching release {tag} from {RELEASES_REPOSITORY}"))?
+                    .with_context(|| {
+                        format!("fetching release {tag} from {RELEASES_REPOSITORY}")
+                    })?;
+                let release_asset = assets
+                    .into_iter()
+                    .find(|release_asset| release_asset.name == asset_name)
+                    .with_context(|| {
+                        format!(
+                            "release {tag_name} has no {asset_name}; the release workflow may not build this platform"
+                        )
+                    })?;
+                (tag_name, release_asset)
             }
-            None => latest_github_release(RELEASES_REPOSITORY, true, false, http_client)
-                .await
-                .with_context(|| format!("fetching latest release from {RELEASES_REPOSITORY}"))?,
+            None => {
+                let releases = github_releases(RELEASES_REPOSITORY, http_client)
+                    .await
+                    .with_context(|| format!("fetching releases from {RELEASES_REPOSITORY}"))?;
+                newest_release_with_asset(releases, &asset_name).with_context(|| {
+                    format!("no release of {RELEASES_REPOSITORY} has {asset_name}")
+                })?
+            }
         };
 
-        let asset_name = release_asset_name(asset, os, arch);
-        let release_asset = release
-            .assets
-            .iter()
-            .find(|release_asset| release_asset.name == asset_name)
-            .with_context(|| {
-                format!(
-                    "release {} has no {asset_name}; the release workflow may not build this platform",
-                    release.tag_name
-                )
-            })?;
-
         Ok(ReleaseAsset {
-            version: release
-                .tag_name
-                .strip_prefix('v')
-                .unwrap_or(&release.tag_name)
-                .to_string(),
-            url: release_asset.browser_download_url.clone(),
+            version: tag_name.strip_prefix('v').unwrap_or(&tag_name).to_string(),
+            url: release_asset.browser_download_url,
         })
     }
 
