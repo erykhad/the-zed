@@ -11,13 +11,7 @@ It covers which settings import automatically, which shortcuts map cleanly, and 
 
 ## Install Zed
 
-Zed is available on macOS, Windows, and Linux.
-
-For macOS, you can download it from zed.dev/download, or install via Homebrew:
-`brew install --cask zed`
-
-For most Linux users, the easiest way to install Zed is through our installation script:
-`curl -f https://zed.dev/install.sh | sh`
+Zed is available on macOS, Windows, and Linux. See [Installing Zed](../installation.md) for this fork's downloads.
 
 After installation, you can launch Zed from your Applications folder (macOS) or directly from the terminal (Linux) using:
 `zed .`

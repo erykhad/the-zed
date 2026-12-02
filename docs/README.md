@@ -2,7 +2,7 @@
 
 Welcome to Zed's documentation.
 
-This is built on push to `main` and published automatically to [https://zed.dev/docs](https://zed.dev/docs).
+This fork doesn't publish its docs. [https://zed.dev/docs](https://zed.dev/docs) serves upstream Zed's docs, which still describe the removed products. Build these locally instead.
 
 To preview the docs locally you will need to install [mdBook](https://rust-lang.github.io/mdBook/) (`cargo install mdbook@0.4.40`), generate the action metadata, and then serve:
 
@@ -83,7 +83,7 @@ You can see how the actions and keybindings are templated in `crates/docs_prepro
 
 ## Consent Banner
 
-The consent banner is the markup in `theme/index.hbs`, driven by `theme/analytics.js`. That script loads `c15t.js` from our Inth backend (`DOCS_CONSENT_IO_INSTANCE`) with c15t's stock UI turned off. Inth serves the c15t version our hosted backend runs, so there is no bundle to update in this repo. The banner only appears when `DOCS_CONSENT_IO_INSTANCE` is set.
+The consent banner is the markup in `theme/index.hbs`, driven by `theme/analytics.js`. That script loads `c15t.js` from Zed's Inth backend (`DOCS_CONSENT_IO_INSTANCE`) with c15t's stock UI turned off, and Amplitude when `DOCS_AMPLITUDE_API_KEY` is set. Upstream sets both for zed.dev/docs. This fork sets neither, so local builds show no banner and load no analytics.
 
 ### References
 

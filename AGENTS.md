@@ -158,7 +158,7 @@ When an agent opens or updates a pull request, it must:
 - Avoid conventional commit prefixes in PR titles (`fix:`, `feat:`, `docs:`, etc.).
 - Avoid trailing punctuation in PR titles.
 - Optionally prefix the title with a crate name when one crate is the clear scope (for example, `git_ui: Add history view`).
-- Follow `.github/pull_request_template.md`: Summary, Testing, and Self-review. Do not add a Zed Industries `Release Notes:` section, including for docs-only pull requests (this overrides `docs/AGENTS.md`).
+- Follow `.github/pull_request_template.md`: Summary, Testing, and Self-review. Do not add a Zed Industries `Release Notes:` section.
 
 # Rules Hygiene
 

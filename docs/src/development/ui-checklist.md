@@ -40,7 +40,7 @@ Use this checklist when your changes affect UI.
 ## Consistency {#consistency}
 
 - Does it match Zed’s design language (spacing, typography, icons)?
-  - Make sure to visit [the icon design guidelines](https://github.com/zed-industries/zed/blob/main/crates/icons/README.md)
+  - Make sure to visit [the icon design guidelines](https://github.com/erykhad/the-zed/blob/main/crates/icons/README.md)
 - Are terminology, labels, and tone consistent with the rest of Zed?
 - Are interactions consistent (e.g., how tabs close, how modals dismiss, how errors show)?
 

@@ -87,10 +87,6 @@ You can also enable familiar keybindings:
 - **Vim**: Enable `vim_mode` in settings. See [Vim Mode](./vim.md).
 - **Helix**: Enable `helix_mode` in settings. See [Helix Mode](./helix.md).
 
-## Join the Community
+## Report a Problem
 
-Zed is open source. Join us on GitHub or in Discord to contribute code, report bugs, or suggest features.
-
-- [Discord](https://discord.com/invite/zedindustries)
-- [GitHub Discussions](https://github.com/zed-industries/zed/discussions)
-- [Zed Reddit](https://www.reddit.com/r/ZedEditor)
+This is a personal fork of Zed. To report a bug, [file an issue](https://github.com/erykhad/the-zed/issues/new/choose). If it also happens in official Zed, report it [upstream](https://github.com/zed-industries/zed/issues) instead.
