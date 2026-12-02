@@ -8,51 +8,6 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 use imara_diff::{Algorithm, Diff, InternedInput, Interner, Token};
 
-pub fn strip_diff_path_prefix<'a>(diff: &'a str, prefix: &str) -> Cow<'a, str> {
-    if prefix.is_empty() {
-        return Cow::Borrowed(diff);
-    }
-
-    let prefix_with_slash = format!("{}/", prefix);
-    let mut needs_rewrite = false;
-
-    for line in diff.lines() {
-        match DiffLine::parse(line) {
-            DiffLine::OldPath { path } | DiffLine::NewPath { path } => {
-                if path.starts_with(&prefix_with_slash) {
-                    needs_rewrite = true;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if !needs_rewrite {
-        return Cow::Borrowed(diff);
-    }
-
-    let mut result = String::with_capacity(diff.len());
-    for line in diff.lines() {
-        match DiffLine::parse(line) {
-            DiffLine::OldPath { path } => {
-                let stripped = path.trim_prefix(&prefix_with_slash);
-                result.push_str(&format!("--- a/{}\n", stripped));
-            }
-            DiffLine::NewPath { path } => {
-                let stripped = path.trim_prefix(&prefix_with_slash);
-                result.push_str(&format!("+++ b/{}\n", stripped));
-            }
-            _ => {
-                result.push_str(line);
-                result.push('\n');
-            }
-        }
-    }
-
-    Cow::Owned(result)
-}
-
 /// Strip unnecessary git metadata lines from a diff, keeping only the lines
 /// needed for patch application: path headers (--- and +++), hunk headers (@@),
 /// and content lines (+, -, space).
@@ -79,47 +34,6 @@ pub fn strip_diff_metadata(diff: &str) -> String {
     }
 
     result
-}
-
-pub const CURSOR_POSITION_MARKER: &str = "[CURSOR_POSITION]";
-pub const INLINE_CURSOR_MARKER: &str = "<|user_cursor|>";
-
-/// Extract cursor offset from a patch and return `(clean_patch, cursor_offset)`.
-pub fn extract_cursor_from_patch(patch: &str) -> (String, Option<usize>) {
-    let mut clean_patch = String::new();
-    let mut cursor_offset = None;
-    let mut line_start_offset = 0usize;
-
-    for line in patch.lines() {
-        if !clean_patch.is_empty() {
-            clean_patch.push('\n');
-        }
-
-        match DiffLine::parse(line) {
-            DiffLine::Addition(content) => {
-                let clean_content = content.replace(INLINE_CURSOR_MARKER, "");
-                if cursor_offset.is_none()
-                    && let Some(marker_offset) = content.find(INLINE_CURSOR_MARKER)
-                {
-                    cursor_offset = Some(line_start_offset + marker_offset);
-                }
-                clean_patch.push('+');
-                clean_patch.push_str(&clean_content);
-                line_start_offset += clean_content.len() + 1;
-            }
-            DiffLine::Context(content) => {
-                clean_patch.push_str(line);
-                line_start_offset += content.len() + 1;
-            }
-            _ => clean_patch.push_str(line),
-        }
-    }
-
-    if patch.ends_with('\n') && !clean_patch.is_empty() {
-        clean_patch.push('\n');
-    }
-
-    (clean_patch, cursor_offset)
 }
 
 /// Find all byte offsets where `hunk.context` occurs as a substring of `text`.
@@ -325,52 +239,6 @@ impl OffsetUnifiedDiffBuilder<'_> {
         self.flush();
         self.dst
     }
-}
-
-pub fn encode_cursor_in_patch(patch: &str, cursor_offset: Option<usize>) -> String {
-    let Some(cursor_offset) = cursor_offset else {
-        return patch.to_string();
-    };
-
-    let mut result = String::new();
-    let mut line_start_offset = 0usize;
-
-    for line in patch.lines() {
-        if !result.is_empty() {
-            result.push('\n');
-        }
-
-        match DiffLine::parse(line) {
-            DiffLine::Addition(content) => {
-                let content = content.replace(INLINE_CURSOR_MARKER, "");
-                let line_end_offset = line_start_offset + content.len();
-                result.push('+');
-                if cursor_offset >= line_start_offset
-                    && cursor_offset <= line_end_offset
-                    && let Some(before) = content.get(..cursor_offset - line_start_offset)
-                    && let Some(after) = content.get(cursor_offset - line_start_offset..)
-                {
-                    result.push_str(before);
-                    result.push_str(INLINE_CURSOR_MARKER);
-                    result.push_str(after);
-                } else {
-                    result.push_str(&content);
-                }
-                line_start_offset = line_end_offset + 1;
-            }
-            DiffLine::Context(content) => {
-                result.push_str(line);
-                line_start_offset += content.len() + 1;
-            }
-            _ => result.push_str(line),
-        }
-    }
-
-    if patch.ends_with('\n') {
-        result.push('\n');
-    }
-
-    result
 }
 
 pub fn apply_diff_to_string(diff_str: &str, text: &str) -> Result<String> {
