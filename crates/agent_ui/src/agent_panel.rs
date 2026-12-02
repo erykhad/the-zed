@@ -1977,12 +1977,11 @@ impl AgentPanel {
     }
 
     pub fn supports_terminal(&self, cx: &App) -> bool {
-        self.has_open_project(cx) && self.project.read(cx).supports_terminal(cx)
+        self.has_open_project(cx)
     }
 
-    pub fn should_create_terminal_for_new_entry(&self, cx: &App) -> bool {
+    pub fn should_create_terminal_for_new_entry(&self, _cx: &App) -> bool {
         self.last_created_entry_kind == AgentPanelEntryKind::Terminal
-            && self.project.read(cx).supports_terminal(cx)
     }
 
     fn set_last_created_entry_kind_from_user_action(
@@ -9772,7 +9771,6 @@ mod tests {
     async fn test_terminal_entry_kind_controls_new_entry(cx: &mut TestAppContext) {
         let (panel, mut cx) = setup_panel(cx).await;
         panel.read_with(&cx, |panel, cx| {
-            assert!(panel.project.read(cx).supports_terminal(cx));
             assert!(!panel.should_create_terminal_for_new_entry(cx));
         });
 
