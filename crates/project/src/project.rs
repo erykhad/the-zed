@@ -1924,7 +1924,6 @@ impl Project {
     }
 
     #[inline]
-    #[inline]
     pub fn remote_connection_state(&self, cx: &App) -> Option<remote::ConnectionState> {
         self.remote_client
             .as_ref()
