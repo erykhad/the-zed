@@ -80,7 +80,7 @@ You can also build from source using the guides under [Developing Zed](#developi
 
 See the [development docs](./docs/src/development.md) for how the codebase is put together, and [How this fork differs](./docs/src/development/fork.md) for the fork's scope and the commands to check only the crates you change. There is no CI on pull requests, so run those checks before merging.
 
-AI coding agents should start with [`AGENTS.md`](./AGENTS.md). `CLAUDE.md` imports it.
+AI coding agents should start with [`AGENTS.md`](./AGENTS.md).
 
 ### Licensing
 
