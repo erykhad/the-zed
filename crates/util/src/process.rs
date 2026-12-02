@@ -145,6 +145,21 @@ impl Child {
     }
 }
 
+/// Puts the current process in a job object that terminates every process it
+/// started, and their descendants, when it exits.
+///
+/// For test binaries that start real shells: without it, ConPTY hosts and
+/// their shells from parallel terminal tests outlive the test process.
+#[cfg(all(windows, feature = "test-support"))]
+pub fn kill_spawned_processes_on_exit() -> Result<()> {
+    let job = windows_job::JobObject::new()?;
+    job.assign_process(std::process::id())?;
+    // The job terminates its processes when its last handle closes, so the
+    // handle must stay open until the OS closes it at process exit.
+    std::mem::forget(job);
+    Ok(())
+}
+
 #[cfg(windows)]
 mod windows_job {
     use crate::ResultExt as _;
