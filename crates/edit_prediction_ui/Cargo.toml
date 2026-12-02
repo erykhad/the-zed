@@ -14,7 +14,6 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
-buffer_diff.workspace = true
 codestral.workspace = true
 command_palette_hooks.workspace = true
 copilot.workspace = true
@@ -27,14 +26,12 @@ futures.workspace = true
 gpui.workspace = true
 indoc.workspace = true
 language.workspace = true
-markdown.workspace = true
 menu.workspace = true
 multi_buffer.workspace = true
 paths.workspace = true
 project.workspace = true
 settings.workspace = true
 text.workspace = true
-theme_settings.workspace = true
 ui.workspace = true
 util.workspace = true
 workspace.workspace = true
