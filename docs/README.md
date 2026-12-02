@@ -81,10 +81,6 @@ This will render a human-readable version of the action name, e.g., "zed: open s
 Templates are functions that modify the source of the docs pages (usually with a regex match and replace).
 You can see how the actions and keybindings are templated in `crates/docs_preprocessor/src/main.rs` for reference on how to create new templates.
 
-## Consent Banner
-
-The consent banner is the markup in `theme/index.hbs`, driven by `theme/analytics.js`. That script loads `c15t.js` from Zed's Inth backend (`DOCS_CONSENT_IO_INSTANCE`) with c15t's stock UI turned off, and Amplitude when `DOCS_AMPLITUDE_API_KEY` is set. Upstream sets both for zed.dev/docs. This fork sets neither, so local builds show no banner and load no analytics.
-
 ### References
 
 - Template Trait: `crates/docs_preprocessor/src/templates.rs`
