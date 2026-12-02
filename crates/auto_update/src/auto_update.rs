@@ -672,12 +672,9 @@ impl AutoUpdater {
         set_status: impl Fn(&str, &mut AsyncApp) + Send + 'static,
         cx: &mut AsyncApp,
     ) -> Result<PathBuf> {
-        let this = cx.update(|cx| {
-            cx.default_global::<GlobalAutoUpdate>()
-                .0
-                .clone()
-                .context("auto-update not initialized")
-        })?;
+        let this = cx
+            .update(Self::get)
+            .context("auto-update not initialized")?;
 
         set_status("Fetching remote server release", cx);
         let release =
@@ -719,12 +716,9 @@ impl AutoUpdater {
         arch: &str,
         cx: &mut AsyncApp,
     ) -> Result<Option<String>> {
-        let this = cx.update(|cx| {
-            cx.default_global::<GlobalAutoUpdate>()
-                .0
-                .clone()
-                .context("auto-update not initialized")
-        })?;
+        let this = cx
+            .update(Self::get)
+            .context("auto-update not initialized")?;
 
         let release =
             Self::get_release_asset(&this, version, "zed-remote-server", os, arch, cx).await?;
