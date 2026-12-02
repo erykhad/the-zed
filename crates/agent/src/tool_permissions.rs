@@ -633,6 +633,7 @@ mod tests {
                 auto_open: true,
                 default_width: px(300.),
                 position: settings::SidebarDockPosition::Left,
+                worktree_label: settings::AgentThreadWorktreeLabel::Both,
             },
             thinking_display: Default::default(),
         }

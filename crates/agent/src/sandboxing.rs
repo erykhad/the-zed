@@ -5,9 +5,8 @@
 //! caller see the same answer (and so the `target_os` gate lives in one
 //! place instead of scattered across the agent crate).
 //!
-//! The current policy is: enabled iff the user has the `sandboxing` feature
-//! flag turned on, the project is local, the platform has an integration, and
-//! the user has not persistently allowed unsandboxed execution (the
+//! The current policy is: enabled iff the project is local, the platform has an
+//! integration, and the user has not persistently allowed unsandboxed execution (the
 //! `allow_unsandboxed` sandbox setting). Setting `allow_unsandboxed`
 //! persistently turns sandboxing off for the model-facing surface entirely:
 //! the plain (non-sandboxed) `terminal` tool is exposed and the system prompt
@@ -19,14 +18,12 @@
 //!
 //! macOS (Seatbelt), Linux (Bubblewrap), and Windows (Process Security Environment)
 //! have real sandbox integrations; on platforms without one the per-command
-//! wrap is a no-op, so commands run with the agent's ambient permissions even
-//! when the flag is on.
+//! wrap is a no-op, so commands run with the agent's ambient permissions.
 //!
 //! Naming note: this module is about agent terminal sandboxing specifically.
 //! Other agent operations (e.g. file edits) are gated separately.
 
 use agent_settings::{AgentSettings, SandboxPermissions};
-use feature_flags::{FeatureFlagAppExt as _, SandboxingFeatureFlag};
 use gpui::App;
 use http_proxy::HostPattern;
 use project::Project;
@@ -213,7 +210,7 @@ pub fn settings_sandbox_policy(persistent: &SandboxPermissions) -> SandboxPolicy
 /// prompt in place, since the model is still operating in the sandbox model and
 /// only escaping individual commands (tracked in `ThreadSandboxGrants`).
 pub(crate) fn sandboxing_enabled_for_project(project: &Project, cx: &App) -> bool {
-    sandboxing_available_for_project(project, cx)
+    sandboxing_available_for_project(project)
         && !AgentSettings::get_global(cx)
             .sandbox_permissions
             .allow_unsandboxed
@@ -248,20 +245,13 @@ pub(crate) fn terminal_shell_name(project: &Project, cx: &App) -> String {
     .to_string()
 }
 
-/// Whether agent-run terminal commands should be wrapped in an OS-level
-/// sandbox for this process. See module docs for the policy.
-pub(crate) fn sandboxing_enabled(cx: &App) -> bool {
-    cx.has_flag::<SandboxingFeatureFlag>()
-}
-
-/// Whether sandboxing is *applicable* for this project at all — the feature is
-/// enabled, the project is local, and the platform has a sandbox integration —
+/// Whether sandboxing is *applicable* for this project at all — the project is
+/// local and the platform has a sandbox integration —
 /// independent of the persistent `allow_unsandboxed` setting. Used by the UI to
 /// distinguish "sandboxing isn't relevant here" (don't show the indicator) from
 /// "sandboxing is available but turned off in settings" (show it, struck out).
-pub(crate) fn sandboxing_available_for_project(project: &Project, cx: &App) -> bool {
-    sandboxing_enabled(cx)
-        && project.is_local()
+pub(crate) fn sandboxing_available_for_project(project: &Project) -> bool {
+    project.is_local()
         && cfg!(any(
             target_os = "macos",
             target_os = "linux",
@@ -458,6 +448,23 @@ impl ThreadSandboxGrants {
         self.sandbox_fallback = true;
     }
 
+    /// Whether a standing grant makes every command in the thread run without a
+    /// sandbox: an approved model-requested escape, the user turning the sandbox
+    /// off for this thread, or the sandbox-creation fallback.
+    pub fn runs_unsandboxed(&self) -> bool {
+        self.unsandboxed || self.sandbox_fallback
+    }
+
+    /// Turns the sandbox off for the rest of the thread, or back on.
+    pub fn set_unsandboxed(&mut self, unsandboxed: bool) {
+        self.unsandboxed = unsandboxed;
+        // The fallback grant alone keeps commands unwrapped, so turning the
+        // sandbox back on has to revoke it too.
+        if !unsandboxed {
+            self.sandbox_fallback = false;
+        }
+    }
+
     /// The sandbox this thread's grants establish on top of the settings, as a
     /// [`ThreadSandbox`]. A standing "run unsandboxed" grant (a model-requested
     /// escape approved for the thread, or the sandbox-creation fallback) removes
@@ -465,7 +472,7 @@ impl ThreadSandboxGrants {
     /// its scope. This is the "overridden in this thread" half of the sandbox
     /// status surface; the persistent half comes from [`settings_thread_sandbox`].
     pub fn thread_sandbox(&self) -> ThreadSandbox {
-        if self.unsandboxed || self.sandbox_fallback {
+        if self.runs_unsandboxed() {
             ThreadSandbox::Unsandboxed
         } else {
             ThreadSandbox::Sandboxed(self.to_policy())
@@ -1000,6 +1007,42 @@ mod tests {
         grants.record_fallback();
         assert!(grants.fallback_granted_for_thread());
         assert!(!covers(&grants, &unsandboxed_request()));
+    }
+
+    #[test]
+    fn turning_the_sandbox_off_for_the_thread_survives_a_reload() {
+        let mut grants = ThreadSandboxGrants::default();
+        assert!(matches!(
+            grants.thread_sandbox(),
+            ThreadSandbox::Sandboxed(_)
+        ));
+
+        grants.set_unsandboxed(true);
+        let mut reloaded = ThreadSandboxGrants::from_db(&grants.to_db());
+        assert!(matches!(
+            reloaded.thread_sandbox(),
+            ThreadSandbox::Unsandboxed
+        ));
+        assert!(covers(&reloaded, &unsandboxed_request()));
+
+        reloaded.set_unsandboxed(false);
+        let reloaded = ThreadSandboxGrants::from_db(&reloaded.to_db());
+        assert!(matches!(
+            reloaded.thread_sandbox(),
+            ThreadSandbox::Sandboxed(_)
+        ));
+        assert!(!covers(&reloaded, &unsandboxed_request()));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn turning_the_sandbox_back_on_revokes_the_fallback_grant() {
+        let mut grants = ThreadSandboxGrants::default();
+        grants.record_fallback();
+
+        grants.set_unsandboxed(false);
+
+        assert!(!grants.runs_unsandboxed());
     }
 
     #[test]

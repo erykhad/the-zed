@@ -410,7 +410,7 @@ For example:
 
 ### Text redactions
 
-The `redactions.scm` file defines text redaction rules. When collaborating and sharing your screen, it makes sure that certain syntax nodes are rendered in a redacted mode to avoid them from leaking.
+The `redactions.scm` file defines text redaction rules. When `redact_private_values` is enabled, it makes sure that certain syntax nodes are rendered in a redacted mode to avoid them from leaking.
 
 Here's an example from a `redactions.scm` file for JSON:
 

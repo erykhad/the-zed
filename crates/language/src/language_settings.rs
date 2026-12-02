@@ -530,12 +530,8 @@ pub struct EditPredictionSettings {
     pub copilot: CopilotEditPredictionSettings,
     /// Settings specific to Codestral.
     pub codestral: CodestralSettings,
-    /// Settings specific to Ollama.
-    pub ollama: Option<OpenAiCompatibleEditPredictionSettings>,
     /// Settings specific to using custom OpenAI-compatible servers for edit prediction.
     pub open_ai_compatible_api: Option<OpenAiCompatibleEditPredictionSettings>,
-    /// Settings specific to Zed's Edit Predictions provider.
-    pub zed: ZedEditPredictionSettings,
     /// Settings specific to the Mercury Edit Predictions provider.
     pub mercury: MercuryEditPredictionSettings,
 }
@@ -558,15 +554,10 @@ impl EditPredictionSettings {
         let delay = match provider {
             settings::EditPredictionProvider::Copilot => self.copilot.prediction_debounce,
             settings::EditPredictionProvider::Codestral => self.codestral.prediction_debounce,
-            settings::EditPredictionProvider::Ollama => self
-                .ollama
-                .as_ref()
-                .map_or_else(DelayMs::default, |settings| settings.prediction_debounce),
             settings::EditPredictionProvider::OpenAiCompatibleApi => self
                 .open_ai_compatible_api
                 .as_ref()
                 .map_or_else(DelayMs::default, |settings| settings.prediction_debounce),
-            settings::EditPredictionProvider::Zed => self.zed.prediction_debounce,
             settings::EditPredictionProvider::Mercury => self.mercury.prediction_debounce,
             settings::EditPredictionProvider::None => DelayMs::default(),
         };
@@ -575,8 +566,8 @@ impl EditPredictionSettings {
 
     /// Returns the configured debounce delay for the active prediction delegate.
     ///
-    /// The Zed edit-prediction delegate handles multiple settings providers
-    /// (Zed, Mercury, Ollama, OpenAI-compatible), so it is identified by name
+    /// The store-backed edit-prediction delegate handles multiple settings
+    /// providers (Mercury, OpenAI-compatible), so it is identified by name
     /// and then uses the currently configured provider to resolve the delay.
     pub fn debounce_for_delegate(&self, delegate_name: &str) -> Duration {
         match delegate_name {
@@ -618,12 +609,6 @@ pub struct CodestralSettings {
     pub prediction_debounce: DelayMs,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct ZedEditPredictionSettings {
-    /// Automatic prediction debounce delay.
-    pub prediction_debounce: DelayMs,
-}
-
 /// Settings specific to the Mercury Edit Predictions provider.
 #[derive(Clone, Debug, Default)]
 pub struct MercuryEditPredictionSettings {
@@ -637,7 +622,7 @@ pub struct OpenAiCompatibleEditPredictionSettings {
     pub model: String,
     /// Maximum tokens to generate.
     pub max_output_tokens: u32,
-    /// Custom API URL to use for Ollama.
+    /// Custom API URL to use.
     pub api_url: Arc<str>,
     /// The prompt format to use for completions. When `None`, the format
     /// will be derived from the model name at request time.
@@ -650,7 +635,6 @@ pub struct OpenAiCompatibleEditPredictionSettings {
 pub enum EditPredictionPromptFormat {
     #[default]
     Infer,
-    Zeta(ZetaVersion),
     CodeLlama,
     StarCoder,
     DeepseekCoder,
@@ -661,21 +645,10 @@ pub enum EditPredictionPromptFormat {
     Sweep,
 }
 
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub enum ZetaVersion {
-    Zeta1,
-    Zeta2,
-    #[default] // NOTE: make latest version default when adding
-    Zeta2_1,
-}
-
 impl From<EditPredictionPromptFormatContent> for EditPredictionPromptFormat {
     fn from(value: EditPredictionPromptFormatContent) -> Self {
         match value {
             EditPredictionPromptFormatContent::Infer => Self::Infer,
-            EditPredictionPromptFormatContent::Zeta => Self::Zeta(ZetaVersion::Zeta1),
-            EditPredictionPromptFormatContent::Zeta2 => Self::Zeta(ZetaVersion::Zeta2),
-            EditPredictionPromptFormatContent::Zeta2_1 => Self::Zeta(ZetaVersion::Zeta2_1),
             EditPredictionPromptFormatContent::CodeLlama => Self::CodeLlama,
             EditPredictionPromptFormatContent::StarCoder => Self::StarCoder,
             EditPredictionPromptFormatContent::DeepseekCoder => Self::DeepseekCoder,
@@ -965,17 +938,6 @@ impl settings::Settings for AllLanguageSettings {
             prediction_debounce: codestral.prediction_debounce.unwrap(),
         };
 
-        let ollama = edit_predictions.ollama.unwrap();
-        let ollama_settings = ollama
-            .model
-            .filter(|model| !model.0.is_empty())
-            .map(|model| OpenAiCompatibleEditPredictionSettings {
-                model: model.0,
-                max_output_tokens: ollama.max_output_tokens.unwrap(),
-                api_url: ollama.api_url.unwrap().into(),
-                prompt_format: ollama.prompt_format.unwrap().into(),
-                prediction_debounce: ollama.prediction_debounce.unwrap(),
-            });
         let openai_compatible_settings = edit_predictions.open_ai_compatible_api.unwrap();
         let openai_compatible_settings = openai_compatible_settings
             .model
@@ -992,7 +954,6 @@ impl settings::Settings for AllLanguageSettings {
                 prompt_format: openai_compatible_settings.prompt_format.unwrap().into(),
                 prediction_debounce: openai_compatible_settings.prediction_debounce.unwrap(),
             });
-        let zed_settings = edit_predictions.zed.unwrap();
         let mercury_settings = edit_predictions.mercury.unwrap();
 
         let mut file_types: FxHashMap<Arc<str>, (GlobSet, Vec<String>)> = FxHashMap::default();
@@ -1046,11 +1007,7 @@ impl settings::Settings for AllLanguageSettings {
                 mode: edit_predictions_mode,
                 copilot: copilot_settings,
                 codestral: codestral_settings,
-                ollama: ollama_settings,
                 open_ai_compatible_api: openai_compatible_settings,
-                zed: ZedEditPredictionSettings {
-                    prediction_debounce: zed_settings.prediction_debounce.unwrap(),
-                },
                 mercury: MercuryEditPredictionSettings {
                     prediction_debounce: mercury_settings.prediction_debounce.unwrap(),
                 },

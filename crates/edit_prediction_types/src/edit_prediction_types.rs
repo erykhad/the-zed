@@ -1,6 +1,5 @@
 use std::{ops::Range, sync::Arc, time::Duration};
 
-use client::EditPredictionUsage;
 use gpui::{App, Context, Entity, SharedString};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,10 +146,6 @@ pub trait EditPredictionDelegate: 'static + Sized {
 
     fn icons(&self, cx: &App) -> EditPredictionIconSet;
 
-    fn usage(&self, _cx: &App) -> Option<EditPredictionUsage> {
-        None
-    }
-
     fn is_enabled(
         &self,
         buffer: &Entity<Buffer>,
@@ -190,7 +185,6 @@ pub trait EditPredictionDelegateHandle {
     fn show_tab_accept_marker(&self) -> bool;
     fn supports_jump_to_edit(&self) -> bool;
     fn icons(&self, cx: &App) -> EditPredictionIconSet;
-    fn usage(&self, cx: &App) -> Option<EditPredictionUsage>;
     fn is_refreshing(&self, cx: &App) -> bool;
     fn refresh(
         &self,
@@ -237,10 +231,6 @@ where
 
     fn icons(&self, cx: &App) -> EditPredictionIconSet {
         self.read(cx).icons(cx)
-    }
-
-    fn usage(&self, cx: &App) -> Option<EditPredictionUsage> {
-        self.read(cx).usage(cx)
     }
 
     fn is_enabled(

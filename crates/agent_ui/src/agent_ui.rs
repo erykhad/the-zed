@@ -44,7 +44,6 @@ use agent_settings::{AgentProfileId, AgentSettings};
 use anyhow::Context as _;
 use command_palette_hooks::CommandPaletteFilter;
 use editor::{Editor, scroll::Autoscroll};
-use feature_flags::FeatureFlagAppExt as _;
 use fs::Fs;
 use gpui::{
     Action, App, Context, Entity, ImageSource, ReadGlobal as _, Resource, SharedString, SharedUri,
@@ -315,10 +314,6 @@ actions!(
         RejectOnce,
         /// Follows the agent's suggestions.
         Follow,
-        /// Resets the trial upsell notification.
-        ResetTrialUpsell,
-        /// Resets the trial end upsell notification.
-        ResetTrialEndUpsell,
         /// Re-enables the fast mode warning for every provider and model.
         ResetFastModeWarnings,
         /// Opens the "Add Context" menu in the message editor.
@@ -739,23 +734,9 @@ pub fn init(
     })
     .detach();
 
-    cx.on_flags_ready(|_, cx| {
-        update_command_palette_filter(cx);
-    })
-    .detach();
-
     // Kick off the one-time migration of non-Default Rules to global
-    // Skills. Test builds keep the old feature-flag deferral because
-    // server flags are never received in `gpui::test` contexts, avoiding
-    // sqlite worker activity that can race with the deterministic scheduler.
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let fs = fs.clone();
-        cx.on_flags_ready(move |_, cx| {
-            rules_to_skills_migration::migrate_rules_to_skills_if_needed(fs.clone(), cx);
-        })
-        .detach();
-    }
+    // Skills. Test builds skip it to avoid sqlite worker activity that can
+    // race with the deterministic scheduler.
     #[cfg(not(any(test, feature = "test-support")))]
     {
         rules_to_skills_migration::migrate_rules_to_skills_if_needed(fs.clone(), cx);
@@ -869,11 +850,9 @@ fn update_command_palette_filter(cx: &mut App) {
             filter.hide_namespace("agents");
             filter.hide_namespace("assistant");
             filter.hide_namespace("copilot");
-            filter.hide_namespace("zed_predict_onboarding");
             filter.hide_namespace("edit_prediction");
 
             filter.hide_action_types(&edit_prediction_actions);
-            filter.hide_action_types(&[TypeId::of::<zed_actions::OpenZedPredictOnboarding>()]);
         } else {
             if agent_enabled {
                 filter.show_namespace("agent");
@@ -896,9 +875,7 @@ fn update_command_palette_filter(cx: &mut App) {
                     filter.show_namespace("copilot");
                     filter.show_action_types(edit_prediction_actions.iter());
                 }
-                EditPredictionProvider::Zed
-                | EditPredictionProvider::Codestral
-                | EditPredictionProvider::Ollama
+                EditPredictionProvider::Codestral
                 | EditPredictionProvider::OpenAiCompatibleApi
                 | EditPredictionProvider::Mercury => {
                     filter.show_namespace("edit_prediction");
@@ -906,9 +883,6 @@ fn update_command_palette_filter(cx: &mut App) {
                     filter.show_action_types(edit_prediction_actions.iter());
                 }
             }
-
-            filter.show_namespace("zed_predict_onboarding");
-            filter.show_action_types(&[TypeId::of::<zed_actions::OpenZedPredictOnboarding>()]);
 
             filter.show_namespace("multi_workspace");
         }
@@ -1013,8 +987,8 @@ mod tests {
         };
 
         let hosted = Arc::new(FakeLanguageModelProvider::new(
-            language_model::ZED_CLOUD_PROVIDER_ID,
-            language_model::ZED_CLOUD_PROVIDER_NAME,
+            LanguageModelProviderId("hosted".into()),
+            LanguageModelProviderName("Hosted".into()),
         ));
         let claude = hosted.update_model("fake", |model| {
             model.id = LanguageModelId("claude-opus-4-6".into());
@@ -1044,7 +1018,7 @@ mod tests {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |settings| {
                     let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("zed.dev", "claude-opus-4-6"));
+                    agent.default_model = Some(selection("hosted", "claude-opus-4-6"));
                 });
             });
             init_language_model_settings(cx);
@@ -1056,8 +1030,8 @@ mod tests {
         cx.run_until_parked();
 
         let luna_only = Arc::new(FakeLanguageModelProvider::new(
-            language_model::ZED_CLOUD_PROVIDER_ID,
-            language_model::ZED_CLOUD_PROVIDER_NAME,
+            LanguageModelProviderId("hosted".into()),
+            LanguageModelProviderName("Hosted".into()),
         ));
         let luna = luna_only.update_model("fake", |model| {
             model.id = LanguageModelId("gpt-6-luna".into());
@@ -1094,8 +1068,8 @@ mod tests {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |settings| {
                     let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("zed.dev", "gpt-6-luna"));
-                    agent.commit_message_model = Some(selection("zed.dev", "claude-opus-4-6"));
+                    agent.default_model = Some(selection("hosted", "gpt-6-luna"));
+                    agent.commit_message_model = Some(selection("hosted", "claude-opus-4-6"));
                 });
             });
         });
@@ -1193,6 +1167,7 @@ mod tests {
                 auto_open: true,
                 default_width: px(300.),
                 position: settings::SidebarDockPosition::Left,
+                worktree_label: settings::AgentThreadWorktreeLabel::Both,
             },
             thinking_display: Default::default(),
         };
@@ -1354,7 +1329,6 @@ mod tests {
             cx.set_global(store);
             AgentSettings::register(cx);
             DisableAiSettings::register(cx);
-            cx.set_staff(true);
         });
 
         fs

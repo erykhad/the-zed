@@ -24,9 +24,6 @@ use agent_ui::{
 use agent_ui::{MessageEditorEvent, StateChange, thread_worktree_archive};
 use chrono::{DateTime, Utc};
 use editor::Editor;
-use feature_flags::{
-    AgentThreadWorktreeLabel, AgentThreadWorktreeLabelFlag, FeatureFlag, FeatureFlagAppExt as _,
-};
 use gpui::{
     Action as _, AnyElement, App, ClickEvent, Context, Decorations, DismissEvent, Entity, EntityId,
     FocusHandle, Focusable, KeyContext, ListState, Modifiers, Pixels, Render, SharedString, Task,
@@ -47,7 +44,7 @@ use remote::RemoteConnectionOptions;
 use ui::utils::platform_title_bar_height;
 
 use serde::{Deserialize, Serialize};
-use settings::{Settings as _, SettingsStore};
+use settings::{AgentThreadWorktreeLabel, Settings as _, SettingsStore};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -801,9 +798,7 @@ fn worktree_picker_workspace(
     }
     let has_worktree_picker = |workspace: &Entity<Workspace>| {
         let project = workspace.read(cx).project().read(cx);
-        !project.is_via_collab()
-            && !project.is_disconnected(cx)
-            && project.active_repository(cx).is_some()
+        !project.is_disconnected(cx) && project.active_repository(cx).is_some()
     };
     multi_workspace
         .last_active_workspace_for_group(project_group_key, cx)
@@ -992,11 +987,16 @@ impl Sidebar {
         cx.on_focus_in(&focus_handle, window, Self::focus_in)
             .detach();
 
-        AgentThreadWorktreeLabelFlag::watch(cx);
-
         let mut previous_default_width =
             AgentSettings::get_global(cx).threads_sidebar.default_width;
+        let mut previous_worktree_label =
+            AgentSettings::get_global(cx).threads_sidebar.worktree_label;
         cx.observe_global::<SettingsStore>(move |this, cx| {
+            let worktree_label = AgentSettings::get_global(cx).threads_sidebar.worktree_label;
+            if previous_worktree_label != worktree_label {
+                previous_worktree_label = worktree_label;
+                cx.notify();
+            }
             let width = AgentSettings::get_global(cx).threads_sidebar.default_width;
             if previous_default_width != width {
                 previous_default_width = width;
@@ -1165,10 +1165,6 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         let project = workspace.read(cx).project().clone();
-        if project.read(cx).is_via_collab() {
-            return;
-        }
-
         cx.subscribe_in(
             &project,
             window,
@@ -1234,10 +1230,6 @@ impl Sidebar {
         old_paths: &WorktreePaths,
         cx: &mut Context<Self>,
     ) {
-        if project.read(cx).is_via_collab() {
-            return;
-        }
-
         let new_paths = project.read(cx).worktree_paths(cx);
         let old_folder_paths = old_paths.folder_path_list().clone();
 
@@ -2897,7 +2889,7 @@ impl Sidebar {
                         // nothing. Mirrors the picker's `creation_blocked_reason`.
                         let creation_blocked = {
                             let project = base_workspace.read(cx).project().read(cx);
-                            project.is_via_collab() || project.repositories(cx).is_empty()
+                            project.repositories(cx).is_empty()
                         };
                         if creation_blocked {
                             continue;
@@ -6513,7 +6505,7 @@ impl Sidebar {
 
         let worktrees = apply_worktree_label_mode(
             thread.worktrees.clone(),
-            cx.flag_value::<AgentThreadWorktreeLabelFlag>(),
+            AgentSettings::get_global(cx).threads_sidebar.worktree_label,
         );
 
         let (icon, icon_svg) = if is_draft {
@@ -6841,7 +6833,7 @@ impl Sidebar {
         let focus_handle = self.focus_handle.clone();
         let worktrees = apply_worktree_label_mode(
             terminal.worktrees.clone(),
-            cx.flag_value::<AgentThreadWorktreeLabelFlag>(),
+            AgentSettings::get_global(cx).threads_sidebar.worktree_label,
         );
         let is_renaming =
             self.rename_target == Some(RenameTarget::Terminal(terminal.metadata.terminal_id));

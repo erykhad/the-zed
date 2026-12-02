@@ -1,6 +1,3 @@
-mod llm_token;
-mod websocket;
-
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
@@ -8,13 +5,11 @@ pub use cloud_api_types::*;
 use futures::AsyncReadExt as _;
 use http_client::http::request;
 use http_client::{
-    AsyncBody, HttpClientWithUrl, HttpRequestExt, Json, Method, Request, Response, StatusCode,
+    AsyncBody, HttpClientWithUrl, HttpRequestExt, Method, Request, Response, StatusCode,
 };
 use parking_lot::RwLock;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
-
-pub use llm_token::LlmApiToken;
 
 struct Credentials {
     user_id: u32,
@@ -122,49 +117,6 @@ impl CloudApiClient {
             });
 
         self.send_authenticated_json_request(request_builder, AsyncBody::default())
-            .await
-    }
-
-    async fn create_llm_token(
-        &self,
-        system_id: Option<String>,
-        organization_id: OrganizationId,
-    ) -> Result<CreateLlmTokenResponse, ClientApiError> {
-        let request_builder = Request::builder()
-            .method(Method::POST)
-            .uri(
-                self.http_client
-                    .build_zed_cloud_url("/client/llm_tokens")
-                    .map_err(ClientApiError::RequestBuildFailed)?
-                    .as_ref(),
-            )
-            .when_some(system_id, |builder, system_id| {
-                builder.header(ZED_SYSTEM_ID_HEADER_NAME, system_id)
-            });
-
-        self.send_authenticated_json_request(
-            request_builder,
-            Json(CreateLlmTokenBody { organization_id }),
-        )
-        .await
-    }
-
-    pub async fn update_system_settings(
-        &self,
-        system_id: String,
-        body: UpdateSystemSettingsBody,
-    ) -> Result<SystemSettings, ClientApiError> {
-        let request_builder = Request::builder()
-            .method(Method::PATCH)
-            .uri(
-                self.http_client
-                    .build_zed_cloud_url("/client/system_settings")
-                    .map_err(ClientApiError::RequestBuildFailed)?
-                    .as_ref(),
-            )
-            .header(ZED_SYSTEM_ID_HEADER_NAME, system_id);
-
-        self.send_authenticated_json_request(request_builder, Json(body))
             .await
     }
 

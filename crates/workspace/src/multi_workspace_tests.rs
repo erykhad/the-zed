@@ -459,9 +459,44 @@ async fn test_open_directory_in_empty_workspace_does_not_open_sidebar(cx: &mut T
         .unwrap();
 }
 
+/// A project connected to a mock remote server that only answers pings. Keep the
+/// returned entity alive for as long as the connection is needed.
+pub(crate) async fn mock_remote_project(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) -> (Entity<Project>, Entity<()>) {
+    cx.update(|cx| release_channel::init("0.0.0".parse().unwrap(), cx));
+    server_cx.update(|cx| release_channel::init("0.0.0".parse().unwrap(), cx));
+    let (options, server_session, _) = remote::RemoteClient::fake_server(cx, server_cx);
+    let responder = server_cx.new(|_| ());
+    server_session.add_request_handler(
+        responder.downgrade(),
+        |_, _: client::TypedEnvelope<proto::Ping>, _| async { Ok(proto::Ack {}) },
+    );
+    let remote_client = remote::RemoteClient::connect_mock(options, cx).await;
+    let project = cx.update(|cx| {
+        let client = client::Client::new(http_client::FakeHttpClient::with_404_response(), cx);
+        let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
+        Project::remote(
+            remote_client,
+            client,
+            node_runtime::NodeRuntime::unavailable(),
+            user_store,
+            Arc::new(language::LanguageRegistry::test(
+                cx.background_executor().clone(),
+            )),
+            FakeFs::new(cx.background_executor().clone()),
+            false,
+            cx,
+        )
+    });
+    (project, responder)
+}
+
 #[gpui::test]
 async fn test_local_files_reuse_local_workspace_when_non_local_workspace_is_active(
     cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
 ) {
     init_test(cx);
     let app_state = cx.update(AppState::test);
@@ -486,8 +521,7 @@ async fn test_local_files_reuse_local_workspace_when_non_local_workspace_is_acti
             });
     });
 
-    let remote_project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
-    remote_project.update(cx, |project, _| project.mark_as_collab_for_testing());
+    let (remote_project, _server) = mock_remote_project(cx, server_cx).await;
     let local_project = Project::test(app_state.fs.clone(), [path!("/local").as_ref()], cx).await;
     let window =
         cx.add_window(|window, cx| MultiWorkspace::test_new(remote_project.clone(), window, cx));
@@ -538,17 +572,22 @@ async fn test_local_files_reuse_local_workspace_when_non_local_workspace_is_acti
 }
 
 #[gpui::test]
-async fn test_local_workspace_lookup_skips_collab_with_same_paths(cx: &mut TestAppContext) {
+async fn test_local_workspace_lookup_skips_remote_with_same_paths(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
     init_test(cx);
 
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(path!("/project"), json!({})).await;
 
-    let collab_project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
-    collab_project.update(cx, |project, _| project.mark_as_collab_for_testing());
+    let (remote_project, _server) = mock_remote_project(cx, server_cx).await;
+    remote_project.update(cx, |project, cx| {
+        project.add_test_remote_worktree(path!("/project"), cx);
+    });
 
     let local_project = Project::test(fs, [path!("/project").as_ref()], cx).await;
-    let (multi_workspace, cx) = setup_multi_workspace(&[collab_project, local_project], cx);
+    let (multi_workspace, cx) = setup_multi_workspace(&[remote_project, local_project], cx);
 
     let paths = PathList::new(&[PathBuf::from(path!("/project"))]);
 
@@ -1848,39 +1887,6 @@ async fn test_nearest_retained_workspace(cx: &mut TestAppContext) {
             ),
             None,
             "no workspace should be returned when every candidate is excluded"
-        );
-    });
-}
-
-#[gpui::test]
-async fn test_nearest_retained_workspace_skips_disconnected_workspace(cx: &mut TestAppContext) {
-    init_test(cx);
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree("/project-a", json!({})).await;
-    fs.insert_tree("/project-b", json!({})).await;
-
-    let project_a = Project::test(fs.clone(), ["/project-a".as_ref()], cx).await;
-    let project_b = Project::test(fs, ["/project-b".as_ref()], cx).await;
-    let key_a = project_a.read_with(cx, |project, cx| project.project_group_key(cx));
-    let (multi_workspace, cx) = setup_multi_workspace(&[project_a.clone(), project_b.clone()], cx);
-
-    project_b.update(cx, |project, cx| {
-        project.mark_as_collab_for_testing();
-        project.disconnected_from_host(cx);
-    });
-    cx.run_until_parked();
-
-    multi_workspace.update(cx, |multi_workspace, cx| {
-        let group_a_index = multi_workspace
-            .project_groups(cx)
-            .iter()
-            .position(|group| group.key == key_a)
-            .expect("project group A should exist");
-
-        assert_eq!(
-            multi_workspace.nearest_retained_workspace(group_a_index, &[], cx),
-            None,
-            "a disconnected workspace should not be selected as a fallback"
         );
     });
 }

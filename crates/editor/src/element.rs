@@ -39,7 +39,6 @@ use crate::{
 };
 use buffer_diff::{DiffHunkStatus, DiffHunkStatusKind};
 use collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use feature_flags::{DiffReviewFeatureFlag, FeatureFlagAppExt as _};
 use git::{Oid, blame::BlameEntry, commit::ParsedCommitMessage};
 use gpui::{
     Action, Along, AnyElement, App, AppContext, AvailableSpace, Axis as ScrollbarAxis, BorderStyle,
@@ -79,7 +78,7 @@ use std::{
     cmp::{self, Ordering},
     fmt::{self, Write},
     iter, mem,
-    ops::{Deref, Range},
+    ops::Range,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -997,38 +996,18 @@ impl EditorElement {
                 }
             }
 
-            if let Some(collaboration_hub) = &editor.collaboration_hub {
-                // When following someone, render the local selections in their color.
-                if let Some(leader_id) = editor.leader_id {
-                    match leader_id {
-                        CollaboratorId::PeerId(peer_id) => {
-                            if let Some(collaborator) =
-                                collaboration_hub.collaborators(cx).get(&peer_id)
-                                && let Some(participant_index) = collaboration_hub
-                                    .user_participant_indices(cx)
-                                    .get(&collaborator.user_id)
-                                && let Some((local_selection_style, _)) = selections.first_mut()
-                            {
-                                *local_selection_style = cx
-                                    .theme()
-                                    .players()
-                                    .color_for_participant(participant_index.0);
-                            }
-                        }
-                        CollaboratorId::Agent => {
-                            if let Some((local_selection_style, _)) = selections.first_mut() {
-                                *local_selection_style = cx.theme().players().agent();
-                            }
-                        }
-                    }
-                }
+            // When following the agent, render the local selections in its color.
+            if editor.leader_id == Some(CollaboratorId::Agent)
+                && let Some((local_selection_style, _)) = selections.first_mut()
+            {
+                *local_selection_style = cx.theme().players().agent();
+            }
 
+            if editor.project.is_some() {
                 let mut remote_selections = HashMap::default();
-                for selection in snapshot.remote_selections_in_range(
-                    &(start_anchor..end_anchor),
-                    collaboration_hub.as_ref(),
-                    cx,
-                ) {
+                for selection in
+                    snapshot.remote_selections_in_range(&(start_anchor..end_anchor), cx)
+                {
                     // Don't re-render the leader's selections, since the local selections
                     // match theirs.
                     if Some(selection.collaborator_id) == editor.leader_id {
@@ -1105,19 +1084,14 @@ impl EditorElement {
         let editor = self.editor.read(cx);
         let mut remote_heads = Vec::new();
         let mut skip_local = false;
-        if let Some(collaboration_hub) = &editor.collaboration_hub {
-            for remote_selection in snapshot.remote_selections_in_range(
-                &(Anchor::Min..Anchor::Max),
-                collaboration_hub.deref(),
-                cx,
-            ) {
-                remote_heads.push((
-                    remote_selection.selection.head(),
-                    remote_selection.color.cursor,
-                ));
-                if Some(remote_selection.collaborator_id) == editor.leader_id {
-                    skip_local = true;
-                }
+        for remote_selection in snapshot.remote_selections_in_range(&(Anchor::Min..Anchor::Max), cx)
+        {
+            remote_heads.push((
+                remote_selection.selection.head(),
+                remote_selection.color.cursor,
+            ));
+            if Some(remote_selection.collaborator_id) == editor.leader_id {
+                skip_local = true;
             }
         }
 
@@ -2692,10 +2666,6 @@ impl EditorElement {
         snapshot: &EditorSnapshot,
         cx: &App,
     ) -> Option<(DisplayRow, Option<u32>)> {
-        if !cx.has_flag::<DiffReviewFeatureFlag>() {
-            return None;
-        }
-
         let show_diff_review_button = self.editor.read(cx).show_diff_review_button();
         if !show_diff_review_button {
             return None;

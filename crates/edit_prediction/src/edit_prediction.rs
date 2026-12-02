@@ -1,110 +1,55 @@
-use anyhow::{Context as _, Result, anyhow};
-use client::{Client, EditPredictionUsage, UserStore, global_llm_token, zed_urls};
-use cloud_api_client::LlmApiToken;
-use cloud_api_types::OrganizationId;
-use cloud_llm_client::predict_edits_v3::{
-    PREDICT_EDITS_MODE_HEADER_NAME, PREDICT_EDITS_REQUEST_ID_HEADER_NAME,
-    PREDICT_EDITS_TRIGGER_HEADER_NAME, PredictEditsMode, PredictEditsV3Request,
-    PredictEditsV3Response, RawCompletionRequest, RawCompletionResponse,
-};
-use cloud_llm_client::predict_edits_v4::{PredictEditsV4Request, PredictEditsV4Response};
-use cloud_llm_client::{
-    EditPredictionRejectReason, EditPredictionRejection,
-    MAX_EDIT_PREDICTION_REJECTIONS_PER_REQUEST, MINIMUM_REQUIRED_VERSION_HEADER_NAME,
-    PREFERRED_EXPERIMENT_HEADER_NAME, PredictEditsRequestTrigger, RejectEditPredictionsBodyRef,
-    ZED_VERSION_HEADER_NAME,
-};
+use anyhow::Result;
 use collections::{HashMap, HashSet};
 use copilot::{Copilot, Reinstall};
 use credentials_provider::CredentialsProvider;
-use db::kvp::{Dismissable, KeyValueStore};
 use edit_prediction_context::{RelatedExcerptStore, RelatedExcerptStoreEvent, RelatedFile};
-use edit_prediction_types::EditPredictionRequestTrigger;
-use feature_flags::{FeatureFlag, FeatureFlagAppExt as _, PresenceFlag, register_feature_flag};
-use futures::{
-    AsyncReadExt as _, FutureExt as _, StreamExt as _,
-    channel::mpsc::{self, UnboundedReceiver},
-    select_biased,
-};
-use git::repository::FileHistoryChangedFileSets;
-use gpui::BackgroundExecutor;
-use gpui::TaskExt;
-use gpui::http_client::Url;
+use futures::channel::mpsc;
 use gpui::{
     App, AsyncApp, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity, actions,
-    http_client::{self, AsyncBody, Method},
     prelude::*,
 };
 use heapless::Vec as ArrayVec;
 use language::{
-    Anchor, Buffer, BufferEditSource, BufferSnapshot, EditPredictionPromptFormat,
-    EditPredictionsMode, File, OffsetRangeExt, Point, TextBufferSnapshot, ToOffset, ToPoint,
-    language_settings::all_language_settings,
+    Anchor, Buffer, BufferEditSource, BufferSnapshot, EditPredictionPromptFormat, File,
+    OffsetRangeExt, Point, TextBufferSnapshot, ToOffset, language_settings::all_language_settings,
 };
-use project::{DisableAiSettings, Project, ProjectPath, WorktreeId};
-use release_channel::AppVersion;
-use semver::Version;
-use serde::de::DeserializeOwned;
-use settings::{EditPredictionProvider, Settings as _, SettingsStore, update_settings_file};
+use project::{DisableAiSettings, Project};
+use settings::{EditPredictionProvider, Settings as _};
 use std::collections::{VecDeque, hash_map};
-use std::env;
-use std::rc::Rc;
 use text::{AnchorRangeExt, Edit};
-use workspace::notifications::{
-    NotificationId, show_app_notification, simple_message_notification::MessageNotification,
-};
 use workspace::{AppState, Workspace};
-use zeta_prompt::ContextSource;
-use zeta_prompt::{Zeta2PromptInput, Zeta3PromptInput, ZetaFormat};
 
 use std::mem;
 use std::ops::Range;
 use std::path::Path;
-use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use thiserror::Error;
 use util::{ResultExt as _, rel_path::RelPath};
 
 pub mod cursor_excerpt;
-pub mod example_spec;
 pub mod fim;
-mod license_detection;
 pub mod mercury;
-pub mod metrics;
-pub mod ollama;
-mod onboarding_modal;
 pub mod open_ai_response;
 mod prediction;
 pub mod sweep_prompt;
 
-pub mod udiff;
-
 pub mod open_ai_compatible;
 mod zed_edit_prediction_delegate;
-pub mod zeta;
 
 #[cfg(test)]
 mod edit_prediction_tests;
 
 use crate::cursor_excerpt::expand_context_syntactically_then_linewise;
-pub use crate::example_spec::EditPredictionRating;
-use crate::example_spec::RecentFile;
-use crate::license_detection::LicenseDetectionWatcher;
 use crate::mercury::Mercury;
-pub use crate::metrics::{KeptRateResult, compute_kept_rate};
-use crate::onboarding_modal::ZedPredictModal;
 use crate::prediction::EditPredictionResult;
-pub use crate::prediction::{EditPrediction, EditPredictionId, EditPredictionInputs};
+pub use crate::prediction::{EditPrediction, EditPredictionId, EditPredictionRejectReason};
 pub use language_model::ApiKeyState;
 pub use zed_edit_prediction_delegate::ZedEditPredictionDelegate;
 
 actions!(
     edit_prediction,
     [
-        /// Resets the edit prediction onboarding state.
-        ResetOnboarding,
         /// Clears the edit prediction history.
         ClearHistory,
     ]
@@ -112,90 +57,37 @@ actions!(
 
 /// Maximum number of events to track.
 const EVENT_COUNT_MAX: usize = 10;
-const RECENT_PATH_COUNT_MAX: usize = 20;
 const CHANGE_GROUPING_LINE_SPAN: u32 = 8;
 const EDIT_HISTORY_DIFF_SIZE_LIMIT: usize = 2048 * 3; // ~2048 tokens or ~50% of typical prompt budget
 const COLLABORATOR_EDIT_LOCALITY_CONTEXT_TOKENS: usize = 512;
-const GIT_CHANGED_FILE_SETS_COMMIT_LIMIT: usize = 100;
 const LAST_CHANGE_GROUPING_TIME: Duration = Duration::from_secs(1);
-const ZED_PREDICT_DATA_COLLECTION_CHOICE: &str = "zed_predict_data_collection_choice";
-const REJECT_REQUEST_DEBOUNCE: Duration = Duration::from_secs(15);
-const REQUEST_TIMEOUT_BACKOFF: Duration = Duration::from_secs(10);
-
-pub struct EditPredictionJumpsFeatureFlag;
-
-impl FeatureFlag for EditPredictionJumpsFeatureFlag {
-    const NAME: &'static str = "edit_prediction_jumps";
-    type Value = PresenceFlag;
-
-    fn enabled_for_staff() -> bool {
-        false
-    }
-}
-register_feature_flag!(EditPredictionJumpsFeatureFlag);
-
 #[derive(Clone)]
 struct EditPredictionStoreGlobal(Entity<EditPredictionStore>);
 
 impl Global for EditPredictionStoreGlobal {}
 
-/// Configuration for using the raw Zeta2 endpoint.
-/// When set, the client uses the raw endpoint and constructs the prompt itself.
-/// The version is also used as the Baseten environment name (lowercased).
-#[derive(Clone)]
-pub struct Zeta2RawConfig {
-    pub model_id: Option<String>,
-    pub environment: Option<String>,
-    pub format: ZetaFormat,
-}
-
 pub struct EditPredictionStore {
-    client: Arc<Client>,
-    user_store: Entity<UserStore>,
-    llm_token: LlmApiToken,
-    _fetch_experiments_task: Task<()>,
-    _user_store_subscription: gpui::Subscription,
     projects: HashMap<EntityId, ProjectState>,
-    update_required: bool,
     edit_prediction_model: EditPredictionModel,
-    zeta2_raw_config: Option<Zeta2RawConfig>,
-    request_backoff_until: Option<Instant>,
-    preferred_experiment: Option<String>,
-    available_experiments: Vec<String>,
     pub mercury: Mercury,
-    reject_predictions_tx: mpsc::UnboundedSender<EditPredictionRejectionPayload>,
-    rateable_predictions: VecDeque<EditPrediction>,
     credentials_provider: Arc<dyn CredentialsProvider>,
-}
-
-pub(crate) struct EditPredictionRejectionPayload {
-    rejection: EditPredictionRejection,
-    organization_id: Option<OrganizationId>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum EditPredictionModel {
-    Zeta,
     Fim { format: EditPredictionPromptFormat },
     SweepPrompt,
     Mercury,
 }
 
 pub struct EditPredictionModelInput {
-    project: Entity<Project>,
     buffer: Entity<Buffer>,
     snapshot: BufferSnapshot,
     position: Anchor,
     events: Vec<Arc<zeta_prompt::Event>>,
     stored_events: Vec<StoredEvent>,
     related_files: Vec<RelatedFile>,
-    editable_context: Option<Task<anyhow::Result<Vec<RelatedFile>>>>,
-    mode: PredictEditsMode,
-    trigger: PredictEditsRequestTrigger,
-    diagnostic_search_range: Range<Point>,
     debug_tx: Option<mpsc::UnboundedSender<DebugEvent>>,
-    is_open_source: bool,
-    allow_jump: bool,
 }
 
 #[derive(Debug)]
@@ -240,12 +132,6 @@ pub struct StoredEvent {
     pub old_snapshot: TextBufferSnapshot,
     pub new_snapshot_version: clock::Global,
     pub total_edit_range: Range<Anchor>,
-    pub(crate) file_context: Option<Entity<StoredFileContext>>,
-}
-
-pub(crate) struct StoredFileContext {
-    pub(crate) git_changed_file_sets: Option<Arc<FileHistoryChangedFileSets>>,
-    pub(crate) git_changed_file_sets_task: Option<Task<()>>,
 }
 
 impl StoredEvent {
@@ -324,24 +210,10 @@ fn lines_between_ranges(left: &Range<Point>, right: &Range<Point>) -> u32 {
     0
 }
 
-fn push_recent_file(files: &mut VecDeque<RecentFile>, mut file: RecentFile) {
-    if let Some(ix) = files.iter().position(|probe| probe.path == file.path)
-        && let Some(previous) = files.remove(ix)
-        && file.cursor_position.is_none()
-    {
-        file.cursor_position = previous.cursor_position;
-    }
-    files.push_front(file);
-    files.truncate(RECENT_PATH_COUNT_MAX);
-}
-
 struct ProjectState {
     events: VecDeque<StoredEvent>,
     last_event: Option<LastEvent>,
-    recently_viewed_files: VecDeque<RecentFile>,
-    recently_opened_files: VecDeque<RecentFile>,
     registered_buffers: HashMap<gpui::EntityId, RegisteredBuffer>,
-    file_contexts: HashMap<ProjectPath, WeakEntity<StoredFileContext>>,
     current_prediction: Option<CurrentEditPrediction>,
     last_edit_source: Option<BufferEditSource>,
     next_pending_prediction_id: usize,
@@ -350,7 +222,6 @@ struct ProjectState {
     last_edit_prediction_refresh: Option<(EntityId, Instant)>,
     cancelled_predictions: HashSet<usize>,
     context: Entity<RelatedExcerptStore>,
-    license_detection_watchers: HashMap<WorktreeId, Rc<LicenseDetectionWatcher>>,
     _subscriptions: [gpui::Subscription; 2],
     copilot: Option<Entity<Copilot>>,
 }
@@ -362,41 +233,20 @@ impl ProjectState {
             .cloned()
             .chain(self.last_event.as_ref().iter().flat_map(|event| {
                 let (one, two) = event.split_by_pause();
-                let one = one.finalize(&self.license_detection_watchers, cx);
-                let two = two.and_then(|two| two.finalize(&self.license_detection_watchers, cx));
+                let one = one.finalize(cx);
+                let two = two.and_then(|two| two.finalize(cx));
                 one.into_iter().chain(two)
             }))
             .collect()
     }
 
-    fn cancel_pending_prediction(
-        &mut self,
-        pending_prediction: PendingPrediction,
-        cx: &mut Context<EditPredictionStore>,
-    ) {
+    fn cancel_pending_prediction(&mut self, pending_prediction: PendingPrediction) {
         self.cancelled_predictions.insert(pending_prediction.id);
 
         if pending_prediction.drop_on_cancel {
             drop(pending_prediction.task);
         } else {
-            cx.spawn(async move |this, cx| {
-                let Some((prediction_id, model_version)) = pending_prediction.task.await else {
-                    return;
-                };
-
-                this.update(cx, |this, cx| {
-                    this.reject_prediction(
-                        prediction_id,
-                        EditPredictionRejectReason::Canceled,
-                        false,
-                        model_version,
-                        None,
-                        cx,
-                    );
-                })
-                .ok();
-            })
-            .detach()
+            pending_prediction.task.detach();
         }
     }
 
@@ -412,45 +262,11 @@ impl ProjectState {
         Some((active_buffer, registered_buffer.last_position))
     }
 
-    fn file_context_for_path(
-        &mut self,
-        path: ProjectPath,
-        cx: &mut Context<EditPredictionStore>,
-    ) -> Entity<StoredFileContext> {
-        if let Some(context) = self
-            .file_contexts
-            .get_mut(&path)
-            .and_then(|entry| entry.upgrade())
-        {
-            context
-        } else {
-            let context = cx.new(|_| StoredFileContext {
-                git_changed_file_sets: None,
-                git_changed_file_sets_task: None,
-            });
-            self.file_contexts.insert(path, context.downgrade());
-            context
-        }
-    }
-
-    fn update_recent_file_cursor(&mut self, path: &Path, cursor_position: usize) {
-        for file in &mut self.recently_opened_files {
-            if file.path.as_ref() == path && file.cursor_position.is_none() {
-                file.cursor_position = Some(cursor_position);
-            }
-        }
-        for file in &mut self.recently_viewed_files {
-            if file.path.as_ref() == path {
-                file.cursor_position = Some(cursor_position);
-            }
-        }
-    }
-
     fn finalize_last_event(&mut self, cx: &mut Context<EditPredictionStore>) {
         let Some(last_event) = self.last_event.take() else {
             return;
         };
-        let event = last_event.finalize(&self.license_detection_watchers, cx);
+        let event = last_event.finalize(cx);
 
         let Some(event) = event else {
             return;
@@ -473,7 +289,6 @@ struct CurrentEditPrediction {
     pub prediction: EditPrediction,
     pub was_shown: bool,
     pub shown_with: Option<edit_prediction_types::SuggestionDisplayType>,
-    pub e2e_latency: std::time::Duration,
 }
 
 impl CurrentEditPrediction {
@@ -513,14 +328,12 @@ impl CurrentEditPrediction {
     }
 }
 
-const DIAGNOSTIC_LINES_RANGE: u32 = 20;
-
 #[derive(Debug)]
 struct PendingPrediction {
     id: usize,
-    task: Task<Option<(EditPredictionId, Option<String>)>>,
+    task: Task<()>,
     /// If true, the task is dropped immediately on cancel (cancelling the HTTP request).
-    /// If false, the task is awaited to completion so rejection can be reported.
+    /// If false, the request is left to finish and its result is ignored.
     drop_on_cancel: bool,
 }
 
@@ -562,28 +375,12 @@ struct LastEvent {
     predicted: bool,
     snapshot_after_last_editing_pause: Option<TextBufferSnapshot>,
     last_edit_time: Option<Instant>,
-    file_context: Option<Entity<StoredFileContext>>,
 }
 
 impl LastEvent {
-    pub fn finalize(
-        &self,
-        license_detection_watchers: &HashMap<WorktreeId, Rc<LicenseDetectionWatcher>>,
-        cx: &App,
-    ) -> Option<StoredEvent> {
+    pub fn finalize(&self, cx: &App) -> Option<StoredEvent> {
         let path = buffer_path_with_id_fallback(self.new_file.as_ref(), &self.new_snapshot, cx);
         let old_path = buffer_path_with_id_fallback(self.old_file.as_ref(), &self.old_snapshot, cx);
-
-        let in_open_source_repo =
-            [self.new_file.as_ref(), self.old_file.as_ref()]
-                .iter()
-                .all(|file| {
-                    file.is_some_and(|file| {
-                        license_detection_watchers
-                            .get(&file.worktree_id(cx))
-                            .is_some_and(|watcher| watcher.is_project_open_source())
-                    })
-                });
 
         let (diff, old_range, new_range) = compute_diff_between_snapshots_in_range(
             &self.old_snapshot,
@@ -601,14 +398,12 @@ impl LastEvent {
                     diff,
                     old_range,
                     new_range: new_range.clone(),
-                    in_open_source_repo,
                     predicted: self.predicted,
                 }),
                 old_snapshot: self.old_snapshot.clone(),
                 new_snapshot_version: self.new_snapshot.version.clone(),
                 total_edit_range: self.new_snapshot.anchor_before(new_range.start)
                     ..self.new_snapshot.anchor_before(new_range.end),
-                file_context: self.file_context.clone(),
             })
         }
     }
@@ -787,271 +582,43 @@ pub(crate) fn buffer_path_with_id_fallback(
     path.as_std_path().into()
 }
 
-fn predict_edits_request_trigger_from_editor_trigger(
-    trigger: EditPredictionRequestTrigger,
-) -> PredictEditsRequestTrigger {
-    match trigger {
-        EditPredictionRequestTrigger::DiagnosticNavigation => {
-            PredictEditsRequestTrigger::DiagnosticNavigation
-        }
-        EditPredictionRequestTrigger::Explicit => PredictEditsRequestTrigger::Explicit,
-        EditPredictionRequestTrigger::BufferEdit => PredictEditsRequestTrigger::BufferEdit,
-        EditPredictionRequestTrigger::LSPCompletionAccepted => {
-            PredictEditsRequestTrigger::LSPCompletionAccepted
-        }
-        EditPredictionRequestTrigger::PredictionAccepted => {
-            PredictEditsRequestTrigger::PredictionAccepted
-        }
-        EditPredictionRequestTrigger::PredictionPartiallyAccepted => {
-            PredictEditsRequestTrigger::PredictionPartiallyAccepted
-        }
-        EditPredictionRequestTrigger::EditorCreated => PredictEditsRequestTrigger::EditorCreated,
-        EditPredictionRequestTrigger::ProviderChanged => {
-            PredictEditsRequestTrigger::ProviderChanged
-        }
-        EditPredictionRequestTrigger::UserInfoChanged => {
-            PredictEditsRequestTrigger::UserInfoChanged
-        }
-        EditPredictionRequestTrigger::VimModeChanged => PredictEditsRequestTrigger::VimModeChanged,
-        EditPredictionRequestTrigger::SettingsChanged => {
-            PredictEditsRequestTrigger::SettingsChanged
-        }
-        EditPredictionRequestTrigger::Other => PredictEditsRequestTrigger::Other,
-    }
-}
-
 impl EditPredictionStore {
     pub fn try_global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<EditPredictionStoreGlobal>()
             .map(|global| global.0.clone())
     }
 
-    pub fn global(
-        client: &Arc<Client>,
-        user_store: &Entity<UserStore>,
-        cx: &mut App,
-    ) -> Entity<Self> {
+    pub fn global(cx: &mut App) -> Entity<Self> {
         cx.try_global::<EditPredictionStoreGlobal>()
             .map(|global| global.0.clone())
             .unwrap_or_else(|| {
-                let ep_store = cx.new(|cx| Self::new(client.clone(), user_store.clone(), cx));
+                let ep_store = cx.new(Self::new);
                 cx.set_global(EditPredictionStoreGlobal(ep_store.clone()));
                 ep_store
             })
     }
 
-    pub fn new(client: Arc<Client>, user_store: Entity<UserStore>, cx: &mut Context<Self>) -> Self {
-        let llm_token = global_llm_token(cx);
-
-        let (reject_tx, reject_rx) = mpsc::unbounded();
-        cx.background_spawn({
-            let client = client.clone();
-            let llm_token = llm_token.clone();
-            let app_version = AppVersion::global(cx);
-            let background_executor = cx.background_executor().clone();
-            async move {
-                Self::handle_rejected_predictions(
-                    reject_rx,
-                    client,
-                    llm_token,
-                    app_version,
-                    background_executor,
-                )
-                .await
-            }
-        })
-        .detach();
-
-        let mut current_user = user_store.read(cx).watch_current_user();
-        let fetch_experiments_task = cx.spawn(async move |this, cx| {
-            while current_user.borrow().is_none() {
-                current_user.next().await;
-            }
-
-            this.update(cx, |this, cx| {
-                if cx.is_staff() {
-                    this.refresh_available_experiments(cx);
-                }
-            })
-            .log_err();
-        });
-
-        let user_store_subscription = cx.subscribe(&user_store, |_, user_store, event, cx| {
-            if let client::user::Event::PrivateUserInfoUpdated = event {
-                show_free_plan_edit_predictions_ended_notice_once(&user_store, cx);
-            }
-        });
-
-        let credentials_provider = zed_credentials_provider::global(cx);
-
-        let this = Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
             projects: HashMap::default(),
-            client,
-            user_store,
-            llm_token,
-            _fetch_experiments_task: fetch_experiments_task,
-            _user_store_subscription: user_store_subscription,
-            update_required: false,
-            edit_prediction_model: EditPredictionModel::Zeta,
-            zeta2_raw_config: Self::zeta2_raw_config_from_env(),
-            request_backoff_until: None,
-            preferred_experiment: None,
-            available_experiments: Vec::new(),
+            edit_prediction_model: EditPredictionModel::Mercury,
             mercury: Mercury::new(cx),
-
-            reject_predictions_tx: reject_tx,
-            rateable_predictions: Default::default(),
-
-            credentials_provider,
-        };
-
-        this
-    }
-
-    fn zeta2_raw_config_from_env() -> Option<Zeta2RawConfig> {
-        let version_str = env::var("ZED_ZETA_FORMAT").ok()?;
-        let format = ZetaFormat::parse(&version_str).ok()?;
-        let model_id = env::var("ZED_ZETA_MODEL").ok();
-        let environment = env::var("ZED_ZETA_ENVIRONMENT").ok();
-        Some(Zeta2RawConfig {
-            model_id,
-            environment,
-            format,
-        })
+            credentials_provider: zed_credentials_provider::global(cx),
+        }
     }
 
     pub fn set_edit_prediction_model(&mut self, model: EditPredictionModel) {
         self.edit_prediction_model = model;
     }
 
-    pub fn set_zeta2_raw_config(&mut self, config: Zeta2RawConfig) {
-        self.zeta2_raw_config = Some(config);
-    }
-
-    pub fn zeta2_raw_config(&self) -> Option<&Zeta2RawConfig> {
-        self.zeta2_raw_config.as_ref()
-    }
-
-    pub(crate) fn back_off_requests_after_timeout(&mut self, cx: &mut Context<Self>) {
-        self.request_backoff_until = Some(cx.background_executor().now() + REQUEST_TIMEOUT_BACKOFF);
-        log::info!(
-            "Backing off edit prediction requests for {:?} after Cloud timeout",
-            REQUEST_TIMEOUT_BACKOFF
-        );
-    }
-
-    fn request_backoff_active(&mut self, cx: &App) -> bool {
-        let Some(backoff_until) = self.request_backoff_until else {
-            return false;
-        };
-
-        if cx.background_executor().now() < backoff_until {
-            true
-        } else {
-            self.request_backoff_until = None;
-            false
-        }
-    }
-
-    pub fn preferred_experiment(&self) -> Option<&str> {
-        self.preferred_experiment.as_deref()
-    }
-
-    pub fn set_preferred_experiment(&mut self, experiment: Option<String>) {
-        self.preferred_experiment = experiment;
-    }
-
-    pub fn available_experiments(&self) -> &[String] {
-        &self.available_experiments
-    }
-
-    pub fn active_experiment(&self) -> Option<&str> {
-        self.preferred_experiment.as_deref().or_else(|| {
-            self.rateable_predictions
-                .iter()
-                .find_map(|p| p.model_version.as_ref())
-                .and_then(|model_version| model_version.strip_prefix("zeta2:"))
-        })
-    }
-
-    pub fn refresh_available_experiments(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let llm_token = self.llm_token.clone();
-        let app_version = AppVersion::global(cx);
-        let is_jumps_api = cx.has_flag::<EditPredictionJumpsFeatureFlag>();
-        let organization_id = self
-            .user_store
-            .read(cx)
-            .current_organization()
-            .map(|organization| organization.id.clone());
-
-        cx.spawn(async move |this, cx| {
-            let experiments = cx
-                .background_spawn(async move {
-                    let organization_id =
-                        organization_id.ok_or_else(|| anyhow!("No organization selected."))?;
-                    let url = client.http_client().build_zed_llm_url(
-                        "/edit_prediction_experiments",
-                        &[("is_jumps_api", if is_jumps_api { "true" } else { "false" })],
-                    )?;
-                    let mut response = client
-                        .authenticated_llm_request(&llm_token, organization_id, |token| {
-                            Ok(http_client::Request::builder()
-                                .method(Method::GET)
-                                .uri(url.as_ref())
-                                .header("Authorization", format!("Bearer {token}"))
-                                .header(ZED_VERSION_HEADER_NAME, app_version.to_string())
-                                .body(Default::default())?)
-                        })
-                        .await?;
-                    if response.status().is_success() {
-                        let mut body = Vec::new();
-                        response.body_mut().read_to_end(&mut body).await?;
-                        let experiments: Vec<String> = serde_json::from_slice(&body)?;
-                        Ok(experiments)
-                    } else {
-                        let mut body = String::new();
-                        response.body_mut().read_to_string(&mut body).await?;
-                        anyhow::bail!(
-                            "Failed to fetch experiments: {:?}\nBody: {}",
-                            response.status(),
-                            body
-                        );
-                    }
-                })
-                .await?;
-            this.update(cx, |this, cx| {
-                this.available_experiments = experiments;
-                cx.notify();
-            })?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
-    }
-
-    pub fn icons(&self, cx: &App) -> edit_prediction_types::EditPredictionIconSet {
+    pub fn icons(&self) -> edit_prediction_types::EditPredictionIconSet {
         use ui::IconName;
         match self.edit_prediction_model {
             EditPredictionModel::Mercury => {
                 edit_prediction_types::EditPredictionIconSet::new(IconName::Inception)
             }
-            EditPredictionModel::Zeta => {
-                edit_prediction_types::EditPredictionIconSet::new(IconName::ZedPredict)
-                    .with_disabled(IconName::ZedPredictDisabled)
-                    .with_up(IconName::ZedPredictUp)
-                    .with_down(IconName::ZedPredictDown)
-                    .with_error(IconName::ZedPredictError)
-            }
             EditPredictionModel::Fim { .. } | EditPredictionModel::SweepPrompt => {
-                let settings = &all_language_settings(None, cx).edit_predictions;
-                match settings.provider {
-                    EditPredictionProvider::Ollama => {
-                        edit_prediction_types::EditPredictionIconSet::new(IconName::AiOllama)
-                    }
-                    _ => {
-                        edit_prediction_types::EditPredictionIconSet::new(IconName::AiOpenAiCompat)
-                    }
-                }
+                edit_prediction_types::EditPredictionIconSet::new(IconName::AiOpenAiCompat)
             }
         }
     }
@@ -1092,13 +659,7 @@ impl EditPredictionStore {
                 project_state.context.update(cx, |context, cx| {
                     context
                         .related_files_with_buffers(cx)
-                        .map(|(mut related_file, buffer)| {
-                            related_file.in_open_source_repo = buffer
-                                .read(cx)
-                                .file()
-                                .map_or(false, |file| self.is_file_open_source(&project, file, cx));
-                            related_file
-                        })
+                        .map(|(related_file, _)| related_file)
                         .collect()
                 })
             })
@@ -1155,14 +716,6 @@ impl EditPredictionStore {
             .unwrap_or_default()
     }
 
-    pub fn usage(&self, cx: &App) -> Option<EditPredictionUsage> {
-        if matches!(self.edit_prediction_model, EditPredictionModel::Zeta) {
-            self.user_store.read(cx).edit_prediction_usage()
-        } else {
-            None
-        }
-    }
-
     pub fn register_project(&mut self, project: &Entity<Project>, cx: &mut Context<Self>) {
         self.get_or_init_project(project, cx);
     }
@@ -1173,76 +726,8 @@ impl EditPredictionStore {
         project: &Entity<Project>,
         cx: &mut Context<Self>,
     ) {
-        let opened_path = buffer
-            .read(cx)
-            .file()
-            .map(|file| ProjectPath::from_file(file.as_ref(), cx));
         let project_state = self.get_or_init_project(project, cx);
-        if let Some(path) = opened_path {
-            push_recent_file(
-                &mut project_state.recently_opened_files,
-                RecentFile {
-                    path: path.path.as_std_path().into(),
-                    cursor_position: None,
-                },
-            );
-        }
         Self::register_buffer_impl(project_state, buffer, project, cx);
-    }
-
-    fn ensure_git_changed_file_sets_loading(
-        file_context: &Entity<StoredFileContext>,
-        project: &Entity<Project>,
-        project_path: &ProjectPath,
-        cx: &mut Context<Self>,
-    ) {
-        let should_start = file_context.update(cx, |file_context, _| {
-            file_context.git_changed_file_sets.is_none()
-                && file_context.git_changed_file_sets_task.is_none()
-        });
-        if !should_start {
-            return;
-        }
-
-        let Some((repository, repo_path)) = project
-            .read(cx)
-            .git_store()
-            .read(cx)
-            .repository_and_path_for_project_path(project_path, cx)
-        else {
-            file_context.update(cx, |file_context, _| {
-                file_context.git_changed_file_sets = Some(Arc::default());
-            });
-            return;
-        };
-
-        let receiver = repository.update(cx, |repository, _| {
-            repository
-                .file_history_changed_files(vec![repo_path], GIT_CHANGED_FILE_SETS_COMMIT_LIMIT)
-        });
-        let task = cx.spawn({
-            let file_context = file_context.downgrade();
-            async move |_, cx| {
-                let result = receiver.await;
-                let Some(file_context) = file_context.upgrade() else {
-                    return;
-                };
-                file_context.update(cx, |file_context, _| {
-                    file_context.git_changed_file_sets = result
-                        .context("failed to receive git changed file sets")
-                        .flatten()
-                        .log_with_level(log::Level::Trace)
-                        .map(|mut file_sets| file_sets.pop().unwrap_or_default())
-                        .context("failed to load git changed file sets")
-                        .map(Arc::new)
-                        .log_err();
-                    file_context.git_changed_file_sets_task = None;
-                });
-            }
-        });
-        file_context.update(cx, |file_context, _| {
-            file_context.git_changed_file_sets_task = Some(task);
-        });
     }
 
     fn get_or_init_project(
@@ -1264,18 +749,14 @@ impl EditPredictionStore {
                 },
                 events: VecDeque::new(),
                 last_event: None,
-                recently_viewed_files: VecDeque::new(),
-                recently_opened_files: VecDeque::new(),
                 debug_tx: None,
                 registered_buffers: HashMap::default(),
-                file_contexts: HashMap::default(),
                 current_prediction: None,
                 last_edit_source: None,
                 cancelled_predictions: HashSet::default(),
                 pending_predictions: ArrayVec::new(),
                 next_pending_prediction_id: 0,
                 last_edit_prediction_refresh: None,
-                license_detection_watchers: HashMap::default(),
                 _subscriptions: [
                     cx.subscribe(&project, Self::handle_project_event),
                     cx.observe_release(&project, move |this, _, cx| {
@@ -1285,10 +766,6 @@ impl EditPredictionStore {
                 ],
                 copilot: None,
             })
-    }
-
-    pub fn remove_project(&mut self, project: &Entity<Project>) {
-        self.projects.remove(&project.entity_id());
     }
 
     fn handle_excerpt_store_event(
@@ -1370,38 +847,8 @@ impl EditPredictionStore {
         if !is_ep_store_provider(all_language_settings(None, cx).edit_predictions.provider) {
             return;
         }
-        // TODO [zeta2] init with recent paths
-        match event {
-            project::Event::BufferEdited { source } => {
-                self.get_or_init_project(&project, cx).last_edit_source = Some(*source);
-            }
-            project::Event::ActiveEntryChanged(Some(active_entry_id)) => {
-                let Some(project_state) = self.projects.get_mut(&project.entity_id()) else {
-                    return;
-                };
-                let path = project.read(cx).path_for_entry(*active_entry_id, cx);
-                if let Some(path) = path {
-                    let cursor_position = project
-                        .read(cx)
-                        .buffer_store()
-                        .read(cx)
-                        .get_by_path(&path)
-                        .and_then(|buffer| {
-                            let position = project_state
-                                .registered_buffers
-                                .get(&buffer.entity_id())?
-                                .last_position?;
-                            Some(position.to_offset(&buffer.read(cx).snapshot()))
-                        });
-
-                    let recent_file = RecentFile {
-                        path: path.path.as_std_path().into(),
-                        cursor_position,
-                    };
-                    push_recent_file(&mut project_state.recently_viewed_files, recent_file);
-                }
-            }
-            _ => (),
+        if let project::Event::BufferEdited { source } = event {
+            self.get_or_init_project(&project, cx).last_edit_source = Some(*source);
         }
     }
 
@@ -1412,29 +859,6 @@ impl EditPredictionStore {
         cx: &mut Context<Self>,
     ) -> &'a mut RegisteredBuffer {
         let buffer_id = buffer.entity_id();
-
-        if let Some(file) = buffer.read(cx).file() {
-            let worktree_id = file.worktree_id(cx);
-            if let Some(worktree) = project.read(cx).worktree_for_id(worktree_id, cx) {
-                project_state
-                    .license_detection_watchers
-                    .entry(worktree_id)
-                    .or_insert_with(|| {
-                        let project_entity_id = project.entity_id();
-                        cx.observe_release(&worktree, move |this, _worktree, _cx| {
-                            let Some(project_state) = this.projects.get_mut(&project_entity_id)
-                            else {
-                                return;
-                            };
-                            project_state
-                                .license_detection_watchers
-                                .remove(&worktree_id);
-                        })
-                        .detach();
-                        Rc::new(LicenseDetectionWatcher::new(&worktree, cx))
-                    });
-            }
-        }
 
         match project_state.registered_buffers.entry(buffer_id) {
             hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -1586,13 +1010,6 @@ impl EditPredictionStore {
             &edit_range,
         );
 
-        let file_context = new_file.as_ref().map(|file| {
-            let project_path = ProjectPath::from_file(file.as_ref(), cx);
-            let file_context = project_state.file_context_for_path(project_path.clone(), cx);
-            Self::ensure_git_changed_file_sets_loading(&file_context, project, &project_path, cx);
-            file_context
-        });
-
         project_state.last_event = Some(LastEvent {
             old_file,
             new_file,
@@ -1604,7 +1021,6 @@ impl EditPredictionStore {
             predicted: is_predicted,
             snapshot_after_last_editing_pause: None,
             last_edit_time: Some(now),
-            file_context,
         });
     }
 
@@ -1616,18 +1032,12 @@ impl EditPredictionStore {
         cx: &App,
     ) -> Option<BufferEditPrediction<'_>> {
         let project_state = self.projects.get_mut(&project.entity_id())?;
-        if let Some(position) = position {
-            let snapshot = buffer.read(cx).snapshot();
-            let cursor_position = position.to_offset(&snapshot);
-            if let Some(file) = snapshot.file() {
-                project_state.update_recent_file_cursor(file.path().as_std_path(), cursor_position);
-            }
-            if let Some(buffer) = project_state
+        if let Some(position) = position
+            && let Some(buffer) = project_state
                 .registered_buffers
                 .get_mut(&buffer.entity_id())
-            {
-                buffer.last_position = Some(position);
-            }
+        {
+            buffer.last_position = Some(position);
         }
 
         let CurrentEditPrediction {
@@ -1668,90 +1078,15 @@ impl EditPredictionStore {
         };
 
         for pending_prediction in mem::take(&mut project_state.pending_predictions) {
-            project_state.cancel_pending_prediction(pending_prediction, cx);
+            project_state.cancel_pending_prediction(pending_prediction);
         }
 
-        match self.edit_prediction_model {
-            EditPredictionModel::Mercury => {
-                mercury::edit_prediction_accepted(
-                    current_prediction.prediction.id,
-                    self.client.http_client(),
-                    cx,
-                );
-            }
-            EditPredictionModel::Zeta => {
-                let is_cloud = !matches!(
-                    all_language_settings(None, cx).edit_predictions.provider,
-                    EditPredictionProvider::Ollama | EditPredictionProvider::OpenAiCompatibleApi
-                );
-                if is_cloud {
-                    zeta::edit_prediction_accepted(self, current_prediction, cx)
-                }
-            }
-            EditPredictionModel::Fim { .. } | EditPredictionModel::SweepPrompt => {}
-        }
-    }
-
-    async fn handle_rejected_predictions(
-        rx: UnboundedReceiver<EditPredictionRejectionPayload>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        app_version: Version,
-        background_executor: BackgroundExecutor,
-    ) {
-        let mut rx = std::pin::pin!(rx.peekable());
-        let mut batched = Vec::new();
-
-        while let Some(EditPredictionRejectionPayload {
-            rejection,
-            organization_id,
-        }) = rx.next().await
-        {
-            batched.push(rejection);
-
-            if batched.len() < MAX_EDIT_PREDICTION_REJECTIONS_PER_REQUEST / 2 {
-                select_biased! {
-                    next = rx.as_mut().peek().fuse() => {
-                        if next.is_some() {
-                            continue;
-                        }
-                    }
-                    () = background_executor.timer(REJECT_REQUEST_DEBOUNCE).fuse() => {},
-                }
-            }
-
-            let url = client
-                .http_client()
-                .build_zed_llm_url("/predict_edits/reject", &[])
-                .unwrap();
-
-            let flush_count = batched
-                .len()
-                // in case items have accumulated after failure
-                .min(MAX_EDIT_PREDICTION_REJECTIONS_PER_REQUEST);
-            let start = batched.len() - flush_count;
-
-            let body = RejectEditPredictionsBodyRef {
-                rejections: &batched[start..],
-            };
-
-            let result = Self::send_api_request::<()>(
-                |builder| {
-                    let req = builder
-                        .uri(url.as_ref())
-                        .body(serde_json::to_string(&body)?.into());
-                    anyhow::Ok(req?)
-                },
-                client.clone(),
-                llm_token.clone(),
-                organization_id,
-                app_version.clone(),
-            )
-            .await;
-
-            if result.log_err().is_some() {
-                batched.drain(start..);
-            }
+        if self.edit_prediction_model == EditPredictionModel::Mercury {
+            mercury::edit_prediction_accepted(
+                current_prediction.prediction.id,
+                cx.http_client(),
+                cx,
+            );
         }
     }
 
@@ -1764,15 +1099,7 @@ impl EditPredictionStore {
         if let Some(project_state) = self.projects.get_mut(&project.entity_id()) {
             project_state.pending_predictions.clear();
             if let Some(prediction) = project_state.current_prediction.take() {
-                let model_version = prediction.prediction.model_version.clone();
-                self.reject_prediction(
-                    prediction.prediction.id,
-                    reason,
-                    prediction.was_shown,
-                    model_version,
-                    Some(prediction.e2e_latency),
-                    cx,
-                );
+                self.reject_prediction(prediction.prediction.id, reason, prediction.was_shown, cx);
             }
         };
     }
@@ -1803,12 +1130,6 @@ impl EditPredictionStore {
         if is_first_non_jump_show {
             current_prediction.was_shown = true;
         }
-
-        if is_first_non_jump_show {
-            self.rateable_predictions
-                .push_front(current_prediction.prediction.clone());
-            self.rateable_predictions.truncate(50);
-        }
     }
 
     fn reject_prediction(
@@ -1816,48 +1137,16 @@ impl EditPredictionStore {
         prediction_id: EditPredictionId,
         reason: EditPredictionRejectReason,
         was_shown: bool,
-        model_version: Option<String>,
-        e2e_latency: Option<std::time::Duration>,
         cx: &App,
     ) {
-        match self.edit_prediction_model {
-            EditPredictionModel::Zeta => {
-                let is_cloud = !matches!(
-                    all_language_settings(None, cx).edit_predictions.provider,
-                    EditPredictionProvider::Ollama | EditPredictionProvider::OpenAiCompatibleApi
-                );
-
-                if is_cloud {
-                    let organization_id = self
-                        .user_store
-                        .read(cx)
-                        .current_organization()
-                        .map(|organization| organization.id.clone());
-
-                    self.reject_predictions_tx
-                        .unbounded_send(EditPredictionRejectionPayload {
-                            rejection: EditPredictionRejection {
-                                request_id: prediction_id.to_string(),
-                                reason,
-                                was_shown,
-                                model_version,
-                                e2e_latency_ms: e2e_latency.map(|latency| latency.as_millis()),
-                            },
-                            organization_id,
-                        })
-                        .log_err();
-                }
-            }
-            EditPredictionModel::Mercury => {
-                mercury::edit_prediction_rejected(
-                    prediction_id,
-                    was_shown,
-                    reason,
-                    self.client.http_client(),
-                    cx,
-                );
-            }
-            EditPredictionModel::SweepPrompt | EditPredictionModel::Fim { .. } => {}
+        if self.edit_prediction_model == EditPredictionModel::Mercury {
+            mercury::edit_prediction_rejected(
+                prediction_id,
+                was_shown,
+                reason,
+                cx.http_client(),
+                cx,
+            );
         }
     }
 
@@ -1873,14 +1162,11 @@ impl EditPredictionStore {
         buffer: Entity<Buffer>,
         position: language::Anchor,
         debounce_duration: Duration,
-        trigger: EditPredictionRequestTrigger,
         cx: &mut Context<Self>,
     ) {
         if currently_following(&project, cx) {
             return;
         }
-
-        let trigger = predict_edits_request_trigger_from_editor_trigger(trigger);
 
         self.queue_prediction_refresh(
             project.clone(),
@@ -1894,7 +1180,6 @@ impl EditPredictionStore {
                             project.clone(),
                             buffer.clone(),
                             position,
-                            trigger,
                             cx,
                         )
                     })
@@ -1937,10 +1222,7 @@ fn currently_following(project: &Entity<Project>, cx: &App) -> bool {
 
 fn is_ep_store_provider(provider: EditPredictionProvider) -> bool {
     match provider {
-        EditPredictionProvider::Zed
-        | EditPredictionProvider::Mercury
-        | EditPredictionProvider::Ollama
-        | EditPredictionProvider::OpenAiCompatibleApi => true,
+        EditPredictionProvider::Mercury | EditPredictionProvider::OpenAiCompatibleApi => true,
         EditPredictionProvider::None
         | EditPredictionProvider::Copilot
         | EditPredictionProvider::Codestral => false,
@@ -1962,8 +1244,7 @@ impl EditPredictionStore {
     ) {
         let (needs_acceptance_tracking, max_pending_predictions) =
             match all_language_settings(None, cx).edit_predictions.provider {
-                EditPredictionProvider::Zed | EditPredictionProvider::Mercury => (true, 2),
-                EditPredictionProvider::Ollama => (false, 1),
+                EditPredictionProvider::Mercury => (true, 2),
                 EditPredictionProvider::OpenAiCompatibleApi => (false, 2),
                 EditPredictionProvider::None
                 | EditPredictionProvider::Copilot
@@ -2029,17 +1310,10 @@ impl EditPredictionStore {
             })
             .ok();
             if is_cancelled {
-                return None;
+                return;
             }
 
             let new_prediction_result = do_refresh(this.clone(), cx).await.log_err().flatten();
-            let new_prediction_metadata = new_prediction_result.as_ref().map(|(result, _)| {
-                (
-                    result.prediction.id.clone(),
-                    result.prediction.model_version.clone(),
-                )
-            });
-
             // When a prediction completes, remove it from the pending list, and cancel
             // any pending predictions that were enqueued before it.
             this.update(cx, |this, cx| {
@@ -2055,32 +1329,9 @@ impl EditPredictionStore {
                     let EditPredictionResult {
                         prediction,
                         reject_reason,
-                        e2e_latency,
                     } = prediction_result;
 
-                    if let Some(reject_reason) = reject_reason {
-                        let should_allow_rating_prediction = matches!(
-                            reject_reason,
-                            EditPredictionRejectReason::Empty
-                                | EditPredictionRejectReason::InterpolatedEmpty
-                        );
-                        let prediction_id = prediction.id.clone();
-                        let model_version = prediction.model_version.clone();
-
-                        this.reject_prediction(
-                            prediction_id,
-                            reject_reason,
-                            false,
-                            model_version,
-                            Some(e2e_latency),
-                            cx,
-                        );
-
-                        if should_allow_rating_prediction {
-                            this.rateable_predictions.push_front(prediction);
-                            this.rateable_predictions.truncate(50);
-                        }
-
+                    if reject_reason.is_some() {
                         None
                     } else {
                         let new_prediction = CurrentEditPrediction {
@@ -2088,7 +1339,6 @@ impl EditPredictionStore {
                             prediction,
                             was_shown: false,
                             shown_with: None,
-                            e2e_latency,
                         };
 
                         if let Some(current_prediction) = project_state.current_prediction.as_ref()
@@ -2102,14 +1352,6 @@ impl EditPredictionStore {
 
                                 Some(new_prediction)
                             } else {
-                                this.reject_prediction(
-                                    new_prediction.prediction.id,
-                                    EditPredictionRejectReason::CurrentPreferred,
-                                    false,
-                                    new_prediction.prediction.model_version,
-                                    Some(new_prediction.e2e_latency),
-                                    cx,
-                                );
                                 None
                             }
                         } else {
@@ -2131,7 +1373,7 @@ impl EditPredictionStore {
                     if pending_prediction.id == pending_prediction_id {
                         pending_predictions.remove(ix);
                         for pending_prediction in pending_predictions.drain(0..ix) {
-                            project_state.cancel_pending_prediction(pending_prediction, cx)
+                            project_state.cancel_pending_prediction(pending_prediction)
                         }
                         break;
                     }
@@ -2140,8 +1382,6 @@ impl EditPredictionStore {
                 cx.notify();
             })
             .ok();
-
-            new_prediction_metadata
         });
 
         if project_state.pending_predictions.len() < max_pending_predictions {
@@ -2163,7 +1403,7 @@ impl EditPredictionStore {
                     drop_on_cancel,
                 })
                 .unwrap();
-            project_state.cancel_pending_prediction(pending_prediction, cx);
+            project_state.cancel_pending_prediction(pending_prediction);
         }
     }
 
@@ -2172,16 +1412,9 @@ impl EditPredictionStore {
         project: &Entity<Project>,
         active_buffer: &Entity<Buffer>,
         position: language::Anchor,
-        trigger: PredictEditsRequestTrigger,
         cx: &mut Context<Self>,
     ) -> Task<Result<Option<EditPredictionResult>>> {
-        self.request_prediction_internal(
-            project.clone(),
-            active_buffer.clone(),
-            position,
-            trigger,
-            cx,
-        )
+        self.request_prediction_internal(project.clone(), active_buffer.clone(), position, cx)
     }
 
     fn request_prediction_internal(
@@ -2189,309 +1422,33 @@ impl EditPredictionStore {
         project: Entity<Project>,
         active_buffer: Entity<Buffer>,
         position: language::Anchor,
-        trigger: PredictEditsRequestTrigger,
         cx: &mut Context<Self>,
     ) -> Task<Result<Option<EditPredictionResult>>> {
-        let is_cloud_zeta = matches!(self.edit_prediction_model, EditPredictionModel::Zeta)
-            && !matches!(
-                all_language_settings(None, cx).edit_predictions.provider,
-                EditPredictionProvider::Ollama | EditPredictionProvider::OpenAiCompatibleApi
-            );
-        if is_cloud_zeta && !self.client.cloud_client().has_credentials() {
-            return Task::ready(Ok(None));
-        }
-
-        // Cloud rejects these requests too; skipping them avoids futile round trips.
-        if is_cloud_zeta
-            && self
-                .user_store
-                .read(cx)
-                .current_organization_has_no_active_subscription()
-        {
-            return Task::ready(Ok(None));
-        }
-
-        if is_cloud_zeta && self.request_backoff_active(cx) {
-            log::debug!(
-                "Skipping Zeta edit prediction request while backing off after Cloud timeout"
-            );
-            return Task::ready(Ok(None));
-        }
-
-        self.get_or_init_project(&project, cx);
-        let (stored_events, debug_tx) = {
-            let project_state = self.projects.get(&project.entity_id()).unwrap();
-            (project_state.events(cx), project_state.debug_tx.clone())
-        };
+        let project_state = self.get_or_init_project(&project, cx);
+        let stored_events = project_state.events(cx);
+        let debug_tx = project_state.debug_tx.clone();
         let events: Vec<Arc<zeta_prompt::Event>> =
             stored_events.iter().map(|e| e.event.clone()).collect();
 
         let snapshot = active_buffer.read(cx).snapshot();
-        let cursor_point = position.to_point(&snapshot);
-        let diagnostic_search_start = cursor_point.row.saturating_sub(DIAGNOSTIC_LINES_RANGE);
-        let diagnostic_search_end = cursor_point.row + DIAGNOSTIC_LINES_RANGE;
-        let diagnostic_search_range =
-            Point::new(diagnostic_search_start, 0)..Point::new(diagnostic_search_end, 0);
-
         let related_files = self.context_for_project(&project, cx);
-        let allow_jump = is_cloud_zeta && cx.has_flag::<EditPredictionJumpsFeatureFlag>();
-        let mode = match all_language_settings(snapshot.file(), cx).edit_predictions_mode() {
-            EditPredictionsMode::Eager => PredictEditsMode::Eager,
-            EditPredictionsMode::Subtle => PredictEditsMode::Subtle,
-        };
-
-        let buffer_id = active_buffer.read(cx).remote_id();
-        let repository_url = project
-            .read(cx)
-            .git_store()
-            .read(cx)
-            .repository_and_path_for_buffer_id(buffer_id, cx)
-            .and_then(|(repository, _)| {
-                let snapshot = repository.read(cx).snapshot();
-                snapshot
-                    .remote_origin_url
-                    .clone()
-                    .or_else(|| snapshot.remote_upstream_url.clone())
-            });
-
-        let is_staff_zed_repo = cx.is_staff()
-            && repository_url
-                .as_ref()
-                .is_some_and(|url| is_zed_industries_repo(url));
-        let is_open_source = is_staff_zed_repo
-            || (snapshot
-                .file()
-                .map_or(false, |file| self.is_file_open_source(&project, file, cx))
-                && events.iter().all(|event| event.in_open_source_repo())
-                && related_files.iter().all(|file| file.in_open_source_repo));
-
-        let editable_context = allow_jump.then(|| {
-            self.collect_editable_context(
-                project.clone(),
-                active_buffer.clone(),
-                position,
-                Vec::new(),
-                vec![ContextSource::CurrentFile, ContextSource::EditHistory],
-                cx,
-            )
-        });
         let inputs = EditPredictionModelInput {
-            project: project.clone(),
             buffer: active_buffer,
             snapshot,
             position,
             events,
-            stored_events: stored_events.clone(),
+            stored_events,
             related_files,
-            editable_context,
-            mode,
-            trigger,
-            diagnostic_search_range,
             debug_tx,
-            is_open_source,
-            allow_jump,
         };
 
-        let task = match self.edit_prediction_model {
-            EditPredictionModel::Zeta => zeta::request_prediction_with_zeta(self, inputs, cx),
+        match self.edit_prediction_model {
             EditPredictionModel::Fim { format } => fim::request_prediction(inputs, format, cx),
             EditPredictionModel::SweepPrompt => sweep_prompt::request_prediction(inputs, cx),
             EditPredictionModel::Mercury => {
                 self.mercury
                     .request_prediction(inputs, self.credentials_provider.clone(), cx)
             }
-        };
-
-        task
-    }
-
-    async fn send_raw_llm_request(
-        request: RawCompletionRequest,
-        client: Arc<Client>,
-        custom_url: Option<Arc<Url>>,
-        llm_token: LlmApiToken,
-        organization_id: Option<OrganizationId>,
-        app_version: Version,
-    ) -> Result<(RawCompletionResponse, Option<EditPredictionUsage>)> {
-        let url = if let Some(custom_url) = custom_url {
-            custom_url.as_ref().clone()
-        } else {
-            client
-                .http_client()
-                .build_zed_llm_url("/predict_edits/raw", &[])?
-        };
-
-        Self::send_api_request(
-            |builder| {
-                let req = builder
-                    .uri(url.as_ref())
-                    .body(serde_json::to_string(&request)?.into());
-                Ok(req?)
-            },
-            client,
-            llm_token,
-            organization_id,
-            app_version,
-        )
-        .await
-    }
-
-    pub(crate) async fn send_v3_request(
-        input: Zeta2PromptInput,
-        preferred_experiment: Option<String>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        organization_id: Option<OrganizationId>,
-        app_version: Version,
-        trigger: PredictEditsRequestTrigger,
-        mode: PredictEditsMode,
-    ) -> Result<(PredictEditsV3Response, Option<EditPredictionUsage>)> {
-        let request = PredictEditsV3Request { input };
-        Self::send_predict_edits_request(
-            "/predict_edits/v3",
-            request,
-            preferred_experiment,
-            client,
-            llm_token,
-            organization_id,
-            app_version,
-            trigger,
-            mode,
-        )
-        .await
-    }
-
-    pub(crate) async fn send_v4_request(
-        input: Zeta3PromptInput,
-        preferred_experiment: Option<String>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        organization_id: Option<OrganizationId>,
-        app_version: Version,
-        trigger: PredictEditsRequestTrigger,
-        mode: PredictEditsMode,
-    ) -> Result<(PredictEditsV4Response, Option<EditPredictionUsage>)> {
-        let request = PredictEditsV4Request { input };
-        Self::send_predict_edits_request(
-            "/predict_edits/v4",
-            request,
-            preferred_experiment,
-            client,
-            llm_token,
-            organization_id,
-            app_version,
-            trigger,
-            mode,
-        )
-        .await
-    }
-
-    async fn send_predict_edits_request<Req, Res>(
-        path: &str,
-        request: Req,
-        preferred_experiment: Option<String>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        organization_id: Option<OrganizationId>,
-        app_version: Version,
-        trigger: PredictEditsRequestTrigger,
-        mode: PredictEditsMode,
-    ) -> Result<(Res, Option<EditPredictionUsage>)>
-    where
-        Req: serde::Serialize,
-        Res: serde::de::DeserializeOwned,
-    {
-        let url = client.http_client().build_zed_llm_url(path, &[])?;
-        let request_id = uuid::Uuid::new_v4().to_string();
-
-        let json_bytes = serde_json::to_vec(&request)?;
-        let compressed = zstd::encode_all(&json_bytes[..], 3)?;
-
-        Self::send_api_request(
-            |builder| {
-                let builder = builder
-                    .uri(url.as_ref())
-                    .header("Content-Encoding", "zstd")
-                    .header(PREDICT_EDITS_MODE_HEADER_NAME, mode.as_ref())
-                    .header(PREDICT_EDITS_REQUEST_ID_HEADER_NAME, request_id.as_str())
-                    .header(PREDICT_EDITS_TRIGGER_HEADER_NAME, trigger.as_ref());
-                let builder = if let Some(preferred_experiment) = preferred_experiment.as_deref() {
-                    builder.header(PREFERRED_EXPERIMENT_HEADER_NAME, preferred_experiment)
-                } else {
-                    builder
-                };
-                let req = builder.body(compressed.clone().into());
-                Ok(req?)
-            },
-            client,
-            llm_token,
-            organization_id,
-            app_version,
-        )
-        .await
-    }
-
-    async fn send_api_request<Res>(
-        build: impl Fn(http_client::http::request::Builder) -> Result<http_client::Request<AsyncBody>>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        organization_id: Option<OrganizationId>,
-        app_version: Version,
-    ) -> Result<(Res, Option<EditPredictionUsage>)>
-    where
-        Res: DeserializeOwned,
-    {
-        let organization_id =
-            organization_id.ok_or_else(|| anyhow!("No organization selected."))?;
-
-        let response = client
-            .authenticated_llm_request(&llm_token, organization_id, |token| {
-                build(
-                    http_client::Request::builder()
-                        .method(Method::POST)
-                        .header("Content-Type", "application/json")
-                        .header(ZED_VERSION_HEADER_NAME, app_version.to_string())
-                        .header("Authorization", format!("Bearer {token}")),
-                )
-            })
-            .await?;
-
-        Self::process_api_response(response, &app_version).await
-    }
-
-    async fn process_api_response<Res>(
-        mut response: http_client::Response<AsyncBody>,
-        app_version: &Version,
-    ) -> Result<(Res, Option<EditPredictionUsage>)>
-    where
-        Res: DeserializeOwned,
-    {
-        if let Some(minimum_required_version) = response
-            .headers()
-            .get(MINIMUM_REQUIRED_VERSION_HEADER_NAME)
-            .and_then(|version| Version::from_str(version.to_str().ok()?).ok())
-        {
-            anyhow::ensure!(
-                *app_version >= minimum_required_version,
-                ZedUpdateRequiredError {
-                    minimum_version: minimum_required_version
-                }
-            );
-        }
-
-        if response.status().is_success() {
-            let usage = EditPredictionUsage::from_headers(response.headers()).ok();
-            let mut body = Vec::new();
-            response.body_mut().read_to_end(&mut body).await?;
-            Ok((serde_json::from_slice(&body)?, usage))
-        } else {
-            let status = response.status();
-            let mut body = String::new();
-            response.body_mut().read_to_string(&mut body).await?;
-            if status == http_client::http::StatusCode::REQUEST_TIMEOUT {
-                return Err(anyhow::Error::new(CloudRequestTimeoutError));
-            }
-            anyhow::bail!("Request failed with status: {status:?}\nBody: {body}");
         }
     }
 
@@ -2507,94 +1464,6 @@ impl EditPredictionStore {
             .update(cx, |store, cx| {
                 store.refresh(buffer.clone(), cursor_position, cx);
             });
-    }
-
-    pub fn collect_editable_context(
-        &mut self,
-        project: Entity<Project>,
-        buffer: Entity<language::Buffer>,
-        cursor_position: language::Anchor,
-        oracle_targets: Vec<edit_prediction_context::OracleTarget>,
-        context_sources: Vec<ContextSource>,
-        cx: &mut Context<Self>,
-    ) -> Task<anyhow::Result<Vec<RelatedFile>>> {
-        use edit_prediction_context::{EditHistoryContextEntry, collect_editable_context};
-
-        let buffers_by_id = project.read(cx).opened_buffers(cx).into_iter().fold(
-            HashMap::default(),
-            |mut buffers_by_id, buffer| {
-                buffers_by_id.insert(buffer.read(cx).remote_id(), buffer.clone());
-                buffers_by_id
-            },
-        );
-        let edit_history = self
-            .edit_history_for_project(&project, cx)
-            .into_iter()
-            .filter_map(|event| {
-                let buffer = buffers_by_id.get(&event.old_snapshot.remote_id())?.clone();
-                Some(EditHistoryContextEntry {
-                    buffer,
-                    edited_range: event.total_edit_range,
-                })
-            })
-            .collect();
-
-        cx.spawn(async move |_, cx| {
-            collect_editable_context(
-                project,
-                buffer,
-                cursor_position,
-                edit_history,
-                oracle_targets,
-                context_sources,
-                cx,
-            )
-            .await
-        })
-    }
-
-    #[cfg(feature = "cli-support")]
-    pub fn set_recent_paths_for_project(
-        &mut self,
-        project: &Entity<Project>,
-        paths: impl IntoIterator<Item = project::ProjectPath>,
-        cx: &mut Context<Self>,
-    ) {
-        let project_state = self.get_or_init_project(project, cx);
-        project_state.recently_viewed_files = paths
-            .into_iter()
-            .map(|path| RecentFile {
-                path: path.path.as_std_path().into(),
-                cursor_position: None,
-            })
-            .collect();
-    }
-
-    fn is_file_open_source(
-        &self,
-        project: &Entity<Project>,
-        file: &Arc<dyn File>,
-        cx: &App,
-    ) -> bool {
-        if !file.is_local() || file.is_private() {
-            return false;
-        }
-        let Some(project_state) = self.projects.get(&project.entity_id()) else {
-            return false;
-        };
-        project_state
-            .license_detection_watchers
-            .get(&file.worktree_id(cx))
-            .as_ref()
-            .is_some_and(|watcher| watcher.is_project_open_source())
-    }
-
-    pub fn rateable_predictions(&self) -> impl DoubleEndedIterator<Item = &EditPrediction> {
-        self.rateable_predictions.iter()
-    }
-
-    pub fn rateable_predictions_count(&self) -> usize {
-        self.rateable_predictions.len()
     }
 }
 
@@ -2675,19 +1544,13 @@ fn merge_trailing_events_if_needed(
         &merged_edit_range,
     ) {
         let merged_event = match oldest_event.event.as_ref() {
-            zeta_prompt::Event::BufferChange {
-                old_path,
-                path,
-                in_open_source_repo,
-                ..
-            } => StoredEvent {
+            zeta_prompt::Event::BufferChange { old_path, path, .. } => StoredEvent {
                 event: Arc::new(zeta_prompt::Event::BufferChange {
                     old_path: old_path.clone(),
                     path: path.clone(),
                     diff,
                     old_range,
                     new_range: new_range.clone(),
-                    in_open_source_repo: *in_open_source_repo,
                     predicted: events.range(merge_start..).all(|event| {
                         matches!(
                             event.event.as_ref(),
@@ -2702,7 +1565,6 @@ fn merge_trailing_events_if_needed(
                 new_snapshot_version: newest_snapshot.version.clone(),
                 total_edit_range: newest_snapshot.anchor_before(new_range.start)
                     ..newest_snapshot.anchor_before(new_range.end),
-                file_context: oldest_event.file_context.clone(),
             },
         };
         events.truncate(events.len() - mergeable_count);
@@ -2728,150 +1590,8 @@ fn merge_anchor_ranges(
     start..end
 }
 
-#[derive(Error, Debug)]
-#[error(
-    "You must update to Zed version {minimum_version} or higher to continue using edit predictions."
-)]
-pub struct ZedUpdateRequiredError {
-    minimum_version: Version,
-}
-
-#[derive(Error, Debug)]
-#[error("Cloud request timed out")]
-pub(crate) struct CloudRequestTimeoutError;
-
-struct ZedPredictUpsell;
-
-fn is_upsell_dismissed(cx: &App) -> bool {
-    // To make this backwards compatible with older versions of Zed, we
-    // check if the user has seen the previous Edit Prediction Onboarding
-    // before, by checking the data collection choice which was written to
-    // the database once the user clicked on "Accept and Enable"
-    let kvp = KeyValueStore::global(cx);
-    if kvp
-        .read_kvp(ZED_PREDICT_DATA_COLLECTION_CHOICE)
-        .log_err()
-        .is_some_and(|s| s.is_some())
-    {
-        return true;
-    }
-
-    kvp.read_kvp(ZedPredictUpsell::KEY)
-        .log_err()
-        .is_some_and(|s| s.is_some())
-}
-
-impl Dismissable for ZedPredictUpsell {
-    const KEY: &'static str = "dismissed-edit-predict-upsell";
-
-    fn dismissed(cx: &App) -> bool {
-        is_upsell_dismissed(cx)
-    }
-}
-
-pub fn should_show_upsell_modal(cx: &App) -> bool {
-    !is_upsell_dismissed(cx)
-}
-
-/// Returns whether the user is set up to use Zed's hosted edit predictions but their plan
-/// doesn't include them. Other providers, including Ollama and OpenAI-compatible servers that
-/// run Zeta, don't go through Zed's servers and are unaffected.
-pub fn zed_edit_predictions_excluded_from_plan(user_store: &UserStore, cx: &App) -> bool {
-    all_language_settings(None, cx).edit_predictions.provider == EditPredictionProvider::Zed
-        && user_store.edit_predictions_excluded_from_plan()
-}
-
-/// Returns whether Zed's edit predictions should be treated as turned off: the user's plan
-/// doesn't include them and Zed is only their provider by default. Users who explicitly chose
-/// Zed keep the status bar button, which explains why predictions aren't available.
-pub fn zed_edit_predictions_off_for_plan(user_store: &UserStore, cx: &App) -> bool {
-    let provider_explicitly_chosen = cx
-        .global::<SettingsStore>()
-        .raw_user_settings()
-        .and_then(|settings| {
-            settings
-                .content
-                .project
-                .all_languages
-                .edit_predictions
-                .as_ref()?
-                .provider
-        })
-        .is_some();
-
-    !provider_explicitly_chosen && zed_edit_predictions_excluded_from_plan(user_store, cx)
-}
-
-struct FreePlanEditPredictionsEndedNotice;
-
-impl Dismissable for FreePlanEditPredictionsEndedNotice {
-    const KEY: &'static str = "free-plan-edit-predictions-ended-notice";
-}
-
-fn show_free_plan_edit_predictions_ended_notice_once(user_store: &Entity<UserStore>, cx: &mut App) {
-    // Accepted predictions are metered per billing period, so a nonzero count identifies users
-    // who were actually relying on edit predictions rather than just having the default provider.
-    let has_accepted_predictions = user_store
-        .read(cx)
-        .edit_prediction_usage()
-        .is_some_and(|usage| usage.amount > 0);
-
-    if DisableAiSettings::get_global(cx).disable_ai
-        || !has_accepted_predictions
-        || !zed_edit_predictions_excluded_from_plan(user_store.read(cx), cx)
-        || FreePlanEditPredictionsEndedNotice::dismissed(cx)
-    {
-        return;
-    }
-
-    // Recorded when shown rather than when dismissed, so users see this once even if they
-    // never interact with it.
-    FreePlanEditPredictionsEndedNotice::set_dismissed(true, cx);
-
-    show_app_notification(
-        NotificationId::unique::<FreePlanEditPredictionsEndedNotice>(),
-        cx,
-        |cx| {
-            cx.new(|cx| {
-                MessageNotification::new(
-                    "Edit predictions are no longer included in the Free plan. \
-                    Upgrade to Pro for unlimited edit predictions.",
-                    cx,
-                )
-                .primary_message("Upgrade")
-                .primary_on_click(|_window, cx| {
-                    cx.open_url(&zed_urls::upgrade_to_zed_pro_url(cx));
-                })
-                .show_suppress_button(false)
-            })
-        },
-    );
-}
-
 pub fn init(cx: &mut App) {
     cx.observe_new(move |workspace: &mut Workspace, _, _cx| {
-        workspace.register_action(
-            move |workspace, _: &zed_actions::OpenZedPredictOnboarding, window, cx| {
-                ZedPredictModal::toggle(
-                    workspace,
-                    workspace.user_store().clone(),
-                    workspace.client().clone(),
-                    window,
-                    cx,
-                )
-            },
-        );
-
-        workspace.register_action(|workspace, _: &ResetOnboarding, _window, cx| {
-            update_settings_file(workspace.app_state().fs.clone(), cx, move |settings, _| {
-                settings
-                    .project
-                    .all_languages
-                    .edit_predictions
-                    .get_or_insert_default()
-                    .provider = Some(EditPredictionProvider::None)
-            });
-        });
         fn copilot_for_project(project: &Entity<Project>, cx: &mut App) -> Option<Entity<Copilot>> {
             EditPredictionStore::try_global(cx).and_then(|store| {
                 store.update(cx, |this, cx| this.start_copilot_for_project(project, cx))
@@ -2885,12 +1605,4 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
-}
-
-fn is_zed_industries_repo(url: &str) -> bool {
-    url.strip_prefix("https://github.com/zed-industries/")
-        .or_else(|| url.strip_prefix("http://github.com/zed-industries/"))
-        .or_else(|| url.strip_prefix("git@github.com:zed-industries/"))
-        .or_else(|| url.strip_prefix("ssh://git@github.com/zed-industries/"))
-        .is_some_and(|repo| !repo.is_empty())
 }

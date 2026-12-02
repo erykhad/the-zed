@@ -2,7 +2,6 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use collections::HashMap;
-use feature_flags::{DiffReviewFeatureFlag, FeatureFlagAppExt as _};
 use gpui::{
     AnyElement, App, AvailableSpace, ClickEvent, Context, DispatchPhase, Element, MouseButton,
     MouseClickEvent, MouseDownEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
@@ -114,7 +113,6 @@ impl EditorElement {
 
         // Handle diff review indicator when gutter is hovered in diff mode with AI enabled
         let show_diff_review = editor.show_diff_review_button()
-            && cx.has_flag::<DiffReviewFeatureFlag>()
             && !DisableAiSettings::is_ai_disabled_for_buffer(
                 editor.buffer.read(cx).as_singleton().as_ref(),
                 cx,
@@ -1176,9 +1174,6 @@ impl EditorElement {
         cx: &mut Context<Editor>,
     ) {
         let snapshot = &position_map.snapshot;
-        let Some(hub) = editor.collaboration_hub() else {
-            return;
-        };
         let start = snapshot.display_snapshot.clip_point(
             DisplayPoint::new(point.row(), point.column().saturating_sub(1)),
             Bias::Left,
@@ -1198,7 +1193,7 @@ impl EditorElement {
                 .buffer_snapshot()
                 .anchor_after(end.to_point(&snapshot.display_snapshot));
 
-        let Some(selection) = snapshot.remote_selections_in_range(&range, hub, cx).next() else {
+        let Some(selection) = snapshot.remote_selections_in_range(&range, cx).next() else {
             return;
         };
         let key = HoveredCursor {

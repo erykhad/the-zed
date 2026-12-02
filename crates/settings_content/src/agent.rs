@@ -36,6 +36,29 @@ pub enum SidebarDockPosition {
     Right,
 }
 
+/// How worktree chips on agent threads are labeled in the Threads Sidebar.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentThreadWorktreeLabel {
+    #[default]
+    Both,
+    Worktree,
+    Branch,
+}
+
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, Default)]
 pub struct ThreadsSidebarSettingsContent {
@@ -57,6 +80,10 @@ pub struct ThreadsSidebarSettingsContent {
     /// Default: 300
     #[schemars(range(min = 200, max = 800))]
     pub default_width: Option<crate::PixelSetting>,
+    /// Whether thread worktree chips show the worktree name, the branch, or both.
+    ///
+    /// Default: both
+    pub worktree_label: Option<AgentThreadWorktreeLabel>,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -653,7 +680,6 @@ fn agent_profile_tools_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sc
         "move_path",
         "read_file",
         "rename_symbol",
-        "search_web",
         "skill",
         "spawn_agent",
         "terminal",
@@ -771,8 +797,7 @@ impl JsonSchema for LanguageModelProviderSetting {
                         "openrouter",
                         "vercel_ai_gateway",
                         "x_ai",
-                        "x_ai_subscribed",
-                        "zed.dev"
+                        "x_ai_subscribed"
                     ]
                 },
                 {

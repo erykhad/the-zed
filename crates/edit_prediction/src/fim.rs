@@ -1,5 +1,5 @@
 use crate::{
-    EditPredictionId, EditPredictionInputs, EditPredictionModelInput, cursor_excerpt,
+    EditPredictionId, EditPredictionModelInput, cursor_excerpt,
     open_ai_compatible::{self, load_open_ai_compatible_api_key_if_needed},
     prediction::EditPredictionResult,
 };
@@ -7,10 +7,10 @@ use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AppContext as _, Entity, Task};
 use language::{
     Anchor, Buffer, BufferSnapshot, EditPredictionPromptFormat, ToOffset, ToPoint as _,
-    ZetaVersion, language_settings::all_language_settings,
+    language_settings::all_language_settings,
 };
-use std::{path::Path, sync::Arc, time::Instant};
-use zeta_prompt::{Zeta2PromptInput, compute_editable_and_context_ranges};
+use std::{sync::Arc, time::Instant};
+use zeta_prompt::compute_editable_and_context_ranges;
 
 const FIM_CONTEXT_TOKENS: usize = 512;
 
@@ -19,7 +19,6 @@ struct FimRequestOutput {
     edits: Vec<(std::ops::Range<Anchor>, Arc<str>)>,
     editable_range: std::ops::Range<Anchor>,
     snapshot: BufferSnapshot,
-    inputs: Zeta2PromptInput,
     buffer: Entity<Buffer>,
 }
 
@@ -28,36 +27,25 @@ pub fn request_prediction(
         buffer,
         snapshot,
         position,
-        events,
-        trigger,
         ..
     }: EditPredictionModelInput,
     prompt_format: EditPredictionPromptFormat,
     cx: &mut App,
 ) -> Task<Result<Option<EditPredictionResult>>> {
-    let settings = &all_language_settings(None, cx).edit_predictions;
-    let provider = settings.provider;
-
-    let full_path: Arc<Path> = snapshot
-        .file()
-        .map(|file| file.full_path(cx))
-        .unwrap_or_else(|| "untitled".into())
-        .into();
+    let Some(settings) = all_language_settings(None, cx)
+        .edit_predictions
+        .open_ai_compatible_api
+        .clone()
+    else {
+        return Task::ready(Err(anyhow!(
+            "FIM edit predictions need an OpenAI-compatible server to be configured"
+        )));
+    };
+    let provider = all_language_settings(None, cx).edit_predictions.provider;
 
     let http_client = cx.http_client();
     let cursor_point = position.to_point(&snapshot);
     let request_start = cx.background_executor().now();
-
-    let Some(settings) = (match provider {
-        settings::EditPredictionProvider::Ollama => settings.ollama.clone(),
-        settings::EditPredictionProvider::OpenAiCompatibleApi => {
-            settings.open_ai_compatible_api.clone()
-        }
-        _ => None,
-    }) else {
-        return Task::ready(Err(anyhow!("Unsupported edit prediction provider for FIM")));
-    };
-
     let api_key = load_open_ai_compatible_api_key_if_needed(provider, cx);
 
     let result = cx.background_spawn(async move {
@@ -78,22 +66,7 @@ pub fn request_prediction(
             0,
         );
 
-        let inputs = Zeta2PromptInput {
-            events,
-            related_files: Some(Vec::new()),
-            active_buffer_diagnostics: Vec::new(),
-            cursor_offset_in_excerpt: cursor_offset - excerpt_offset_range.start,
-            cursor_path: full_path.clone(),
-            excerpt_start_row: Some(excerpt_point_range.start.row),
-            cursor_excerpt,
-            excerpt_ranges: Default::default(),
-            syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
-        };
-
-        let editable_text = &inputs.cursor_excerpt[editable_range.clone()];
+        let editable_text = &cursor_excerpt[editable_range.clone()];
         let cursor_in_editable = cursor_offset_in_excerpt.saturating_sub(editable_range.start);
         let prefix = editable_text[..cursor_in_editable].to_string();
         let suffix = editable_text[cursor_in_editable..].to_string();
@@ -106,7 +79,6 @@ pub fn request_prediction(
         let max_tokens = settings.max_output_tokens;
 
         let (response_text, request_id) = open_ai_compatible::send_custom_server_request(
-            provider,
             &settings,
             prompt,
             max_tokens,
@@ -142,7 +114,6 @@ pub fn request_prediction(
             edits,
             editable_range,
             snapshot,
-            inputs,
             buffer,
         })
     });
@@ -155,12 +126,7 @@ pub fn request_prediction(
                 &output.buffer,
                 &output.snapshot,
                 output.edits.into(),
-                None,
                 Some(output.editable_range),
-                EditPredictionInputs::V2(output.inputs),
-                None,
-                trigger,
-                cx.background_executor().now() - request_start,
                 cx,
             )
             .await,
@@ -168,14 +134,12 @@ pub fn request_prediction(
     })
 }
 
-/// Infers the FIM prompt format from an Ollama/OpenAI-compatible model name.
+/// Infers the FIM prompt format from an OpenAI-compatible model name.
 /// Returns `None` if the model isn't a known FIM-capable model.
 pub fn infer_prompt_format(model: &str) -> Option<EditPredictionPromptFormat> {
     let model_base = model.split(':').next().unwrap_or(model);
 
     Some(match model_base {
-        "zeta2" => EditPredictionPromptFormat::Zeta(ZetaVersion::Zeta2),
-        "zeta2.1" => EditPredictionPromptFormat::Zeta(ZetaVersion::Zeta2_1),
         model_base if model_base.to_ascii_lowercase().contains("sweep-next-edit") => {
             EditPredictionPromptFormat::Sweep
         }
@@ -320,15 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn infer_prompt_format_matches_zeta_and_sweep() {
-        assert_eq!(
-            infer_prompt_format("zeta2"),
-            Some(EditPredictionPromptFormat::Zeta(ZetaVersion::Zeta2))
-        );
-        assert_eq!(
-            infer_prompt_format("zeta2.1"),
-            Some(EditPredictionPromptFormat::Zeta(ZetaVersion::Zeta2_1))
-        );
+    fn infer_prompt_format_matches_sweep() {
         assert_eq!(
             infer_prompt_format("my-sweep-next-edit-v1"),
             Some(EditPredictionPromptFormat::Sweep)

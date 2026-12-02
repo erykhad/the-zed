@@ -21,7 +21,6 @@ use agent_client_protocol::{
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
-use feature_flags::{AcpBetaFeatureFlag, FeatureFlagAppExt as _};
 use futures::{
     FutureExt as _,
     channel::mpsc,
@@ -340,11 +339,9 @@ impl AcpV2Connection {
         let request_elicitations = cx.new(|_| ElicitationStore::default());
         let sessions = Rc::new(RefCell::new(HashMap::default()));
         let pending_session_updates = Rc::new(RefCell::new(PendingSessionUpdates::default()));
-        let auth_status = cx
-            .update(|cx| cx.has_flag::<AcpBetaFeatureFlag>())
-            .then(ConnectionAuthStatus::new);
+        let auth_status = ConnectionAuthStatus::new();
         let context = ClientContext {
-            auth_status: auth_status.as_ref().map(Rc::downgrade).unwrap_or_default(),
+            auth_status: Rc::downgrade(&auth_status),
             sessions: sessions.clone(),
             pending_session_updates: Some(pending_session_updates.clone()),
             session_list: Rc::new(RefCell::new(None)),
@@ -447,13 +444,12 @@ impl AcpV2Connection {
             runtime.borrow().is_some(),
             "Agent connection shut down during startup"
         );
-        let auth_status = auth_status.filter(|_| {
-            initialize_response
-                .capabilities
-                .auth
-                .as_ref()
-                .is_some_and(|auth| auth.status.is_some())
-        });
+        let auth_status = initialize_response
+            .capabilities
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.status.is_some())
+            .then_some(auth_status);
         let result = Self {
             id,
             connection,
@@ -846,15 +842,12 @@ impl AcpV2Connection {
         Ok(())
     }
 
-    /// `session/options` is still a draft, so Zed only uses it with the ACP beta flag.
-    fn supports_initial_config_options(&self, cx: &App) -> bool {
-        cx.has_flag::<AcpBetaFeatureFlag>()
-            && self
-                .initialize_response
-                .capabilities
-                .session
-                .as_ref()
-                .is_some_and(|session| session.options.is_some())
+    fn supports_initial_config_options(&self) -> bool {
+        self.initialize_response
+            .capabilities
+            .session
+            .as_ref()
+            .is_some_and(|session| session.options.is_some())
     }
 
     fn initial_config_options(&self, cx: &App) -> Vec<acp::InitialSessionConfigOption> {
@@ -1391,7 +1384,7 @@ impl AgentConnection for AcpV2Connection {
         let mut request = acp::NewSessionRequest::new(context.cwd.clone())
             .additional_directories(context.additional_directories.clone())
             .mcp_servers(context.mcp_servers.clone());
-        if self.supports_initial_config_options(cx) {
+        if self.supports_initial_config_options() {
             // `apply_new_session_defaults` still runs after creation, so defaults the agent
             // ignored here (for example, ones that depend on another option) get another chance.
             request = request.config_options(self.initial_config_options(cx));
@@ -3257,31 +3250,13 @@ mod tests {
             cx,
         )
         .await;
-        // Toggling the flag rewrites user settings, which drops the overridden defaults.
-        let set_beta_with_defaults = |enabled, cx: &mut TestAppContext| {
-            cx.update(|cx| crate::acp::set_acp_beta(enabled, cx));
-            set_startup_defaults(
-                HashMap::from_iter([
-                    ("model".into(), ValueId("large".into())),
-                    ("enabled".into(), Boolean(true)),
-                ]),
-                cx,
-            );
-        };
-        set_beta_with_defaults(false, cx);
-        let mut creation = harness.create(cx);
-        let (request, _) = harness.new_request(&mut creation, cx).await;
-        assert!(
-            request.config_options.is_empty(),
-            "initial config options require the ACP beta flag"
+        set_startup_defaults(
+            HashMap::from_iter([
+                ("model".into(), ValueId("large".into())),
+                ("enabled".into(), Boolean(true)),
+            ]),
+            cx,
         );
-        harness
-            .new_responses
-            .try_send(Ok(acp::NewSessionResponse::new("without-beta")))
-            .expect("new response");
-        bounded(creation, cx).await.expect("initialized");
-
-        set_beta_with_defaults(true, cx);
         let mut creation = harness.create(cx);
         let (request, _) = harness.new_request(&mut creation, cx).await;
         assert_eq!(

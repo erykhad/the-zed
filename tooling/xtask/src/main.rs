@@ -24,8 +24,6 @@ enum CliCommand {
     PackageConformity(tasks::package_conformity::PackageConformityArgs),
     /// Runs the sandbox_linux NixOS VM tests.
     SandboxTests(tasks::sandbox_tests::SandboxTestsArgs),
-    /// Downloads the pinned `webrtc-sys` release and configures `LK_CUSTOM_WEBRTC`.
-    SetupWebrtc(tasks::setup_webrtc::SetupWebrtcArgs),
     /// Builds GPUI web examples and serves them.
     WebExamples(tasks::web_examples::WebExamplesArgs),
 }
@@ -48,7 +46,6 @@ fn main() -> Result<()> {
             tasks::package_conformity::run_package_conformity(args)
         }
         CliCommand::SandboxTests(args) => tasks::sandbox_tests::run_sandbox_tests(args),
-        CliCommand::SetupWebrtc(args) => tasks::setup_webrtc::run_setup_webrtc(args),
         CliCommand::WebExamples(args) => tasks::web_examples::run_web_examples(args),
     }
 }

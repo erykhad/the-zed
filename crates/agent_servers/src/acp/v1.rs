@@ -26,7 +26,6 @@ use agent_client_protocol::{
 };
 use anyhow::anyhow;
 use collections::HashMap;
-use feature_flags::{AcpBetaFeatureFlag, FeatureFlagAppExt as _};
 use futures::channel::mpsc;
 use futures::future::Shared;
 use futures::{Future, FutureExt as _};
@@ -606,13 +605,12 @@ impl AcpConnection {
         let client_session_list: Rc<RefCell<Option<Rc<AcpSessionList>>>> =
             Rc::new(RefCell::new(None));
         let request_elicitations = cx.new(|_| ElicitationStore::default());
-        let acp_beta = cx.update(|cx| cx.has_flag::<AcpBetaFeatureFlag>());
         let client_capabilities = client_capabilities_for_agent(&agent_id);
 
         let accepts_subagent_updates = client_capabilities.subagents.is_some();
-        let auth_status = acp_beta.then(ConnectionAuthStatus::new);
+        let auth_status = ConnectionAuthStatus::new();
         let dispatch_context = ClientContext {
-            auth_status: auth_status.as_ref().map(Rc::downgrade).unwrap_or_default(),
+            auth_status: Rc::downgrade(&auth_status),
             sessions: sessions.clone(),
             session_list: client_session_list.clone(),
             request_elicitations: request_elicitations.clone(),
@@ -754,7 +752,12 @@ impl AcpConnection {
             move |cx| defaults.observe_settings(agent_id, cx)
         });
 
-        let auth_status = auth_status.filter(|_| response.agent_capabilities.auth.status.is_some());
+        let auth_status = response
+            .agent_capabilities
+            .auth
+            .status
+            .is_some()
+            .then_some(auth_status);
         let result = Self {
             id: agent_id,
             auth_methods,
@@ -965,14 +968,11 @@ impl AcpConnection {
         self.agent_capabilities.session_capabilities.close.is_some()
     }
 
-    /// `session/options` is still a draft, so Zed only uses it with the ACP beta flag.
-    fn agent_supports_initial_config_options(&self, cx: &App) -> bool {
-        cx.has_flag::<AcpBetaFeatureFlag>()
-            && self
-                .agent_capabilities
-                .session_capabilities
-                .options
-                .is_some()
+    fn agent_supports_initial_config_options(&self) -> bool {
+        self.agent_capabilities
+            .session_capabilities
+            .options
+            .is_some()
     }
 
     /// `rpc_call` gets a receiver that resolves once its response has been applied, and
@@ -1406,7 +1406,7 @@ impl AgentConnection for AcpConnection {
         };
         let name = self.id.0.clone();
         let mcp_servers = mcp_servers_for_project(&project, cx);
-        let sends_initial_config_options = self.agent_supports_initial_config_options(cx);
+        let sends_initial_config_options = self.agent_supports_initial_config_options();
 
         cx.spawn(async move |cx| {
             let (response_sender, response_received) = futures::channel::oneshot::channel();
@@ -7386,9 +7386,7 @@ mod tests {
 
     #[cfg(unix)]
     #[gpui::test]
-    async fn stdio_offers_stable_v1_capabilities_with_or_without_acp_beta(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    async fn stdio_offers_stable_v1_capabilities(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let store = settings::SettingsStore::test(cx);
             cx.set_global(store);
@@ -7450,92 +7448,89 @@ exec cat >/dev/null
 "#,
         );
 
-        for enabled in [false, true] {
-            cx.update(|cx| crate::acp::set_acp_beta(enabled, cx));
-            let command = AgentServerCommand {
-                path: "/bin/sh".into(),
-                args: vec!["-c".into(), script.clone()],
-                env: None,
-            };
-            let timeout = cx
-                .background_executor
-                .timer(std::time::Duration::from_secs(5))
-                .fuse();
-            let exchange = async {
-                let connection = AcpConnection::stdio(
-                    AgentId::new("subagent-agent"),
-                    project.clone(),
-                    ResolvedAgentServerCommand::without_installation_lease(command),
-                    agent_server_store.clone(),
-                    None,
-                    HashMap::default(),
-                    &mut cx.to_async(),
-                )
-                .await
-                .expect("initialize scripted agent");
-                let connection = Rc::new(connection);
-                let (messages, _receiver) = connection.debug_log.subscribe();
-                let initialize = messages
-                    .iter()
-                    .find_map(|message| match &message.message {
-                        AcpDebugMessageContent::Request { method, params, .. }
-                            if method.as_ref() == "initialize" =>
-                        {
-                            params.clone()
-                        }
-                        _ => None,
-                    })
-                    .expect("Zed's initialize request is logged");
-                for capability in ["subagents", "plan"] {
-                    assert_eq!(initialize["clientCapabilities"][capability], serde_json::json!({}));
-                }
-
-                let thread = cx
-                    .update(|cx| {
-                        connection.clone().new_session(
-                            project.clone(),
-                            PathList::new(&[directory.path()]),
-                            cx,
-                        )
-                    })
-                    .await
-                    .expect("create scripted session");
-                thread
-                    .update(cx, |thread, cx| thread.send_raw("Delegate", cx))
-                    .await
-                    .expect("the prompt response should arrive")
-                    .expect("prompt should finish");
-                cx.run_until_parked();
-                thread.read_with(cx, |thread, cx| {
-                    let titles = thread
-                        .subagents()
-                        .map(|subagent| {
-                            subagent
-                                .read(cx)
-                                .subagent_association()
-                                .and_then(|association| association.title.clone())
-                        })
-                        .collect::<Vec<_>>();
-                    assert_eq!(titles, [Some(SharedString::from("Worker"))]);
-                });
-                cx.condition(&thread, |thread, cx| thread.to_markdown(cx).contains("After the prompt")).await;
-                let (_, receiver) = connection.debug_log.subscribe();
-                // The parent has no more prompt RPC to cancel, and no reply to wait for.
-                thread.update(cx, |thread, cx| thread.cancel(cx)).await.expect("stop parent work");
-                loop {
-                    let message = receiver.recv().await.expect("debug log");
-                    if matches!(&message.message, AcpDebugMessageContent::Notification { method, params }
-                        if method.as_ref() == "session/cancel" && params.as_ref().is_some_and(|params| params["sessionId"] == "parent")) {
-                        break;
-                    }
-                }
-            }
+        let command = AgentServerCommand {
+            path: "/bin/sh".into(),
+            args: vec!["-c".into(), script.clone()],
+            env: None,
+        };
+        let timeout = cx
+            .background_executor
+            .timer(std::time::Duration::from_secs(5))
             .fuse();
-            futures::pin_mut!(exchange, timeout);
-            futures::select! {
-                _ = exchange => {}
-                _ = timeout => panic!("timed out waiting for the scripted agent"),
+        let exchange = async {
+            let connection = AcpConnection::stdio(
+                AgentId::new("subagent-agent"),
+                project.clone(),
+                ResolvedAgentServerCommand::without_installation_lease(command),
+                agent_server_store.clone(),
+                None,
+                HashMap::default(),
+                &mut cx.to_async(),
+            )
+            .await
+            .expect("initialize scripted agent");
+            let connection = Rc::new(connection);
+            let (messages, _receiver) = connection.debug_log.subscribe();
+            let initialize = messages
+                .iter()
+                .find_map(|message| match &message.message {
+                    AcpDebugMessageContent::Request { method, params, .. }
+                        if method.as_ref() == "initialize" =>
+                    {
+                        params.clone()
+                    }
+                    _ => None,
+                })
+                .expect("Zed's initialize request is logged");
+            for capability in ["subagents", "plan"] {
+                assert_eq!(initialize["clientCapabilities"][capability], serde_json::json!({}));
             }
+
+            let thread = cx
+                .update(|cx| {
+                    connection.clone().new_session(
+                        project.clone(),
+                        PathList::new(&[directory.path()]),
+                        cx,
+                    )
+                })
+                .await
+                .expect("create scripted session");
+            thread
+                .update(cx, |thread, cx| thread.send_raw("Delegate", cx))
+                .await
+                .expect("the prompt response should arrive")
+                .expect("prompt should finish");
+            cx.run_until_parked();
+            thread.read_with(cx, |thread, cx| {
+                let titles = thread
+                    .subagents()
+                    .map(|subagent| {
+                        subagent
+                            .read(cx)
+                            .subagent_association()
+                            .and_then(|association| association.title.clone())
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(titles, [Some(SharedString::from("Worker"))]);
+            });
+            cx.condition(&thread, |thread, cx| thread.to_markdown(cx).contains("After the prompt")).await;
+            let (_, receiver) = connection.debug_log.subscribe();
+            // The parent has no more prompt RPC to cancel, and no reply to wait for.
+            thread.update(cx, |thread, cx| thread.cancel(cx)).await.expect("stop parent work");
+            loop {
+                let message = receiver.recv().await.expect("debug log");
+                if matches!(&message.message, AcpDebugMessageContent::Notification { method, params }
+                    if method.as_ref() == "session/cancel" && params.as_ref().is_some_and(|params| params["sessionId"] == "parent")) {
+                    break;
+                }
+            }
+        }
+        .fuse();
+        futures::pin_mut!(exchange, timeout);
+        futures::select! {
+            _ = exchange => {}
+            _ = timeout => panic!("timed out waiting for the scripted agent"),
         }
     }
 

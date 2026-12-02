@@ -16,7 +16,6 @@ use dap::adapters::DebugAdapterName;
 use dap::{DapRegistry, StartDebuggingRequestArguments};
 use dap::{client::SessionId, debugger_settings::DebuggerSettings};
 use editor::Editor;
-use feature_flags::{FeatureFlag, FeatureFlagAppExt as _, PresenceFlag, register_feature_flag};
 use gpui::{
     Action, Anchor, App, AsyncWindowContext, ClipboardItem, Context, DismissEvent, Entity,
     EntityId, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Point,
@@ -28,7 +27,6 @@ use language::Buffer;
 use project::debugger::session::{Session, SessionQuirks, SessionState, SessionStateEvent};
 use project::{DebugScenarioContext, Fs, ProjectPath, TaskSourceKind, WorktreeId};
 use project::{Project, debugger::session::ThreadStatus};
-use rpc::proto::{self};
 use settings::Settings;
 use std::sync::Arc;
 use task::{DebugScenario, SharedTaskContext};
@@ -47,14 +45,6 @@ use workspace::{
     dock::{DockPosition, Panel, PanelEvent},
 };
 use zed_actions::debug_panel::ToggleFocus;
-
-pub struct DebuggerHistoryFeatureFlag;
-
-impl FeatureFlag for DebuggerHistoryFeatureFlag {
-    const NAME: &'static str = "debugger-history";
-    type Value = PresenceFlag;
-}
-register_feature_flag!(DebuggerHistoryFeatureFlag);
 
 const DEBUG_PANEL_KEY: &str = "DebugPanel";
 
@@ -954,25 +944,21 @@ impl DebugPanel {
                                             }),
                                         )
                                     })
-                                    .when(
-                                        cx.has_flag::<DebuggerHistoryFeatureFlag>(),
-                                        |this| {
-                                            this.child(Divider::vertical()).child(
-                                                SplitButton::new(
-                                                    self.render_history_button(
-                                                        &running_state,
-                                                        thread_status,
-                                                        window,
-                                                    ),
-                                                    self.render_history_toggle_button(
-                                                        thread_status,
-                                                        &running_state,
-                                                    )
-                                                    .into_any_element(),
-                                                )
-                                                .style(ui::SplitButtonStyle::Outlined),
+                                    .child(Divider::vertical())
+                                    .child(
+                                        SplitButton::new(
+                                            self.render_history_button(
+                                                &running_state,
+                                                thread_status,
+                                                window,
+                                            ),
+                                            self.render_history_toggle_button(
+                                                thread_status,
+                                                &running_state,
                                             )
-                                        },
+                                            .into_any_element(),
+                                        )
+                                        .style(ui::SplitButtonStyle::Outlined),
                                     )
                                 },
                             ),
@@ -1553,10 +1539,6 @@ impl Panel for DebugPanel {
             DockPosition::Left | DockPosition::Right => settings.default_width,
             DockPosition::Bottom => settings.default_height,
         }
-    }
-
-    fn remote_id() -> Option<proto::PanelId> {
-        Some(proto::PanelId::DebugPanel)
     }
 
     fn icon(&self, _window: &Window, cx: &App) -> Option<IconName> {

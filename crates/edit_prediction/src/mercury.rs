@@ -1,12 +1,10 @@
 use crate::{
     DebugEvent, EditPredictionFinishedDebugEvent, EditPredictionId, EditPredictionModelInput,
-    EditPredictionStartedDebugEvent, EditPredictionStore,
+    EditPredictionRejectReason, EditPredictionStartedDebugEvent, EditPredictionStore,
     open_ai_response::text_from_response,
-    prediction::{EditPredictionInputs, EditPredictionResult},
-    zeta::compute_edits,
+    prediction::{EditPredictionResult, compute_edits},
 };
 use anyhow::{Context as _, Result};
-use cloud_llm_client::EditPredictionRejectReason;
 use credentials_provider::CredentialsProvider;
 use futures::AsyncReadExt as _;
 use gpui::{
@@ -18,7 +16,16 @@ use language_model::{ApiKeyState, EnvVar, env_var};
 use release_channel::AppVersion;
 use serde::{Deserialize, Serialize};
 use std::{mem, ops::Range, path::Path, sync::Arc};
-use zeta_prompt::Zeta2PromptInput;
+use zeta_prompt::ExcerptRanges;
+
+struct PromptInput {
+    events: Vec<Arc<zeta_prompt::Event>>,
+    related_files: Vec<zeta_prompt::RelatedFile>,
+    cursor_path: Arc<Path>,
+    cursor_excerpt: Arc<str>,
+    cursor_offset_in_excerpt: usize,
+    excerpt_ranges: ExcerptRanges,
+}
 
 const MERCURY_API_URL: &str = "https://api.inceptionlabs.ai/v1/edit/completions";
 
@@ -52,7 +59,6 @@ impl Mercury {
             events,
             related_files,
             debug_tx,
-            trigger,
             ..
         }: EditPredictionModelInput,
         credentials_provider: Arc<dyn CredentialsProvider>,
@@ -77,7 +83,6 @@ impl Mercury {
 
         let http_client = cx.http_client();
         let cursor_point = position.to_point(&snapshot);
-        let request_start = cx.background_executor().now();
         let active_buffer = buffer.clone();
 
         let result = cx.background_spawn(async move {
@@ -110,20 +115,14 @@ impl Mercury {
                 + excerpt_ranges.editable_350.start)
                 ..(excerpt_offset_range.start + excerpt_ranges.editable_350.end);
 
-            let inputs = zeta_prompt::Zeta2PromptInput {
+            let inputs = PromptInput {
                 events,
-                related_files: Some(related_files),
+                related_files,
                 cursor_offset_in_excerpt: cursor_point.to_offset(&snapshot)
                     - excerpt_offset_range.start,
                 cursor_path: full_path.clone(),
                 cursor_excerpt,
-                excerpt_start_row: Some(excerpt_point_range.start.row),
                 excerpt_ranges,
-                syntax_ranges: Some(syntax_ranges),
-                active_buffer_diagnostics: vec![],
-                in_open_source_repo: false,
-                can_collect_data: false,
-                repo_url: None,
             };
 
             let prompt = build_prompt(&inputs);
@@ -234,7 +233,7 @@ impl Mercury {
 
             let editable_range = snapshot.anchor_range_inside(editable_offset_range);
 
-            anyhow::Ok((id, edits, snapshot, inputs, editable_range))
+            anyhow::Ok((id, edits, snapshot, editable_range))
         });
 
         cx.spawn(async move |ep_store, cx| {
@@ -252,19 +251,14 @@ impl Mercury {
                 cx.notify();
             })?;
 
-            let (id, edits, old_snapshot, inputs, editable_range) = result?;
+            let (id, edits, old_snapshot, editable_range) = result?;
             anyhow::Ok(Some(
                 EditPredictionResult::new(
                     EditPredictionId(id.into()),
                     &buffer,
                     &old_snapshot,
                     edits.into(),
-                    None,
                     Some(editable_range),
-                    EditPredictionInputs::V2(inputs),
-                    None,
-                    trigger,
-                    cx.background_executor().now() - request_start,
                     cx,
                 )
                 .await,
@@ -273,7 +267,7 @@ impl Mercury {
     }
 }
 
-fn build_prompt(inputs: &Zeta2PromptInput) -> String {
+fn build_prompt(inputs: &PromptInput) -> String {
     const RECENTLY_VIEWED_SNIPPETS_START: &str = "<|recently_viewed_code_snippets|>\n";
     const RECENTLY_VIEWED_SNIPPETS_END: &str = "<|/recently_viewed_code_snippets|>\n";
     const RECENTLY_VIEWED_SNIPPET_START: &str = "<|recently_viewed_code_snippet|>\n";
@@ -294,7 +288,7 @@ fn build_prompt(inputs: &Zeta2PromptInput) -> String {
         &mut prompt,
         RECENTLY_VIEWED_SNIPPETS_START..RECENTLY_VIEWED_SNIPPETS_END,
         |prompt| {
-            for related_file in inputs.related_files.as_deref().unwrap_or_default().iter() {
+            for related_file in &inputs.related_files {
                 for related_excerpt in &related_file.excerpts {
                     push_delimited(
                         prompt,

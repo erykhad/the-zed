@@ -3,10 +3,8 @@ use std::future::Future;
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Context as _, Result};
-use client::proto::ViewId;
 use collections::HashMap;
 use editor::DisplayPoint;
-use feature_flags::{FeatureFlagAppExt as _, NotebookFeatureFlag};
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui::{
@@ -69,21 +67,9 @@ pub(crate) const CONTROL_SIZE: f32 = 20.0;
 const NOTEBOOK_EXTENSION: &str = "ipynb";
 
 pub fn init(cx: &mut App) {
-    if cx.has_flag::<NotebookFeatureFlag>() || std::env::var("LOCAL_NOTEBOOK_DEV").is_ok() {
+    if std::env::var("LOCAL_NOTEBOOK_DEV").is_ok() {
         workspace::register_project_item::<NotebookEditor>(cx);
     }
-
-    cx.observe_flag::<NotebookFeatureFlag, _>({
-        move |flag, cx| {
-            if *flag {
-                workspace::register_project_item::<NotebookEditor>(cx);
-            } else {
-                // todo: there is no way to unregister a project item, so if the feature flag
-                // gets turned off they need to restart Zed.
-            }
-        }
-    })
-    .detach();
 }
 
 pub struct NotebookEditor {
@@ -93,7 +79,6 @@ pub struct NotebookEditor {
     focus_handle: FocusHandle,
     notebook_item: Entity<NotebookItem>,
     notebook_language: Shared<Task<Option<Arc<Language>>>>,
-    remote_id: Option<ViewId>,
     cell_list: ListState,
     notebook_mode: NotebookMode,
     selected_cell_index: usize,
@@ -213,7 +198,6 @@ impl NotebookEditor {
             focus_handle,
             notebook_item: notebook_item.clone(),
             notebook_language,
-            remote_id: None,
             cell_list,
             notebook_mode: NotebookMode::Command,
             selected_cell_index: 0,

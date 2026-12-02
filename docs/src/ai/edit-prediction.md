@@ -1,6 +1,6 @@
 ---
-title: AI Code Completion in Zed - Zeta, Copilot, Codestral, Mercury Coder
-description: Set up AI code completions in Zed with Zeta (built-in), GitHub Copilot, Codestral, or Mercury Coder. Multi-line predictions as you type.
+title: AI Code Completion in Zed - Copilot, Codestral, Mercury Coder
+description: Set up AI code completions in Zed with GitHub Copilot, Codestral, Mercury Coder, or a local server. Multi-line predictions as you type.
 ---
 
 # Edit Prediction
@@ -8,36 +8,17 @@ description: Set up AI code completions in Zed with Zeta (built-in), GitHub Copi
 Edit Prediction is how Zed's AI code completions work: an LLM predicts the code you want to write.
 As you type, Zed requests predictions from the edit prediction provider, which returns individual or multi-line suggestions you accept by pressing `tab`.
 
-The default provider is [Zeta, an open source model developed by Zed](https://zed.dev/blog/zeta2), but you can also use [other providers](#other-providers) like GitHub Copilot, Mercury Coder, and Codestral.
+The default provider is [GitHub Copilot](#github-copilot). You can also use [other providers](#other-providers) like Mercury Coder, Codestral, or a [local or self-hosted model](#local-and-self-hosted-models).
 
 For privacy and training data details, see
 [AI Privacy](./privacy-and-security.md) and
 [Feedback and Training Data](./ai-improvement.md#edit-predictions).
 
-## Configuring Zeta
+## Getting Started {#getting-started}
 
-To use Zeta, [sign in](../authentication.md#what-features-require-signing-in).
-Once signed in, predictions appear as you type.
+GitHub Copilot is the default provider. To use it, sign in from the Copilot icon in the status bar, as described in [GitHub Copilot](#github-copilot). To use another provider, see [Configuring Providers](#other-providers).
 
-You can confirm that Zeta is properly configured by opening the [Settings Editor](zed://settings/edit_predictions.providers) (`Cmd+,` on macOS or `Ctrl+,` on Linux/Windows) and searching for `edit_predictions`. The `provider` field should be set to `Zed AI`.
-
-Or verify this in your settings.json:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "provider": "zed"
-  }
-}
-```
-
-The Z icon in the status bar also indicates Zeta is active.
-
-### Pricing and Plans
-
-Zeta predictions are included with [Zed Pro](../account/plans-and-pricing.md#pro), the [Pro trial](../account/plans-and-pricing.md#trials), and the [Student](../account/plans-and-pricing.md#student) and [Business](../account/plans-and-pricing.md#business) plans. On the Free plan, you can use [other providers](#other-providers), like GitHub Copilot or a [local model](#local-and-self-hosted-models). See [Zed's pricing page](https://zed.dev/pricing) for details.
-
-### Switching Modes {#switching-modes}
+## Switching Modes {#switching-modes}
 
 Edit Prediction has two display modes:
 
@@ -167,9 +148,7 @@ The default debounce depends on the provider:
 | --------------------- | ------: |
 | GitHub Copilot        |   75 ms |
 | Codestral             |  150 ms |
-| Zed                   |    0 ms |
 | Mercury               |    0 ms |
-| Ollama                |    0 ms |
 | OpenAI-compatible API |    0 ms |
 
 Set `prediction_debounce` to `0` to disable the additional delay. Normal request throttling can still apply. Explicitly requesting a prediction with {#action editor::ShowEditPrediction} bypasses the configured debounce.
@@ -231,9 +210,9 @@ To completely turn off edit prediction across all providers, explicitly set the 
 }
 ```
 
-## Configuring Other Providers {#other-providers}
+## Configuring Providers {#other-providers}
 
-Edit Prediction also works with other providers.
+Zed supports these edit prediction providers.
 
 ### GitHub Copilot {#github-copilot}
 
@@ -319,18 +298,18 @@ After adding your API key, Codestral will appear in the provider dropdown in the
 
 ### Local and self-hosted models
 
-You can use local or self-hosted edit prediction models through Ollama or any server that implements the OpenAI completion API format. This works with Ollama, vLLM, llama.cpp server, LocalAI, and other compatible servers.
+You can use local or self-hosted edit prediction models through any server that implements the OpenAI completion API format. This works with Ollama, vLLM, llama.cpp server, LocalAI, and other compatible servers.
 
 #### Ollama
 
-Set `ollama` as your provider and configure the local model:
+Ollama serves an OpenAI-compatible completions endpoint. Set `open_ai_compatible_api` as your provider and point it at Ollama:
 
 ```json [settings]
 {
   "edit_predictions": {
-    "provider": "ollama",
-    "ollama": {
-      "api_url": "http://localhost:11434",
+    "provider": "open_ai_compatible_api",
+    "open_ai_compatible_api": {
+      "api_url": "http://localhost:11434/v1/completions",
       "model": "qwen2.5-coder:7b-base",
       "prompt_format": "infer",
       "max_output_tokens": 512
@@ -359,9 +338,6 @@ Set `open_ai_compatible_api` as your provider and configure the API endpoint:
 
 The `prompt_format` setting controls how code context is formatted for the model. Use `"infer"` to detect the format from the model name, or specify one explicitly:
 
-- `zeta` - Zeta 1 format
-- `zeta2` - Zeta 2 format
-- `zeta2_1` - Zeta 2.1 format
 - `code_llama` - CodeLlama format: `<PRE> prefix <SUF> suffix <MID>`
 - `star_coder` - StarCoder format: `<fim_prefix>prefix<fim_suffix>suffix<fim_middle>`
 - `deepseek_coder` - DeepSeek format with special unicode markers
@@ -371,42 +347,6 @@ The `prompt_format` setting controls how code context is formatted for the model
 - `glm` - GLM-4 format with code markers
 - `sweep` - [Sweep Next Edit](https://huggingface.co/sweepai/sweep-next-edit-1.5B/blob/main/run_model.py) rewrite-window format using `<|file_sep|>` file blocks for related files, `original/...`, `current/...`, and `updated/...`.
 - `infer` - Auto-detect from model name (default)
-
-With `"prompt_format": "infer"`, Zed automatically uses Zeta 2 format for models named `zeta2` and Zeta 2.1 format for models named `zeta2.1`.
-
-For example, to use Zeta 2 with Ollama:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "provider": "ollama",
-    "ollama": {
-      "api_url": "http://localhost:11434",
-      "model": "zeta2",
-      "prompt_format": "infer",
-      "max_output_tokens": 512
-    }
-  }
-}
-```
-
-To use Zeta 2.1 with an OpenAI-compatible server:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "provider": "open_ai_compatible_api",
-    "open_ai_compatible_api": {
-      "api_url": "http://localhost:8080/v1/completions",
-      "model": "zeta2.1",
-      "prompt_format": "infer",
-      "max_output_tokens": 512
-    }
-  }
-}
-```
-
-You can also set `"prompt_format": "zeta2"` or `"prompt_format": "zeta2_1"` explicitly when the model name does not match.
 
 Your OpenAI-compatible server must implement the OpenAI `/v1/completions` endpoint. Edit predictions will send POST requests with this format:
 

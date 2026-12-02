@@ -2964,11 +2964,8 @@ mod tests {
     async fn test_legacy_allow_fs_write_uses_sandbox_permission_options(
         cx: &mut gpui::TestAppContext,
     ) {
-        use feature_flags::FeatureFlagAppExt as _;
-
         crate::tests::init_test(cx);
         cx.update(|cx| {
-            cx.update_flags(true, vec!["sandboxing".to_string()]);
             let mut settings = agent_settings::AgentSettings::get_global(cx).clone();
             settings.tool_permissions.default = settings::ToolPermissionMode::Allow;
             settings.tool_permissions.tools.remove(TerminalTool::NAME);
@@ -3061,11 +3058,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     async fn test_unsandboxed_uses_sandbox_permission_options(cx: &mut gpui::TestAppContext) {
-        use feature_flags::FeatureFlagAppExt as _;
-
         crate::tests::init_test(cx);
         cx.update(|cx| {
-            cx.update_flags(true, vec!["sandboxing".to_string()]);
             let mut settings = agent_settings::AgentSettings::get_global(cx).clone();
             settings.tool_permissions.default = settings::ToolPermissionMode::Allow;
             settings.tool_permissions.tools.remove(TerminalTool::NAME);
@@ -3160,6 +3154,46 @@ mod tests {
         assert_eq!(environment.terminal_creation_count(), 0);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[gpui::test]
+    async fn test_sandbox_turned_off_for_thread_runs_command_unwrapped(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::tests::init_test(cx);
+        cx.update(|cx| {
+            let mut settings = agent_settings::AgentSettings::get_global(cx).clone();
+            settings.tool_permissions.default = settings::ToolPermissionMode::Allow;
+            settings.tool_permissions.tools.remove(TerminalTool::NAME);
+            settings.sandbox_permissions = agent_settings::SandboxPermissions::default();
+            agent_settings::AgentSettings::override_global(settings, cx);
+        });
+
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/root", serde_json::json!({})).await;
+        let project = project::Project::test(fs, ["/root".as_ref()], cx).await;
+
+        let environment = std::rc::Rc::new(cx.update(|cx| {
+            crate::tests::FakeThreadEnvironment::default().with_terminal(
+                crate::tests::FakeTerminalHandle::new_with_immediate_exit(cx, 0),
+            )
+        }));
+        #[allow(clippy::arc_with_non_send_sync)]
+        let tool = std::sync::Arc::new(SandboxedTerminalTool::new(project, environment.clone()));
+        let (event_stream, _receiver) = crate::ToolCallEventStream::test();
+        event_stream.set_unsandboxed_for_test(true);
+        let input: SandboxedTerminalToolInput = serde_json::from_value(serde_json::json!({
+            "command": "echo hi",
+            "cd": "root",
+        }))
+        .expect("sandboxed input should deserialize");
+
+        cx.update(|cx| tool.run(crate::ToolInput::resolved(input), event_stream, cx))
+            .await
+            .expect("command should run without prompting");
+
+        assert_eq!(environment.terminal_sandbox_wraps(), [false]);
+    }
+
     /// Regression test: choosing "Allow always" on a sandbox prompt must persist
     /// the grant to settings *only* — it must not also cache an in-memory thread
     /// grant. Otherwise removing the entry from settings.json wouldn't revoke it
@@ -3168,15 +3202,12 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     async fn test_allow_always_grant_is_revocable_via_settings(cx: &mut gpui::TestAppContext) {
-        use feature_flags::FeatureFlagAppExt as _;
-
         crate::tests::init_test(cx);
         // Auto-allow the terminal tool itself so only the *sandbox* escalation
         // prompts, and start with no persisted sandbox grants (mirroring a
         // settings.json that doesn't grant the path — e.g. after the user
         // removed it).
         cx.update(|cx| {
-            cx.update_flags(true, vec!["sandboxing".to_string()]);
             let mut settings = agent_settings::AgentSettings::get_global(cx).clone();
             settings.tool_permissions.default = settings::ToolPermissionMode::Allow;
             settings.tool_permissions.tools.remove(TerminalTool::NAME);
@@ -3298,11 +3329,8 @@ mod tests {
         crate::ToolCallEventStreamReceiver,
         std::rc::Rc<crate::tests::FakeThreadEnvironment>,
     ) {
-        use feature_flags::FeatureFlagAppExt as _;
-
         crate::tests::init_test(cx);
         cx.update(|cx| {
-            cx.update_flags(true, vec!["sandboxing".to_string()]);
             let mut settings = agent_settings::AgentSettings::get_global(cx).clone();
             settings.tool_permissions.default = settings::ToolPermissionMode::Allow;
             settings.tool_permissions.tools.remove(TerminalTool::NAME);

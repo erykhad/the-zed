@@ -125,7 +125,7 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     async fn auth_status_stdio_is_negotiated_and_connection_scoped(cx: &mut TestAppContext) {
-        use crate::acp::{connect, set_acp_beta};
+        use crate::acp::connect;
         use collections::HashMap;
         use gpui::{FutureExt as _, WeakEntity};
         use project::{
@@ -136,21 +136,14 @@ mod tests {
         use std::time::Duration;
 
         cx.update(|cx| {
-            let mut settings = settings::SettingsStore::test(cx);
-            settings.register_setting::<feature_flags::FeatureFlagsSettings>();
+            let settings = settings::SettingsStore::test(cx);
             cx.set_global(settings);
             release_channel::init("0.0.0".parse().expect("version"), cx);
         });
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().expect("project");
         let project = Project::example([directory.path()], &mut cx.to_async()).await;
-        for (version, beta, advertised) in [
-            (1, true, true),
-            (2, true, true),
-            (1, false, true),
-            (2, true, false),
-        ] {
-            cx.update(|cx| set_acp_beta(beta, cx));
+        for (version, advertised) in [(1, true), (2, true), (2, false)] {
             let mut auth = json!({"logout": {}});
             if advertised {
                 auth["status"] = json!({});
@@ -180,7 +173,7 @@ done
 "#.into()],
                 env: Some(HashMap::from_iter([
                     ("INIT".into(), init.to_string()),
-                    ("EXPECTED_QUERIES".into(), usize::from(beta && advertised).to_string()),
+                    ("EXPECTED_QUERIES".into(), usize::from(advertised).to_string()),
                 ])),
             };
             let connection = cx
@@ -202,7 +195,7 @@ done
                 .await
                 .expect("connect");
             let mut reports = connection.auth_status();
-            assert_eq!(reports.is_some(), beta && advertised);
+            assert_eq!(reports.is_some(), advertised);
             if let Some(reports) = &mut reports {
                 if reports.borrow().is_none() {
                     reports

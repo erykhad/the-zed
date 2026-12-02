@@ -4,8 +4,8 @@ use crate::{
     DiagnosticsTool, EditFileTool, FetchTool, FindPathTool, FindReferencesTool, GetCodeActionsTool,
     GoToDefinitionTool, GrepTool, ListAgentsAndModelsTool, ListDirectoryTool, MovePathTool,
     ProjectSnapshot, ReadFileTool, RenameTool, SandboxedTerminalTool, SpawnAgentTool,
-    SystemPromptTemplate, Template, Templates, TerminalTool, ToolPermissionDecision, WebSearchTool,
-    WriteFileTool, decide_permission_from_settings,
+    SystemPromptTemplate, Template, Templates, TerminalTool, ToolPermissionDecision, WriteFileTool,
+    decide_permission_from_settings,
 };
 use acp_thread::{AgentModelId, ClientUserMessageId, MentionUri, ProcessOutput};
 use action_log::ActionLog;
@@ -23,8 +23,6 @@ use agent_settings::{
 };
 use anyhow::{Context as _, Result, anyhow};
 use chrono::{DateTime, Local, Utc};
-use client::UserStore;
-use cloud_api_types::Plan;
 use collections::{HashMap, HashSet, IndexMap};
 use fs::Fs;
 use futures::{
@@ -46,7 +44,6 @@ use language_model::{
     LanguageModelToolChoice, LanguageModelToolResult, LanguageModelToolResultContent,
     LanguageModelToolUse, LanguageModelToolUseId, MessageContent, PromptCompactionStrategy,
     ProviderErrorCategory, Role, SelectedModel, Speed, StopReason, TokenUsage,
-    ZED_CLOUD_PROVIDER_ID,
 };
 use project::{Project, trusted_worktrees::TrustedWorktrees};
 use prompt_store::ProjectContext;
@@ -1338,7 +1335,6 @@ pub struct Thread {
     messages: Vec<Arc<Message>>,
     // Message count cannot detect replacements in frozen history while a successor streams.
     retained_history_revision: usize,
-    user_store: Entity<UserStore>,
     /// Holds the task that handles agent interaction until the end of the turn.
     /// Survives across multiple requests as the model performs tool calls and
     /// we run tools, report their results.
@@ -1492,7 +1488,6 @@ impl Thread {
             summary: None,
             messages: Vec::new(),
             retained_history_revision: 0,
-            user_store: project.read(cx).user_store(),
             running_turn: None,
             end_turn_at_next_boundary: false,
             pending_message: None,
@@ -1871,7 +1866,6 @@ impl Thread {
             summary: db_thread.detailed_summary,
             messages: db_thread.messages,
             retained_history_revision: 0,
-            user_store: project.read(cx).user_store(),
             running_turn: None,
             end_turn_at_next_boundary: false,
             pending_message: None,
@@ -1967,12 +1961,25 @@ impl Thread {
         sandboxing_enabled_for_project(self.project.read(cx), cx)
     }
 
-    /// Whether sandboxing is *applicable* for this thread's project (feature on,
-    /// local project, supported platform), regardless of whether it's been
+    /// Whether sandboxing is *applicable* for this thread's project (local
+    /// project, supported platform), regardless of whether it's been
     /// turned off in settings. The UI shows the sandbox indicator whenever this
     /// is true, drawing it struck-out when sandboxing is disabled.
     pub fn sandboxing_available(&self, cx: &App) -> bool {
-        sandboxing_available_for_project(self.project.read(cx), cx)
+        sandboxing_available_for_project(self.project.read(cx))
+    }
+
+    /// Whether this thread's own grants leave the sandbox in place. Settings can
+    /// still disable sandboxing independently of this.
+    pub fn sandboxed_for_thread(&self) -> bool {
+        !self.sandbox_grants.borrow().runs_unsandboxed()
+    }
+
+    /// Turns the sandbox on or off for this thread without changing its tools or
+    /// system prompt. Commands that are already running are unaffected.
+    pub fn set_sandboxed_for_thread(&mut self, sandboxed: bool, cx: &mut Context<Self>) {
+        self.sandbox_grants.borrow_mut().set_unsandboxed(!sandboxed);
+        cx.notify();
     }
 
     /// The directory subtrees the sandbox always grants write access to for this
@@ -2369,7 +2376,6 @@ impl Thread {
             self.project.clone(),
             environment.clone(),
         ));
-        self.add_tool(WebSearchTool);
 
         self.add_tool(AskUserTool);
 
@@ -2394,9 +2400,7 @@ impl Thread {
 
         // Sibling-thread tools are exposed at every depth: a subagent should
         // still be able to kick off independent sibling work on behalf of the
-        // user, even when it can no longer nest further subagents. Visibility
-        // to the model is gated by `CreateThreadToolFeatureFlag` in
-        // `Thread::enabled_tools`.
+        // user, even when it can no longer nest further subagents.
         self.add_tool(CreateThreadTool::new(environment.clone()));
         self.add_tool(ListAgentsAndModelsTool::new(environment));
     }
@@ -3439,8 +3443,7 @@ impl Thread {
         cx: &mut AsyncApp,
     ) -> Result<ControlFlow<()>> {
         let retry = this.update(cx, |this, cx| {
-            let user_store = this.user_store.read(cx);
-            this.handle_completion_error(error, attempt, user_store.plan(), cx)
+            this.handle_completion_error(error, attempt, cx)
         })??;
         let timer = cx.background_executor().timer(retry.duration);
         event_stream.send_retry(retry);
@@ -3550,8 +3553,6 @@ impl Thread {
                         })?;
                     }
                     LanguageModelCompletionEvent::Stop(_)
-                    | LanguageModelCompletionEvent::Started
-                    | LanguageModelCompletionEvent::Queued { .. }
                     | LanguageModelCompletionEvent::Thinking { .. }
                     | LanguageModelCompletionEvent::RedactedThinking { .. }
                     | LanguageModelCompletionEvent::ReasoningDetails(_)
@@ -3689,7 +3690,6 @@ impl Thread {
         &mut self,
         error: LanguageModelCompletionError,
         attempt: u8,
-        plan: Option<Plan>,
         cx: &mut Context<Self>,
     ) -> Result<acp_thread::RetryStatus> {
         if let LanguageModelCompletionError::ProviderRejection {
@@ -3700,17 +3700,7 @@ impl Thread {
             self.mark_token_limit_exceeded(*tokens, cx);
         }
 
-        let Some(model) = self.model() else {
-            return Err(anyhow!(error));
-        };
-
-        let auto_retry = if model.provider_id() == ZED_CLOUD_PROVIDER_ID {
-            plan.is_some()
-        } else {
-            true
-        };
-
-        if !auto_retry {
+        if self.model().is_none() {
             return Err(anyhow!(error));
         }
 
@@ -3797,7 +3787,7 @@ impl Thread {
             }
             Stop(StopReason::MaxTokens) => return Err(CompletionError::MaxTokens.into()),
             Stop(StopReason::ToolUse | StopReason::EndTurn) => {}
-            Started | Queued { .. } | Compaction(_) | InputTransformations(_) => {}
+            Compaction(_) | InputTransformations(_) => {}
         }
 
         Ok(None)
@@ -4419,7 +4409,7 @@ impl Thread {
             .model()
             .ok_or_else(|| anyhow!(NoModelConfiguredError))?;
         let tools = if let Some(turn) = self.running_turn.as_ref() {
-            build_request_tools(&turn.tools, cx)
+            build_request_tools(&turn.tools)
         } else {
             Vec::new()
         };
@@ -4512,7 +4502,6 @@ impl Thread {
                     None
                 }
             })
-            .filter(|(tool_name, _)| crate::tools::tool_feature_flag_enabled(tool_name, cx))
             .collect::<BTreeMap<_, _>>();
 
         let mut context_server_tools = Vec::new();
@@ -4797,7 +4786,7 @@ impl Thread {
             BTreeMap::new()
         };
         let available_tools = enabled_tools.keys().cloned().collect();
-        let tools = build_request_tools(&enabled_tools, cx);
+        let tools = build_request_tools(&enabled_tools);
         // Keeping the tool definitions preserves the cached prefix, but
         // compaction can't execute or retain tool calls.
         let tool_choice = (!tools.is_empty()).then_some(LanguageModelToolChoice::None);
@@ -4894,9 +4883,6 @@ impl Thread {
                     max_attempts: 1,
                 })
             }
-            // Retrying won't help until the user consents to data retention
-            // or switches models.
-            DataRetentionConsentRequired { .. } => None,
             // Retrying won't help until the thread picks another model.
             ModelUnavailable { .. } => None,
             // `Other` includes mid-stream mapping failures that can be caused by
@@ -4962,47 +4948,15 @@ fn total_input_tokens(usage: language_model::TokenUsage) -> u64 {
 
 fn build_request_tools(
     tools: &BTreeMap<SharedString, Arc<dyn AnyAgentTool>>,
-    cx: &App,
 ) -> Vec<LanguageModelRequestTool> {
-    let sandboxing_enabled = crate::sandboxing::sandboxing_enabled(cx);
     tools
         .iter()
         .map(|(tool_name, tool)| {
             log::trace!("Including tool: {}", tool_name);
-            let mut description = tool.description().to_string();
-            let mut schema = tool.input_schema();
-            // TEMPORARY (sandboxing feature flag): with the flag off,
-            // the fetch and create_directory descriptions/schemas must
-            // not advertise sandbox-dependent behavior (host grants,
-            // out-of-project creation via the `reason` field), since
-            // the corresponding runtime paths are disabled. Restore
-            // the pre-sandboxing model-facing surface here rather than
-            // forking the tools; delete this when the flag is removed
-            // again.
-            if !sandboxing_enabled {
-                if tool_name.as_ref() == FetchTool::NAME {
-                    description = "Fetches a URL and returns the content as Markdown.".to_string();
-                } else if tool_name.as_ref() == CreateDirectoryTool::NAME {
-                    description = "Creates a new directory at the specified path within \
-                        the project. Returns confirmation that the directory was \
-                        created.\n\nThis tool creates a directory and all necessary \
-                        parent directories. It should be used whenever you need to \
-                        create new directories within the project.\nThe only supported \
-                        path outside the project is `~/.agents/skills` or a descendant, \
-                        for global agent skills."
-                        .to_string();
-                    if let Some(properties) = schema
-                        .get_mut("properties")
-                        .and_then(|value| value.as_object_mut())
-                    {
-                        properties.remove("reason");
-                    }
-                }
-            }
             LanguageModelRequestTool::function(
                 tool_name.to_string(),
-                description,
-                schema,
+                tool.description().to_string(),
+                tool.input_schema(),
                 tool.supports_input_streaming(),
             )
         })
@@ -5972,6 +5926,13 @@ impl ToolCallEventStream {
             ToolCallEventStreamReceiver(events_rx),
             cancellation_tx,
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_unsandboxed_for_test(&self, unsandboxed: bool) {
+        self.sandbox_grants
+            .borrow_mut()
+            .set_unsandboxed(unsandboxed);
     }
 
     /// Signal cancellation for this event stream. Only available in tests.

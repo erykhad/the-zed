@@ -23,7 +23,6 @@ agent_skills.workspace = true
 anyhow.workspace = true
 audio.workspace = true
 client.workspace = true
-cloud_api_types.workspace = true
 component.workspace = true
 codestral.workspace = true
 collections.workspace = true
@@ -37,7 +36,6 @@ editor.workspace = true
 extension.workspace = true
 extension_host.workspace = true
 fs.workspace = true
-feature_flags.workspace = true
 futures.workspace = true
 fuzzy.workspace = true
 gpui.workspace = true
@@ -55,7 +53,6 @@ regex.workspace = true
 platform_title_bar.workspace = true
 project.workspace = true
 release_channel.workspace = true
-rodio.workspace = true
 schemars.workspace = true
 search.workspace = true
 serde.workspace = true
@@ -78,7 +75,7 @@ credentials_provider = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
-language_models = { workspace = true, features = ["test-support"] }
+language_models.workspace = true
 paths.workspace = true
 pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }

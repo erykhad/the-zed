@@ -71,8 +71,8 @@ jobs:
       run: ./script/linux
     - name: Download WASI SDK
       run: ./script/download-wasi-sdk
-    # Ubuntu 22.04 keeps the required glibc version low, but its own clang is
-    # too old to build webrtc-sys.
+    # Ubuntu 22.04 keeps the required glibc version low. script/bundle-linux
+    # links with clang and lld, so install clang 18 explicitly.
     - name: Install clang 18
       run: |
         sudo curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc

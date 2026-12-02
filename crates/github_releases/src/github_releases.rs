@@ -2,7 +2,7 @@ mod releases;
 
 pub use releases::{
     AssetKind, GitHubLspBinaryVersion, GithubRelease, GithubReleaseAsset, build_asset_url,
-    get_release_by_tag_name, latest_github_release,
+    get_release_by_tag_name, github_releases, latest_github_release,
 };
 
 use std::{path::Path, pin::Pin, sync::Arc, task::Poll};

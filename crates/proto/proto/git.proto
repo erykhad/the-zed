@@ -118,12 +118,6 @@ message GitBranches {
   ProjectPath repository = 2;
 }
 
-message UpdateGitBranch {
-  uint64 project_id = 1;
-  string branch_name = 2;
-  ProjectPath repository = 3;
-}
-
 message UpdateRepository {
   uint64 project_id = 1;
   uint64 id = 2;

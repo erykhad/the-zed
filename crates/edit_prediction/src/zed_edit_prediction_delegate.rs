@@ -1,7 +1,5 @@
-use std::{cmp, sync::Arc, time::Duration};
+use std::{cmp, time::Duration};
 
-use client::{Client, UserStore};
-use cloud_llm_client::EditPredictionRejectReason;
 use edit_prediction_types::{
     EditPredictionDelegate, EditPredictionDiscardReason, EditPredictionIconSet,
     EditPredictionRequestTrigger, SuggestionDisplayType,
@@ -10,7 +8,7 @@ use gpui::{App, Entity, prelude::*};
 use language::ToPoint as _;
 use project::Project;
 
-use crate::{BufferEditPrediction, EditPredictionStore};
+use crate::{BufferEditPrediction, EditPredictionRejectReason, EditPredictionStore};
 
 pub struct ZedEditPredictionDelegate {
     store: Entity<EditPredictionStore>,
@@ -18,13 +16,8 @@ pub struct ZedEditPredictionDelegate {
 }
 
 impl ZedEditPredictionDelegate {
-    pub fn new(
-        project: Entity<Project>,
-        client: &Arc<Client>,
-        user_store: &Entity<UserStore>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let store = EditPredictionStore::global(client, user_store, cx);
+    pub fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
+        let store = EditPredictionStore::global(cx);
         store.update(cx, |store, cx| {
             store.register_project(&project, cx);
         });
@@ -47,7 +40,7 @@ impl EditPredictionDelegate for ZedEditPredictionDelegate {
     }
 
     fn display_name() -> &'static str {
-        "Zed's Edit Predictions"
+        "Edit Predictions"
     }
 
     fn show_predictions_in_menu() -> bool {
@@ -59,11 +52,7 @@ impl EditPredictionDelegate for ZedEditPredictionDelegate {
     }
 
     fn icons(&self, cx: &App) -> EditPredictionIconSet {
-        self.store.read(cx).icons(cx)
-    }
-
-    fn usage(&self, cx: &App) -> Option<client::EditPredictionUsage> {
-        self.store.read(cx).usage(cx)
+        self.store.read(cx).icons()
     }
 
     fn is_enabled(
@@ -84,19 +73,9 @@ impl EditPredictionDelegate for ZedEditPredictionDelegate {
         buffer: Entity<language::Buffer>,
         cursor_position: language::Anchor,
         debounce_duration: Duration,
-        trigger: EditPredictionRequestTrigger,
+        _trigger: EditPredictionRequestTrigger,
         cx: &mut Context<Self>,
     ) {
-        let store = self.store.read(cx);
-
-        if store.user_store.read_with(cx, |user_store, cx| {
-            user_store.account_too_young()
-                || user_store.has_overdue_invoices()
-                || crate::zed_edit_predictions_excluded_from_plan(user_store, cx)
-        }) {
-            return;
-        }
-
         self.store.update(cx, |store, cx| {
             if let Some(current) =
                 store.prediction_at(&buffer, Some(cursor_position), &self.project, cx)
@@ -112,7 +91,6 @@ impl EditPredictionDelegate for ZedEditPredictionDelegate {
                 buffer,
                 cursor_position,
                 debounce_duration,
-                trigger,
                 cx,
             )
         });
@@ -216,7 +194,7 @@ impl EditPredictionDelegate for ZedEditPredictionDelegate {
             Some(edit_prediction_types::EditPrediction::Local {
                 id: Some(prediction.id.0.clone()),
                 edits: edits[edit_start_ix..edit_end_ix].to_vec(),
-                cursor_position: prediction.cursor_position,
+                cursor_position: None,
                 edit_preview: Some(prediction.edit_preview.clone()),
             })
         })

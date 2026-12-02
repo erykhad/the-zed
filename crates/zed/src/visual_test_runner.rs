@@ -100,7 +100,6 @@ use {
     anyhow::{Context as _, Result},
     assets::Assets,
     editor::display_map::DisplayRow,
-    feature_flags::FeatureFlagAppExt as _,
     git_ui::project_diff::ProjectDiff,
     gpui::{
         App, AppContext as _, Bounds, Entity, KeyBinding, Modifiers, VisualTestAppContext,
@@ -183,7 +182,6 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
         release_channel::init(semver::Version::new(0, 0, 0), cx);
         command_palette::init(cx);
         editor::init(cx);
-        call::init(app_state.client.clone(), app_state.user_store.clone(), cx);
         title_bar::init(cx);
         project_panel::init(cx);
         outline_panel::init(cx);
@@ -203,12 +201,7 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
         prompt_store::init(cx);
         let prompt_builder = prompt_store::PromptBuilder::load(app_state.fs.clone(), false, cx);
         language_model::init(cx);
-        client::RefreshLlmTokenListener::register(
-            app_state.client.clone(),
-            app_state.user_store.clone(),
-            cx,
-        );
-        language_models::init(app_state.user_store.clone(), app_state.client.clone(), cx);
+        language_models::init(app_state.client.clone(), cx);
         git_ui::init(cx);
         project::AgentRegistryStore::init_global(
             cx,
@@ -986,7 +979,7 @@ fn init_app_state(cx: &mut App) -> Arc<AppState> {
     let client = client::Client::new(http_client, cx);
     let session = cx.new(|cx| session::AppSession::new(Session::test(), cx));
     let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
-    let workspace_store = cx.new(|cx| workspace::WorkspaceStore::new(client.clone(), cx));
+    let workspace_store = cx.new(|_| workspace::WorkspaceStore::new());
 
     theme_settings::init(theme::LoadThemes::JustBase, cx);
     client::init(&client, cx);
@@ -1467,10 +1460,9 @@ fn run_settings_ui_subpage_visual_tests(
 
 /// Runs visual tests for the diff review button in git diff views.
 ///
-/// This test captures three states:
-/// 1. Diff view with feature flag enabled (button visible)
-/// 2. Diff view with feature flag disabled (no button)
-/// 3. Regular editor with feature flag enabled (no button - only shows in diff views)
+/// This test captures two states:
+/// 1. Diff view (button visible)
+/// 2. Regular editor (no button - only shows in diff views)
 #[cfg(target_os = "macos")]
 fn run_diff_review_visual_tests(
     app_state: Arc<AppState>,
@@ -1565,12 +1557,7 @@ import { AiPaneTabContext } from 'context';
         cx.run_until_parked();
     }
 
-    // Test 1: Diff view with feature flag enabled
-    // Enable the feature flag
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["diff-review".to_string()]);
-    });
-
+    // Test 1: Diff view
     let workspace_window: WindowHandle<Workspace> = cx
         .update(|cx| {
             cx.open_window(
@@ -1611,7 +1598,7 @@ import { AiPaneTabContext } from 'context';
 
     cx.run_until_parked();
 
-    // Capture Test 1: Diff with flag enabled
+    // Capture Test 1: Diff view
     let test1_result = run_visual_test(
         "diff_review_button_enabled",
         workspace_window.into(),
@@ -1619,36 +1606,7 @@ import { AiPaneTabContext } from 'context';
         update_baseline,
     )?;
 
-    // Test 2: Diff view with feature flag disabled
-    // Disable the feature flag
-    cx.update(|cx| {
-        cx.update_flags(false, vec![]);
-    });
-
-    // Refresh window
-    cx.update_window(workspace_window.into(), |_, window, _cx| {
-        window.refresh();
-    })?;
-
-    for _ in 0..3 {
-        cx.advance_clock(Duration::from_millis(100));
-        cx.run_until_parked();
-    }
-
-    // Capture Test 2: Diff with flag disabled
-    let test2_result = run_visual_test(
-        "diff_review_button_disabled",
-        workspace_window.into(),
-        cx,
-        update_baseline,
-    )?;
-
-    // Test 3: Regular editor with flag enabled (should NOT show button)
-    // Re-enable the feature flag
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["diff-review".to_string()]);
-    });
-
+    // Test 3: Regular editor (should NOT show button)
     // Create a new window with just a regular editor
     let regular_window: WindowHandle<Workspace> = cx
         .update(|cx| {
@@ -1706,7 +1664,7 @@ import { AiPaneTabContext } from 'context';
 
     cx.run_until_parked();
 
-    // Capture Test 3: Regular editor with flag enabled (no button)
+    // Capture Test 3: Regular editor (no button)
     let test3_result = run_visual_test(
         "diff_review_button_regular_editor",
         regular_window.into(),
@@ -1943,7 +1901,6 @@ import { AiPaneTabContext } from 'context';
     // Return combined result
     let all_results = [
         &test1_result,
-        &test2_result,
         &test3_result,
         &test4_result,
         &test5_result,
@@ -3520,10 +3477,6 @@ fn run_sidebar_duplicate_project_names_visual_tests(
     std::fs::create_dir_all(&foo_zed)?;
     std::fs::create_dir_all(&bar_zed)?;
     std::fs::create_dir_all(&baz_zed)?;
-
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["agent-v2".to_string()]);
-    });
 
     let mut has_baseline_update = None;
 
