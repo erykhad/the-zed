@@ -1,23 +1,19 @@
 ---
 title: Zed on Linux
-description: "The installation script on the download page is the fastest way to install Zed:"
+description: "Install this fork of Zed on Linux from its GitHub releases."
 ---
 
 # Zed on Linux
 
 ## Standard Installation
 
-The installation script on the [download](https://zed.dev/download) page is the fastest way to install Zed:
+The installation script downloads the latest release from this fork's [GitHub Releases](https://github.com/erykhad/the-zed/releases) and installs it into `~/.local`:
 
 ```sh
-curl -f https://zed.dev/install.sh | sh
+curl -f https://raw.githubusercontent.com/erykhad/the-zed/main/script/install.sh | sh
 ```
 
-We also offer a preview build of Zed which receives updates about a week ahead of stable. You can install it with:
-
-```sh
-curl -f https://zed.dev/install.sh | ZED_CHANNEL=preview sh
-```
+The zed.dev install script installs official Zed, not this fork.
 
 The Zed installed by the script works best on systems that:
 
@@ -38,43 +34,18 @@ You will need to build from source for:
 
 Zed is open source, and [you can install from source](./development/linux.md).
 
-### Installing via a package manager
+### Package managers
 
-There are several third-party Zed packages for various Linux distributions and package managers, sometimes under `zed-editor`. Availability varies by distribution, but you may be able to install Zed using one of these packages:
-
-- Arch: [`zed`](https://archlinux.org/packages/extra/x86_64/zed/)
-- Arch (AUR): [`zed-git`](https://aur.archlinux.org/packages/zed-git), [`zed-preview`](https://aur.archlinux.org/packages/zed-preview), [`zed-preview-bin`](https://aur.archlinux.org/packages/zed-preview-bin)
-- Fedora/Ultramarine (Terra): [`zed`](https://github.com/terrapkg/packages/tree/frawhide/anda/devs/zed/stable), [`zed-preview`](https://github.com/terrapkg/packages/tree/frawhide/anda/devs/zed/preview), [`zed-nightly`](https://github.com/terrapkg/packages/tree/frawhide/anda/devs/zed/nightly)
-- Homebrew: [`zed`](https://formulae.brew.sh/cask/zed), [`zed@preview`](https://formulae.brew.sh/cask/zed@preview)
-- Manjaro: [`zed`](https://manjaristas.org/branch_compare?q=zed)
-- Conda: [`zed`](https://anaconda.org/conda-forge/zed)
-- Nix: `zed-editor` ([unstable](https://search.nixos.org/packages?channel=unstable&show=zed-editor))
-- Solus: [`zed`](https://github.com/getsolus/packages/tree/main/packages/z/zed)
-- Parabola: [`zed`](https://www.parabola.nu/packages/extra/x86_64/zed/)
-- ALT Linux (Sisyphus): [`zed`](https://packages.altlinux.org/en/sisyphus/srpms/zed/)
-- AOSC OS: [`zed`](https://packages.aosc.io/packages/zed)
-- Flathub: [`dev.zed.Zed`](https://flathub.org/apps/dev.zed.Zed)
-
-See [Repology](https://repology.org/project/zed-editor/versions) for a current list of Zed packages in various repositories.
-
-### Community
-
-When installing a third-party package please be aware that it may not be completely up to date and may be slightly different from the Zed we package (a common change is to rename the binary to `zedit` or `zeditor` to avoid conflicting with other packages).
-
-We'd love your help making Zed available for everyone. If Zed is not yet available for your package manager, and you would like to fix that, we have some notes on [how to do it](./development/linux.md#notes-for-packaging-zed).
-
-The packages in this section provide binary installs for Zed but are not official packages within the associated distributions. These packages are maintained by community members and as such a higher level of caution should be taken when installing them.
+Distribution packages, Flathub and Homebrew ship official Zed, not this fork. To package this fork yourself, see the [packaging notes](./development/linux.md#notes-for-packaging-zed).
 
 ### Downloading manually
 
-If you'd prefer, you can install Zed by downloading our pre-built .tar.gz. This is the same artifact that our install script uses, but you can customize the location of your installation by modifying the instructions below:
+If you'd prefer, you can install Zed by downloading the pre-built .tar.gz. This is the same artifact that the install script uses, but you can customize the location of your installation by modifying the instructions below:
 
 Download the `.tar.gz` file:
 
-- [zed-linux-x86_64.tar.gz](https://cloud.zed.dev/releases/stable/latest/download?asset=zed&arch=x86_64&os=linux&source=docs)
-  ([preview](https://cloud.zed.dev/releases/preview/latest/download?asset=zed&arch=x86_64&os=linux&source=docs))
-- [zed-linux-aarch64.tar.gz](https://cloud.zed.dev/releases/stable/latest/download?asset=zed&arch=aarch64&os=linux&source=docs)
-  ([preview](https://cloud.zed.dev/releases/preview/latest/download?asset=zed&arch=aarch64&os=linux&source=docs))
+- [zed-linux-x86_64.tar.gz](https://github.com/erykhad/the-zed/releases/latest/download/zed-linux-x86_64.tar.gz)
+- [zed-linux-aarch64.tar.gz](https://github.com/erykhad/the-zed/releases/latest/download/zed-linux-aarch64.tar.gz)
 
 Then ensure that the `zed` binary in the tarball is on your path. The easiest way is to unpack the tarball and create a symlink:
 
@@ -198,7 +169,7 @@ Using [vkdevicechooser](https://github.com/jiriks74/vkdevicechooser).
 
 #### Reporting graphics issues
 
-If Vulkan is configured correctly, and Zed is still not working for you, please [file an issue](https://github.com/zed-industries/zed) with as much information as possible.
+If Vulkan is configured correctly, and Zed is still not working for you, please [file an issue](https://github.com/erykhad/the-zed/issues/new/choose) with as much information as possible.
 
 When reporting issues where Zed fails to start due to graphics initialization errors on GitHub, it can be impossible to run the {#action zed::CopySystemSpecsIntoClipboard} command like we instruct you to in our issue template. We provide an alternative way to collect the system specs specifically for this situation.
 

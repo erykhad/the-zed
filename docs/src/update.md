@@ -1,17 +1,19 @@
 ---
 title: Update Zed
-description: "Zed checks for new versions and lets you know when one is available."
+description: "Zed downloads and installs new releases of this fork from its GitHub releases."
 ---
 
 # Update Zed
 
-Zed checks for new versions and lets you know when one is available. It does not download or install updates.
+Zed updates itself from this fork's [GitHub Releases](https://github.com/erykhad/the-zed/releases). It downloads and installs a newer release, then asks you to restart.
 
 ## Update checks
 
-By default, Zed periodically checks its release server for a newer version. When one is available, a dot appears on the user menu in the title bar, and the menu shows the available version. Selecting it opens the release notes.
+By default, Zed checks for a newer release when it starts and then every hour. A release counts as newer when it was built from a different commit than the version you're running.
 
-To update, download and install the new version yourself.
+When a newer release includes an installer for your platform, Zed downloads it, checks it against the SHA-256 digest GitHub publishes for it, and installs it. The title bar shows the progress. When the update is installed, a **Restart to Update** button appears in the title bar.
+
+On macOS and Linux, updating requires `rsync`.
 
 To check right away, run {#action auto_update::Check} from the Command Palette.
 
@@ -25,4 +27,4 @@ Type and select {#action zed::About}. A modal will appear with your version info
 
 ## How to control update checks
 
-To turn off update checks, open the Settings Editor (Cmd ,) and find `Auto Update` under General Settings.
+To turn off automatic updates, open the Settings Editor (Cmd ,) and find `Auto Update` under General Settings.

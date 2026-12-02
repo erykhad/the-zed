@@ -1,60 +1,55 @@
 ---
 title: Install Zed - macOS, Linux, Windows
-description: Download and install Zed on macOS, Linux, or Windows. Includes Homebrew, direct download, and package manager options.
+description: Download and install this fork of Zed on macOS, Linux, or Windows from its GitHub releases.
 ---
 
 # Installing Zed
 
 ## Download Zed
 
+This fork publishes its builds on [GitHub Releases](https://github.com/erykhad/the-zed/releases). The installers on zed.dev, Homebrew and winget install official Zed, not this fork.
+
+| Platform              | File                       |
+| --------------------- | -------------------------- |
+| macOS (Apple silicon) | `Zed-aarch64.dmg`          |
+| Windows (x86_64)      | `Zed-x86_64.exe`           |
+| Linux (x86_64)        | `zed-linux-x86_64.tar.gz`  |
+| Linux (aarch64)       | `zed-linux-aarch64.tar.gz` |
+
+Intel Macs and Windows on Arm have no release build. [Build Zed from source](./development.md) for those.
+
+Once installed, Zed downloads and installs new releases itself. See [Update Zed](./update.md).
+
 ### macOS
 
-Get the latest stable builds via [the download page](https://zed.dev/download). If you want to download our preview build, you can find it on its [releases page](https://zed.dev/releases/preview). After the first manual installation, Zed will periodically check for install updates.
+Download `Zed-aarch64.dmg`, open it, and drag Zed to your Applications folder.
 
-You can also install Zed stable via Homebrew:
-
-```sh
-brew install --cask zed
-```
-
-As well as Zed preview:
+Release builds may not be code signed, in which case Gatekeeper blocks the first launch. Allow Zed under **System Settings** → **Privacy & Security**, or run:
 
 ```sh
-brew install --cask zed@preview
+xattr -dr com.apple.quarantine /Applications/Zed.app
 ```
+
+The [installation script](#linux) also works on macOS, where it installs into `/Applications`.
 
 ### Windows
 
-Get the latest stable builds via [the download page](https://zed.dev/download). If you want to download our preview build, you can find it on its [releases page](https://zed.dev/releases/preview). After the first manual installation, Zed will periodically check for install updates.
+Download and run `Zed-x86_64.exe`.
 
-Additionally, you can install Zed using winget:
-
-```sh
-winget install -e --id ZedIndustries.Zed
-```
+Release builds may not be code signed, in which case SmartScreen warns before the installer runs. Choose **More info** → **Run anyway**.
 
 ### Linux
 
-For most Linux users, the easiest way to install Zed is through our installation script:
+The installation script downloads the latest release and installs it into `~/.local`:
 
 ```sh
-curl -f https://zed.dev/install.sh | sh
+curl -f https://raw.githubusercontent.com/erykhad/the-zed/main/script/install.sh | sh
 ```
 
-You can now optionally specify a **version** of Zed to install using the `ZED_VERSION` environment variable:
+To install a specific release, set `ZED_VERSION` to its tag:
 
 ```sh
-# Install the latest stable version (default)
-curl -f https://zed.dev/install.sh | sh
-
-# Install a specific version
-curl -f https://zed.dev/install.sh | ZED_VERSION=0.216.0 sh
-```
-
-To install the preview build, which receives updates about a week ahead of stable:
-
-```sh
-curl -f https://zed.dev/install.sh | ZED_CHANNEL=preview sh
+curl -f https://raw.githubusercontent.com/erykhad/the-zed/main/script/install.sh | ZED_VERSION=v0.230.0-gabc1234 sh
 ```
 
 This script supports `x86_64` and `AArch64`, as well as common Linux distributions: Ubuntu, Arch, Debian, RedHat, CentOS, Fedora, and more.

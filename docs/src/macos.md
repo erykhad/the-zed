@@ -9,25 +9,11 @@ Zed is developed primarily on macOS, making it a first-class platform with full 
 
 ## Installing Zed
 
-Download Zed from the [download page](https://zed.dev/download). The download is a `.dmg` file—open it and drag Zed to your Applications folder.
+Download `Zed-aarch64.dmg` from this fork's [GitHub Releases](https://github.com/erykhad/the-zed/releases), open it, and drag Zed to your Applications folder. Release builds are for Apple silicon only. On an Intel Mac, build Zed from source.
 
-For the preview build, which receives updates about a week ahead of stable, visit the [preview releases page](https://zed.dev/releases/preview).
+After installation, Zed downloads and installs new releases itself, then asks you to restart. See [Update Zed](./update.md).
 
-After installation, Zed checks for updates automatically and prompts you when a new version is available.
-
-### Homebrew
-
-You can also install Zed using Homebrew:
-
-```sh
-brew install --cask zed
-```
-
-For the preview version:
-
-```sh
-brew install --cask zed@preview
-```
+The Homebrew casks and the zed.dev downloads install official Zed, not this fork.
 
 ### Building from Source
 
@@ -146,4 +132,4 @@ If Zed uses more resources than expected:
 2. Try disabling extensions one by one to identify conflicts
 3. For large projects, consider using [project settings](./reference/all-settings.md#file-scan-exclusions) to exclude unnecessary folders from indexing
 
-For additional help, see the [Troubleshooting guide](./troubleshooting.md) or visit the [Zed Discord](https://discord.gg/zed-community).
+For additional help, see the [Troubleshooting guide](./troubleshooting.md) or [file an issue](https://github.com/erykhad/the-zed/issues/new/choose).

@@ -72,7 +72,6 @@
 
 - [Worktree Trust](./worktree-trust.md)
 - [Telemetry](./telemetry.md)
-- [SOC2](./soc2.md)
 
 # Platform Support
 
@@ -215,5 +214,4 @@
   - [Performance](./performance.md)
   - [UI/UX Checklist](./development/ui-checklist.md)
   - [Glossary](./development/glossary.md)
-- [Release Notes](./development/release-notes.md)
 - [Debugging Crashes](./development/debugging-crashes.md)

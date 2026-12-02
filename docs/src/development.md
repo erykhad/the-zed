@@ -129,8 +129,6 @@ While a trace is recording, open the command palette and run one of the followin
 - `zed: save etw trace`: stops recording and saves the trace to disk
 - `zed: cancel etw trace`: stops recording without saving
 
-## Contributor links
+## See also
 
 - [Debugging Crashes](./development/debugging-crashes.md)
-- [Code of Conduct](https://zed.dev/code-of-conduct)
-- [Zed Contributor License](https://zed.dev/cla)

@@ -7,7 +7,7 @@ description: "Guide to building zed for linux for Zed development."
 
 ## Repository
 
-Clone the [Zed repository](https://github.com/zed-industries/zed).
+Clone [this repository](https://github.com/erykhad/the-zed).
 
 ## Dependencies
 

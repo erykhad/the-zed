@@ -11,28 +11,16 @@ This guide covers how to uninstall Zed on different operating systems.
 
 ### Standard Installation
 
-If you installed Zed by downloading it from the website:
+If you installed Zed from this fork's GitHub Releases:
 
 1. Quit Zed if it's running
 2. Open Finder and go to your Applications folder
 3. Drag Zed to the Trash (or right-click and select "Move to Trash")
 4. Empty the Trash
 
-### Homebrew Installation
-
-If you installed Zed using Homebrew, use the following command:
-
-```sh
-brew uninstall --cask zed
-```
-
-Or for the preview version:
-
-```sh
-brew uninstall --cask zed@preview
-```
-
 ### Removing User Data (Optional)
+
+> **Note:** These folders are shared with official Zed. If you also use official Zed, deleting them removes its settings and data too.
 
 To completely remove all Zed configuration files and data:
 
@@ -102,6 +90,8 @@ Alternatively, you can:
 
 ### Removing User Data (Optional)
 
+> **Note:** These folders are shared with official Zed. If you also use official Zed, deleting them removes its settings and data too.
+
 To completely remove all Zed configuration files and data:
 
 1. Press `Windows key + R` to open Run
@@ -118,4 +108,4 @@ If you encounter issues during uninstallation:
 - **Linux**: If the uninstall script fails, check the error message and consider manual removal of the directories listed above.
 - **All platforms**: If you want to start fresh while keeping Zed installed, you can delete the configuration directories instead of uninstalling the application entirely.
 
-For additional help, see our [Linux-specific documentation](./linux.md) or visit the [Zed community](https://zed.dev/community-links).
+For additional help, see the [Linux-specific documentation](./linux.md) or [file an issue](https://github.com/erykhad/the-zed/issues/new/choose).

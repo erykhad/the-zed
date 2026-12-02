@@ -7,7 +7,7 @@ description: "Guide to building zed for macos for Zed development."
 
 ## Repository
 
-Clone the [Zed repository](https://github.com/zed-industries/zed).
+Clone [this repository](https://github.com/erykhad/the-zed).
 
 ## Dependencies
 
@@ -122,11 +122,9 @@ This fork's release workflows don't set `SENTRY_AUTH_TOKEN`, so `script/bundle-m
 - Run `sample Zed 10 -f zed-sample.txt` (adjust the process name for Preview or Nightly).
 - Get the exact build: type {#action zed::About} in the command palette and copy the version and commit.
 
-The `zed-sample.txt` file can be sent to Zed together with the exact version.
+Keep the `zed-sample.txt` file together with the exact version.
 
 ### Later
-
-This can be done by Zed staff.
 
 - Find the binary UUID in the `Binary Images` section at the bottom of the sample output.
 - Find the `zed.dwarf` from the `script/bundle-mac` run that built that binary, and check that its UUID matches (`dwarfdump --uuid zed.dwarf`).

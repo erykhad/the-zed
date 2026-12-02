@@ -15,7 +15,7 @@ TBD: Glossary Improvement
 Questions:
 
 - Can we generate this list from doc comments throughout zed?
-- We should have a section that shows the various UI parts and their names. (Can't do that in the channel.)
+- We should have a section that shows the various UI parts and their names.
 -->
 
 ## Naming conventions
@@ -91,7 +91,7 @@ h_flex()
 
 <img width="552" height="auto" alt="Screenshot for the Worktree feature" src="https://github.com/user-attachments/assets/da5c58e4-b02e-4038-9736-27e3509fdbfa" />
 
-- [Multibuffer](https://zed.dev/docs/multibuffers): A list of Editors, a multi-buffer allows editing multiple files simultaneously. A multi-buffer opens when an operation in Zed returns multiple locations, examples: _search_ or _go to definition_. See project search in the image below.
+- [Multibuffer](../multibuffers.md): A list of Editors, a multi-buffer allows editing multiple files simultaneously. A multi-buffer opens when an operation in Zed returns multiple locations, examples: _search_ or _go to definition_. See project search in the image below.
 
 <img width="800" height="auto" alt="Screenshot for the MultiBuffer feature" src="https://github.com/user-attachments/assets/d59dcecd-8ab6-4172-8fb6-b1fc3c3eaf9d" />
 
@@ -102,12 +102,6 @@ h_flex()
 - `Entry`: A file, dir, pending dir or unloaded dir.
 - `Buffer`: The in-memory representation of a 'file' together with relevant data such as syntax trees, git status and diagnostics.
 - `pending selection`: You have mouse down and you're dragging but you have not yet released.
-
-## Collab
-
-- `Collab session`: Multiple users working in a shared `Project`
-- `Upstream client`: The zed client which has shared their workspace
-- `Downstream client`: The zed client joining a shared workspace
 
 ## Debugger
 

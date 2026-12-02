@@ -2,12 +2,7 @@
 
 This document covers structural conventions for Zed documentation: what to document, how to organize it, and when to create new pages.
 
-For voice, tone, and writing style, see the [brand-writer/](./brand-writer/) directory, which contains:
-
-- `SKILL.md` — Core voice principles and workflow
-- `rubric.md` — 8-point scoring criteria for quality
-- `taboo-phrases.md` — Patterns and phrases to avoid
-- `voice-examples.md` — Before/after transformation examples
+For voice, tone, and writing style, see the Voice and Tone section of [`docs/AGENTS.md`](../AGENTS.md).
 
 ---
 
@@ -233,7 +228,6 @@ Link to other docs using relative paths:
 
 ### External Links
 
-- Link to `zed.dev` pages when appropriate
 - Link to upstream documentation (e.g., Tree-sitter, language servers) when explaining integrations
 
 ### "See Also" Sections
@@ -258,8 +252,6 @@ End pages with related links when helpful:
 - Add links to closely related docs where they help users complete the next task
 - Use descriptive link text that tells users what they will get on the linked
   page
-- For main feature pages with a matching marketing page, include a relevant
-  `zed.dev` marketing link in addition to docs links
 
 ---
 

@@ -1,23 +1,15 @@
 ---
 title: Zed on Windows
-description: "Get the latest stable builds via the download page. If you want to download our preview build, you can find it on its [releases p..."
+description: "Install this fork of Zed on Windows from its GitHub releases."
 ---
 
 # Zed on Windows
 
 ## Installing Zed
 
-Get the latest stable builds via [the download page](https://zed.dev/download). If you want to download our preview build, you can find it on its [releases page](https://zed.dev/releases/preview). After the first manual installation, Zed will periodically check for install updates.
+Download and run `Zed-x86_64.exe` from this fork's [GitHub Releases](https://github.com/erykhad/the-zed/releases). After that, Zed downloads and installs new releases itself. See [Update Zed](./update.md).
 
-You can also build zed from source, see [these docs](https://zed.dev/docs/development/windows) for instructions.
-
-### Package managers
-
-Additionally, you can install Zed using winget:
-
-```sh
-winget install -e --id ZedIndustries.Zed
-```
+Release builds are for x86_64 only. On Windows on Arm, [build Zed from source](./development/windows.md). The zed.dev downloads and the winget package install official Zed, not this fork.
 
 ## Uninstall
 

@@ -167,20 +167,9 @@ Zed doesn't index your project like IntelliJ does. You open a folder and start w
 While some users might miss indexing, Zed's approach is actually better because it's faster.
 ```
 
-## Pull request hygiene
+# Documentation Reference
 
-- Include a `Release Notes:` section as the final section in the PR body.
-- For docs-only PRs, use exactly:
-
-```
-Release Notes:
-
-- N/A
-```
-
-# Documentation Automation Agent Guidelines
-
-This file governs automated documentation updates triggered by code changes. All automation phases must comply with these rules.
+How the docs are built, and when a code change needs a docs update.
 
 ## Documentation System
 
@@ -359,23 +348,6 @@ Zed doesn't index your project like IntelliJ does. You open a folder and start w
 While some users might miss indexing, Zed's approach is actually better because it's faster.
 ```
 
-## Scope
-
-### In-Scope Documentation
-
-- All Markdown files in `docs/src/`
-- `docs/src/SUMMARY.md` (mdBook table of contents)
-- Language-specific docs in `docs/src/languages/`
-- Feature docs (AI, extensions, configuration, etc.)
-
-### Out-of-Scope (Do Not Modify)
-
-- `CHANGELOG.md`, `README.md` at repo root
-- Inline code comments and rustdoc
-- `CLAUDE.md`, `GEMINI.md`, or other AI instruction files
-- Build configuration (`book.toml`, theme files, `docs_preprocessor`)
-- Any file outside `docs/src/`
-
 ## Page Structure Patterns
 
 ### Standard Page Layout
@@ -478,7 +450,6 @@ When documenting rules/instructions for AI, note that Zed recognizes these files
 
 ### Must Not
 
-- Delete existing documentation files
 - Remove sections documenting existing functionality
 - Change URLs or anchor links without verifying references
 - Modify `SUMMARY.md` structure without corresponding content
@@ -510,63 +481,6 @@ When documenting rules/instructions for AI, note that Zed recognizes these files
 - Test changes
 - CI/CD changes
 
-## Output Format
-
-### Phase 4 Documentation Plan
-
-When generating a documentation plan, use this structure:
-
-```markdown
-## Documentation Impact Assessment
-
-### Summary
-
-Brief description of code changes analyzed.
-
-### Documentation Updates Required: [Yes/No]
-
-### Planned Changes
-
-#### 1. [File Path]
-
-- **Section**: [Section name or "New section"]
-- **Change Type**: [Update/Add/Deprecate]
-- **Reason**: Why this change is needed
-- **Description**: What will be added/modified
-
-#### 2. [File Path]
-
-...
-
-### Uncertainty Flags
-
-- [ ] [Description of any assumptions or areas needing confirmation]
-
-### No Changes Needed
-
-- [List files reviewed but not requiring updates, with brief reason]
-```
-
-### Phase 6 Summary Format
-
-```markdown
-## Documentation Update Summary
-
-### Changes Made
-
-| File           | Change            | Related Code      |
-| -------------- | ----------------- | ----------------- |
-| path/to/doc.md | Brief description | link to PR/commit |
-
-### Rationale
-
-Brief explanation of why these updates were made.
-
-### Review Notes
-
-Any items reviewers should pay special attention to.
-```
-
 ## Behavioral Guidelines
 
 ### Conservative by Default
@@ -574,11 +488,6 @@ Any items reviewers should pay special attention to.
 - When uncertain whether to document something, flag it for human review
 - Prefer smaller, focused updates over broad rewrites
 - Do not "improve" documentation unrelated to the triggering code change
-
-### Traceability
-
-- Every documentation change should trace to a specific code change
-- Include references to relevant commits, PRs, or issues in summaries
 
 ### Incremental Updates
 

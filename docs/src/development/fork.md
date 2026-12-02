@@ -24,6 +24,12 @@ Edit prediction still works with GitHub Copilot, Codestral, Mercury and any Open
 
 The zed.dev account sign-in is still wired up: `client::Client::sign_in`, `cloud_api_client`, `cloud_api_types`, the title bar's **Sign In** button and avatar menu, and the `title_bar.show_sign_in` and `title_bar.show_user_picture` settings. Nothing in the fork needs an account any more, so signing in only fetches an avatar. Removing it is planned as its own change.
 
+### Still using zed.dev
+
+- The extension store browses, installs and updates extensions through Zed's extension API on zed.dev (`extension_host`, with the URL taken from the `server_url` setting).
+- MCP servers that use OAuth receive `https://zed.dev/oauth/client-metadata.json` as Zed's client ID (`context_server::oauth::CIMD_URL`), so the authorization server fetches that document from zed.dev.
+- Help links in the app open the upstream docs on zed.dev rather than this repository's `docs/`.
+
 ## Added
 
 - **Updates from this fork's GitHub releases.** `auto_update` downloads and installs the newest release that has the current platform's installer. Releases are tagged `v<version>-g<7-character commit>`, and a release counts as newer when it was built from a different commit. Set `ZED_RELEASES_REPOSITORY` at build time to point a build at a different repository.

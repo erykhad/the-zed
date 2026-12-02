@@ -9,25 +9,7 @@ This guide covers how to set up Zed if you're coming from IntelliJ IDEA, includi
 
 ## Install Zed
 
-Zed is available on macOS, Windows, and Linux.
-
-For macOS, you can download it from zed.dev/download, or install via Homebrew:
-
-```sh
-brew install --cask zed
-```
-
-For Windows, download the installer from zed.dev/download, or install via winget:
-
-```sh
-winget install Zed.Zed
-```
-
-For most Linux users, the easiest way to install Zed is through our installation script:
-
-```sh
-curl -f https://zed.dev/install.sh | sh
-```
+Zed is available on macOS, Windows, and Linux. See [Installing Zed](../installation.md) for this fork's downloads.
 
 After installation, you can launch Zed from your Applications folder (macOS), Start menu (Windows), or directly from the terminal using:
 `zed .`
