@@ -1,5 +1,5 @@
 [package]
-description = "Shared logic for protocol messages and sign-in encryption"
+description = "Shared logic for protocol messages"
 edition.workspace = true
 name = "rpc"
 version = "0.1.0"
@@ -19,15 +19,11 @@ test-support = ["collections/test-support", "gpui/test-support", "proto/test-sup
 
 [dependencies]
 anyhow.workspace = true
-base64.workspace = true
 collections.workspace = true
 futures.workspace = true
 gpui = { workspace = true, optional = true }
 parking_lot.workspace = true
 proto.workspace = true
-rand.workspace = true
-rsa.workspace = true
-sha2.workspace = true
 
 [dev-dependencies]
 collections = { workspace = true, features = ["test-support"] }

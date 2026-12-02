@@ -11,7 +11,7 @@ use agent::{
     skill_body_resolver_for_project, skills_resolver_for_project,
 };
 use agent_skills::SkillIndex;
-use client::{Client, UserStore};
+use client::Client;
 use collections::{HashMap, HashSet};
 use language_model::{LanguageModelRegistry, LanguageModelToolResultContent};
 use languages::rust_lang;
@@ -7425,7 +7425,6 @@ fn build_project(ssh: Entity<RemoteClient>, cx: &mut TestAppContext) -> Entity<P
     let client = cx.update(|cx| Client::new(FakeHttpClient::with_404_response(), cx));
 
     let node = NodeRuntime::unavailable();
-    let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
     let languages = Arc::new(LanguageRegistry::test(cx.executor()));
     let fs = FakeFs::new(cx.executor());
 
@@ -7433,5 +7432,5 @@ fn build_project(ssh: Entity<RemoteClient>, cx: &mut TestAppContext) -> Entity<P
         Project::init(cx);
     });
 
-    cx.update(|cx| Project::remote(ssh, client, node, user_store, languages, fs, false, cx))
+    cx.update(|cx| Project::remote(ssh, client, node, languages, fs, false, cx))
 }

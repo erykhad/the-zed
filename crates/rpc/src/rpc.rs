@@ -1,5 +1,3 @@
-pub mod auth;
-
 pub use proto;
 pub use proto::{Receipt, TypedEnvelope, error::*};
 mod macros;
