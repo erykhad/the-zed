@@ -424,21 +424,18 @@ async fn test_opening_paths_reuses_their_windowless_project(cx: &mut TestAppCont
         )));
     });
 
-    let open_project = |open_mode, cx: &mut TestAppContext| {
+    let open_project = |open_options, cx: &mut TestAppContext| {
         cx.update(|cx| {
             open_paths(
                 &[PathBuf::from(path!("/project"))],
                 app_state.clone(),
-                OpenOptions {
-                    open_mode,
-                    ..OpenOptions::default()
-                },
+                open_options,
                 cx,
             )
         })
     };
 
-    let first_window = open_project(OpenMode::default(), cx).await.unwrap();
+    let first_window = open_project(OpenOptions::default(), cx).await.unwrap();
     first_window.workspace.read_with(cx, |workspace, _cx| {
         assert_eq!(
             workspace.project(),
@@ -447,7 +444,18 @@ async fn test_opening_paths_reuses_their_windowless_project(cx: &mut TestAppCont
         );
     });
 
-    let second_window = open_project(OpenMode::NewWindow, cx).await.unwrap();
+    // Opening the paths again in a new window, rather than switching to the first window.
+    let second_window = open_project(
+        OpenOptions {
+            workspace_matching: WorkspaceMatching::None,
+            open_mode: OpenMode::NewWindow,
+            ..OpenOptions::default()
+        },
+        cx,
+    )
+    .await
+    .unwrap();
+    assert_ne!(second_window.workspace, first_window.workspace);
     second_window.workspace.read_with(cx, |workspace, _cx| {
         assert_ne!(
             workspace.project(),
