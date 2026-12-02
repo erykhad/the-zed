@@ -274,6 +274,9 @@ pub struct SettingsContent {
 
     pub outline_panel: Option<OutlinePanelSettingsContent>,
 
+    /// Settings for controlling agent Threads from Paired Devices.
+    pub paired_devices: Option<PairedDevicesSettingsContent>,
+
     pub project_panel: Option<ProjectPanelSettingsContent>,
 
     /// Configuration for Node-related features
@@ -356,7 +359,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         agent_servers, audio, auto_update, base_keymap, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
-        journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
+        journal, log, line_indicator_format, language_models, copilot, outline_panel, paired_devices, project_panel,
         node, proxy, reduce_motion, server_url, session, terminal,
         title_bar, vim_mode, which_key, vim, modeline_lines,
         instrumentation,
@@ -1399,6 +1402,18 @@ pub struct TabSwitcherSettingsContent {
     ///
     /// Default: true
     pub show_file_preview: Option<bool>,
+}
+
+/// Settings for controlling agent Threads from Paired Devices.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct PairedDevicesSettingsContent {
+    /// The port Zed listens on, on this computer's Tailscale address, for
+    /// Paired Devices. Devices paired before a change can't reach Zed until
+    /// they're paired again.
+    ///
+    /// Default: 43210
+    pub port: Option<u16>,
 }
 
 /// Settings for configuring the which-key popup behaviour.

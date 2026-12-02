@@ -7273,6 +7273,24 @@ You can define these in user or project settings; project settings are merged on
 
 - `expand_outlines_with_depth`: Collapse outline items with children at this depth or deeper; `0` collapses all of them.
 
+## Paired Devices
+
+- Description: Settings for controlling agent Threads from [Paired Devices](../ai/paired-devices.md).
+- Setting: `paired_devices`
+- Default:
+
+```json [settings]
+{
+  "paired_devices": {
+    "port": 43210
+  }
+}
+```
+
+**Options**
+
+- `port`: The port Zed listens on, on this computer's Tailscale address. Phones remember the port they were paired with, so pair them again after a change.
+
 ## Colorize Brackets
 
 - Description: Whether to use tree-sitter bracket queries to detect and colorize the brackets in the editor (also known as "rainbow brackets").
