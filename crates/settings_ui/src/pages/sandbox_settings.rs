@@ -74,8 +74,7 @@ pub(crate) fn render_sandbox_settings_page(
             .tab_index(0),
         )
         .child({
-            let docs_url =
-                client::zed_urls::sandboxing_docs(Some("persistent-sandbox-permissions"), cx);
+            let docs_url = client::zed_urls::sandboxing_docs(Some("persistent-sandbox-permissions"));
             let tooltip = format!("Opens {docs_url}");
             // Wrap in a row so the button shrinks to its content width instead
             // of stretching across the settings page.

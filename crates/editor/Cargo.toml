@@ -72,6 +72,7 @@ project.workspace = true
 proptest = { workspace = true, optional = true }
 rand.workspace = true
 regex.workspace = true
+release_channel.workspace = true
 rpc.workspace = true
 rope.workspace = true
 schemars.workspace = true
@@ -117,7 +118,6 @@ pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 proptest-derive.workspace = true
-release_channel.workspace = true
 rand.workspace = true
 semver.workspace = true
 settings = { workspace = true, features = ["test-support"] }

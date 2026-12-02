@@ -46,7 +46,6 @@ actions!(
 
 const COPILOT_SETTINGS_PATH: &str = "/settings/copilot";
 const COPILOT_SETTINGS_URL: &str = concat!("https://github.com", "/settings/copilot");
-const PRIVACY_DOCS: &str = "https://zed.dev/docs/ai/privacy-and-security";
 
 struct CopilotErrorToast;
 
@@ -638,7 +637,7 @@ impl EditPredictionButton {
                 .icon_color(Color::Muted)
                 .handler(move |_, cx| {
 
-                    cx.open_url(PRIVACY_DOCS);
+                    cx.open_url(&release_channel::docs_url("ai/privacy-and-security"));
                 })
         );
 

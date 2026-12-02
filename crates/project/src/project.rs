@@ -121,7 +121,7 @@ use std::{
     path::{Path, PathBuf},
     pin::pin,
     str::{self, FromStr},
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
@@ -163,6 +163,7 @@ pub use lsp_store::{
 };
 pub use toolchain_store::{ToolchainStore, Toolchains};
 const MAX_PROJECT_SEARCH_HISTORY_SIZE: usize = 500;
+static TASKS_DOCS_URL: LazyLock<String> = LazyLock::new(|| release_channel::docs_url("tasks"));
 
 #[derive(Clone, Copy, Debug)]
 pub struct LocalProjectFlags {
@@ -3088,7 +3089,7 @@ impl Project {
                         notification_id: format!("local-tasks-{path:?}").into(),
                         link: Some(ToastLink {
                             label: "Open Tasks Documentation",
-                            url: "https://zed.dev/docs/tasks",
+                            url: TASKS_DOCS_URL.as_str(),
                         }),
                         message,
                     });

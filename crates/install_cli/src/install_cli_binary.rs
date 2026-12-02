@@ -17,8 +17,6 @@ actions!(
     ]
 );
 
-const CANT_INSTALL_DOCS_URL: &str = "https://zed.dev/docs/macos#cant-install-cli";
-
 /// Attempts to install the CLI symlink. Returns the installed path on success,
 /// or `None` if the user dismissed the macOS administrator authentication
 /// prompt. Returns an error if the install could not be completed, most
@@ -113,7 +111,7 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
                                 )
                                 .with_title("Couldn't install the Zed CLI")
                                 .more_info_message("Show me how")
-                                .more_info_url(CANT_INSTALL_DOCS_URL)
+                                .more_info_url(release_channel::docs_url("macos"))
                             })
                         },
                     );

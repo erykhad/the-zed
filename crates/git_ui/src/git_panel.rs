@@ -9875,9 +9875,7 @@ impl Render for GenerateCommitMessageConfigurationTooltip {
                                     .size(IconSize::Small),
                             )
                             .label_size(LabelSize::Small)
-                            .on_click(move |_, _, cx| {
-                                cx.open_url(&zed_urls::llm_provider_docs(cx))
-                            }),
+                            .on_click(move |_, _, cx| cx.open_url(&zed_urls::llm_provider_docs())),
                     ),
             )
         })
