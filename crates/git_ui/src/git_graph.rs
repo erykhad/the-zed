@@ -2964,6 +2964,7 @@ impl GitGraph {
             CommitContextMenuSource::GitGraph,
             ref_name,
             self.focus_handle.clone(),
+            None,
             repository,
             self.workspace.clone(),
             window,
