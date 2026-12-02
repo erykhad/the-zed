@@ -5,6 +5,8 @@ description: "Guide to building and developing Zed from source."
 
 # Developing Zed
 
+See [How This Fork Differs](./development/fork.md) for what this fork removes and adds, and for the commands to check only the crates you change.
+
 See the platform-specific instructions for building Zed from source:
 
 - [macOS](./development/macos.md)
@@ -17,18 +19,18 @@ Keep the [Zed glossary](./development/glossary.md) handy when starting out. It e
 
 Zed is made up of several smaller crates. Here are the ones you're most likely to work with:
 
-- [`gpui`](https://github.com/zed-industries/zed/tree/main/crates/gpui) is a GPU-accelerated UI framework which provides all of the building blocks for Zed. **We recommend familiarizing yourself with the root level GPUI documentation.**
-- [`editor`](https://github.com/zed-industries/zed/tree/main/crates/editor) contains the core `Editor` type that drives both the code editor and all various input fields within Zed. It also handles a display layer for LSP features such as Inlay Hints or code completions.
-- [`project`](https://github.com/zed-industries/zed/tree/main/crates/project) manages files and navigation within the filetree. It is also Zed's side of communication with LSP.
-- [`workspace`](https://github.com/zed-industries/zed/tree/main/crates/workspace) handles local state serialization and groups projects together.
-- [`vim`](https://github.com/zed-industries/zed/tree/main/crates/vim) is a thin implementation of Vim workflow over `editor`.
-- [`lsp`](https://github.com/zed-industries/zed/tree/main/crates/lsp) handles communication with external LSP server.
-- [`language`](https://github.com/zed-industries/zed/tree/main/crates/language) drives `editor`'s understanding of language - from providing a list of symbols to the syntax map.
-- [`rpc`](https://github.com/zed-industries/zed/tree/main/crates/rpc) defines messages exchanged with the remote server for SSH development.
-- [`theme`](https://github.com/zed-industries/zed/tree/main/crates/theme) defines the theme system and provides a default theme.
-- [`ui`](https://github.com/zed-industries/zed/tree/main/crates/ui) is a collection of UI components and common patterns used throughout Zed.
-- [`cli`](https://github.com/zed-industries/zed/tree/main/crates/cli) is the CLI crate which invokes the Zed binary.
-- [`zed`](https://github.com/zed-industries/zed/tree/main/crates/zed) is where all things come together, and the `main` entry point for Zed.
+- [`gpui`](https://github.com/erykhad/the-zed/tree/main/crates/gpui) is a GPU-accelerated UI framework which provides all of the building blocks for Zed. **We recommend familiarizing yourself with the root level GPUI documentation.**
+- [`editor`](https://github.com/erykhad/the-zed/tree/main/crates/editor) contains the core `Editor` type that drives both the code editor and all various input fields within Zed. It also handles a display layer for LSP features such as Inlay Hints or code completions.
+- [`project`](https://github.com/erykhad/the-zed/tree/main/crates/project) manages files and navigation within the filetree. It is also Zed's side of communication with LSP.
+- [`workspace`](https://github.com/erykhad/the-zed/tree/main/crates/workspace) handles local state serialization and groups projects together.
+- [`vim`](https://github.com/erykhad/the-zed/tree/main/crates/vim) is a thin implementation of Vim workflow over `editor`.
+- [`lsp`](https://github.com/erykhad/the-zed/tree/main/crates/lsp) handles communication with external LSP server.
+- [`language`](https://github.com/erykhad/the-zed/tree/main/crates/language) drives `editor`'s understanding of language - from providing a list of symbols to the syntax map.
+- [`rpc`](https://github.com/erykhad/the-zed/tree/main/crates/rpc) defines messages exchanged with the remote server for SSH development.
+- [`theme`](https://github.com/erykhad/the-zed/tree/main/crates/theme) defines the theme system and provides a default theme.
+- [`ui`](https://github.com/erykhad/the-zed/tree/main/crates/ui) is a collection of UI components and common patterns used throughout Zed.
+- [`cli`](https://github.com/erykhad/the-zed/tree/main/crates/cli) is the CLI crate which invokes the Zed binary.
+- [`zed`](https://github.com/erykhad/the-zed/tree/main/crates/zed) is where all things come together, and the `main` entry point for Zed.
 
 ## Keychain access
 

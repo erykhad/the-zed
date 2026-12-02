@@ -206,6 +206,7 @@
 # Developing Zed
 
 - [Developing Zed](./development.md)
+  - [How This Fork Differs](./development/fork.md)
   - [macOS](./development/macos.md)
   - [Linux](./development/linux.md)
   - [Windows](./development/windows.md)
