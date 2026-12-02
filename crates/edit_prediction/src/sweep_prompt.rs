@@ -86,7 +86,7 @@ pub fn request_prediction(
         window_range.clone(),
         &snapshot,
         &stored_events,
-        filtered_related_files.clone(),
+        filtered_related_files,
     );
     if let Err(error) = validate_prompt_input(&prompt_input) {
         return Task::ready(Err(error));
