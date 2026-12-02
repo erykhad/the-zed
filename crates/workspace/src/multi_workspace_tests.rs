@@ -404,6 +404,60 @@ async fn test_open_directory_in_existing_window_respects_auto_open_setting(
 }
 
 #[gpui::test]
+async fn test_opening_paths_reuses_their_windowless_project(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let app_state = cx.update(AppState::test);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/project"), json!({ "file.txt": "" }))
+        .await;
+    let windowless_project =
+        Project::test(app_state.fs.clone(), [path!("/project").as_ref()], cx).await;
+    cx.update(|cx| {
+        let windowless_project = windowless_project.clone();
+        cx.set_global(WindowlessProjects(Rc::new(
+            move |paths: &PathList, _: &App| {
+                (*paths == PathList::new(&[path!("/project")])).then(|| windowless_project.clone())
+            },
+        )));
+    });
+
+    let open_project = |open_mode, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/project"))],
+                app_state.clone(),
+                OpenOptions {
+                    open_mode,
+                    ..OpenOptions::default()
+                },
+                cx,
+            )
+        })
+    };
+
+    let first_window = open_project(OpenMode::default(), cx).await.unwrap();
+    first_window.workspace.read_with(cx, |workspace, _cx| {
+        assert_eq!(
+            workspace.project(),
+            &windowless_project,
+            "opening the paths should show the Project that is already open without a window",
+        );
+    });
+
+    let second_window = open_project(OpenMode::NewWindow, cx).await.unwrap();
+    second_window.workspace.read_with(cx, |workspace, _cx| {
+        assert_ne!(
+            workspace.project(),
+            &windowless_project,
+            "a Project already shown in a window must not be shared with another window",
+        );
+    });
+}
+
+#[gpui::test]
 async fn test_open_directory_in_empty_workspace_does_not_open_sidebar(cx: &mut TestAppContext) {
     init_test(cx);
 
