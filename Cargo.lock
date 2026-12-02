@@ -15830,7 +15830,6 @@ dependencies = [
  "arrayvec",
  "auto_update",
  "chrono",
- "client",
  "command_palette_hooks",
  "db",
  "fs",

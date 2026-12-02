@@ -21,13 +21,12 @@ use crate::application_menu::{
     ActivateDirection, ActivateMenuLeft, ActivateMenuRight, OpenApplicationMenu,
 };
 
-use client::{Client, UserStore};
 use command_palette_hooks::CommandPaletteFilter;
 
 use gpui::{
-    Action, Anchor, Animation, AnimationExt, AnyElement, AnyView, App, Context, Element, Entity,
-    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Styled,
-    Subscription, WeakEntity, Window, actions, div, pulsating_between,
+    Action, Anchor, AnyElement, AnyView, App, Context, Element, Entity, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Styled, Subscription,
+    WeakEntity, Window, actions, div,
 };
 use onboarding_banner::OnboardingBanner;
 use project::{
@@ -39,19 +38,14 @@ use settings::{Settings as _, SettingsStore};
 
 use std::any::TypeId;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
 use theme::ActiveTheme;
 use ui::{
-    Avatar, ButtonLike, ContextMenu, ContextMenuEntry, IconWithIndicator, Indicator, PopoverMenu,
+    ButtonLike, ContextMenu, ContextMenuEntry, IconWithIndicator, Indicator, PopoverMenu,
     TintColor, Tooltip, prelude::*, utils::platform_title_bar_height,
 };
 use update_version::UpdateVersion;
 use util::ResultExt;
-use workspace::{
-    AccessibleMode, MultiWorkspace, ToggleWorktreeSecurity, Workspace,
-    notifications::NotifyResultExt,
-};
+use workspace::{AccessibleMode, MultiWorkspace, ToggleWorktreeSecurity, Workspace};
 
 use zed_actions::OpenRemote;
 
@@ -207,8 +201,6 @@ fn set_window_layout(layout: WindowLayout, cx: &App) {
 pub struct TitleBar {
     platform_titlebar: Entity<PlatformTitleBar>,
     project: Entity<Project>,
-    user_store: Entity<UserStore>,
-    client: Arc<Client>,
     workspace: WeakEntity<Workspace>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
     application_menu: Option<Entity<ApplicationMenu>>,
@@ -363,46 +355,12 @@ impl Render for TitleBar {
             }
         }
 
-        let status = self.client.status();
-        let status = &*status.borrow();
-        let user = self.user_store.read(cx).current_user();
-        let is_signing_in = user.is_none()
-            && matches!(
-                status,
-                client::Status::Authenticating | client::Status::SignedIn
-            );
-        let is_signed_out_or_auth_error = user.is_none()
-            && matches!(
-                status,
-                client::Status::SignedOut | client::Status::AuthenticationError
-            );
-
         children.push(
             h_flex()
                 .pr_1()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(self.update_version.clone())
-                .when(
-                    user.is_none()
-                        && is_signed_out_or_auth_error
-                        && TitleBarSettings::get_global(cx).show_sign_in,
-                    |this| this.child(self.render_sign_in_button(cx)),
-                )
-                .when(is_signing_in, |this| {
-                    this.child(
-                        Label::new("Signing in…")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .with_animation(
-                                "signing-in",
-                                Animation::new(Duration::from_secs(2))
-                                    .repeat()
-                                    .with_easing(pulsating_between(0.4, 0.8)),
-                                |label, delta| label.alpha(delta),
-                            ),
-                    )
-                })
                 .when(TitleBarSettings::get_global(cx).show_user_menu, |this| {
                     this.child(self.render_user_menu_button(cx))
                 })
@@ -457,8 +415,6 @@ impl TitleBar {
     ) -> Self {
         let project = workspace.project().clone();
         let git_store = project.read(cx).git_store().clone();
-        let user_store = workspace.app_state().user_store.clone();
-        let client = workspace.app_state().client.clone();
 
         let platform_style = PlatformStyle::platform();
         let application_menu = match platform_style {
@@ -490,7 +446,6 @@ impl TitleBar {
                 _ => {}
             }),
         );
-        subscriptions.push(cx.observe(&user_store, |_a, _, cx| cx.notify()));
         if let Some(workspace_entity) = workspace.weak_handle().upgrade() {
             subscriptions.push(cx.subscribe(
                 &workspace_entity,
@@ -525,8 +480,6 @@ impl TitleBar {
             workspace: workspace.weak_handle(),
             multi_workspace,
             project,
-            user_store,
-            client,
             _subscriptions: subscriptions,
             banner,
             update_version,
@@ -1053,26 +1006,6 @@ impl TitleBar {
         )
     }
 
-    pub fn render_sign_in_button(&mut self, _: &mut Context<Self>) -> Button {
-        let client = self.client.clone();
-        let workspace = self.workspace.clone();
-        Button::new("sign_in", "Sign In")
-            .label_size(LabelSize::Small)
-            .tab_index(0isize)
-            .on_click(move |_, window, cx| {
-                let client = client.clone();
-                let workspace = workspace.clone();
-                window
-                    .spawn(cx, async move |mut cx| {
-                        client
-                            .sign_in(true, cx)
-                            .await
-                            .notify_workspace_async_err(workspace, &mut cx);
-                    })
-                    .detach();
-            })
-    }
-
     fn apply_update_tooltip(button: ButtonLike, update_notice: Option<String>) -> ButtonLike {
         match update_notice {
             Some(update_notice) => button.tooltip(Tooltip::text(update_notice)),
@@ -1082,59 +1015,27 @@ impl TitleBar {
 
     pub fn render_user_menu_button(&mut self, cx: &mut Context<Self>) -> impl Element {
         let show_update_button = self.update_version.read(cx).show_update_in_menu_bar();
-
-        let user = self.user_store.read(cx).current_user();
-
-        let user_avatar = user.as_ref().map(|u| u.avatar_uri.clone());
-
-        let is_signed_in = user.is_some();
-
-        let show_user_picture = TitleBarSettings::get_global(cx).show_user_picture;
         let update_notice = show_update_button.then(|| RESTART_TO_UPDATE_LABEL.to_string());
 
-        let trigger = if is_signed_in && show_user_picture {
-            let avatar = user_avatar.map(|avatar| Avatar::new(avatar)).map(|avatar| {
-                if show_update_button {
-                    avatar.indicator(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .right_0()
-                            .child(Indicator::dot().color(Color::Accent)),
-                    )
-                } else {
-                    avatar
-                }
-            });
-
-            Self::apply_update_tooltip(
-                ButtonLike::new("user-menu")
-                    .aria_label("User menu")
-                    .tab_index(0isize)
-                    .children(avatar),
-                update_notice,
+        let menu_icon = if show_update_button {
+            IconWithIndicator::new(
+                Icon::new(IconName::ChevronDown).size(IconSize::Small),
+                Some(Indicator::dot().color(Color::Accent)),
             )
+            .indicator_border_color(Some(cx.theme().colors().title_bar_background))
+            .into_any_element()
         } else {
-            let menu_icon = if show_update_button {
-                IconWithIndicator::new(
-                    Icon::new(IconName::ChevronDown).size(IconSize::Small),
-                    Some(Indicator::dot().color(Color::Accent)),
-                )
-                .indicator_border_color(Some(cx.theme().colors().title_bar_background))
+            Icon::new(IconName::ChevronDown)
+                .size(IconSize::Small)
                 .into_any_element()
-            } else {
-                Icon::new(IconName::ChevronDown)
-                    .size(IconSize::Small)
-                    .into_any_element()
-            };
-            Self::apply_update_tooltip(
-                ButtonLike::new("user-menu")
-                    .aria_label("User menu")
-                    .tab_index(0isize)
-                    .child(menu_icon),
-                update_notice,
-            )
         };
+        let trigger = Self::apply_update_tooltip(
+            ButtonLike::new("user-menu")
+                .aria_label("User menu")
+                .tab_index(0isize)
+                .child(menu_icon),
+            update_notice,
+        );
 
         PopoverMenu::new("user-menu")
             .trigger(trigger)
@@ -1210,10 +1111,6 @@ impl TitleBar {
                                     )
                                 })
                             })
-                    })
-                    .when(is_signed_in, |this| {
-                        this.separator()
-                            .action("Sign Out", client::SignOut.boxed_clone())
                     })
                 })
                 .into()
