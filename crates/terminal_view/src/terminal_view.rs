@@ -2308,6 +2308,17 @@ mod tests {
     use workspace::item::test::{TestItem, TestProjectItem};
     use workspace::{AppState, MultiWorkspace, SelectedEntry};
 
+    // Many tests here start the real default shell. On Windows, parallel test
+    // runs otherwise leave shells and their ConPTY hosts running after the test
+    // binary exits.
+    #[cfg(windows)]
+    #[ctor::ctor(unsafe)]
+    fn kill_spawned_shells_on_exit() {
+        if let Err(error) = util::process::kill_spawned_processes_on_exit() {
+            eprintln!("failed to make spawned shells exit with the tests: {error:#}");
+        }
+    }
+
     fn expected_drop_text(paths: &[PathBuf]) -> String {
         let mut text = String::new();
         for path in paths {
