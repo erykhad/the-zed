@@ -287,7 +287,7 @@ pub struct SettingsContent {
     /// Default: off
     pub reduce_motion: Option<ReduceMotionMode>,
 
-    /// The URL of the Zed server to connect to.
+    /// The URL of Zed's extension registry.
     pub server_url: Option<String>,
 
     /// Configuration for session-related features

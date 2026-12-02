@@ -9,29 +9,26 @@ description: "What erykhad/the-zed removes from and adds to upstream Zed, and ho
 
 ## Removed
 
-| Area                | What's gone                                                                                              | Crates deleted                                                                               |
-| ------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Collaboration       | Calls, channels, shared projects, the collab server and its peer layer                                   | `call`, `channel`, `collab`, `collab_ui`, `livekit_api`, `livekit_client`, `proxy_handshake` |
-| Zed cloud           | The Zed model provider, plans, organizations, billing, account pages, data-retention consent, web search | `cloud_llm_client`, `language_models_cloud`, `web_search`, `web_search_providers`            |
-| Edit prediction     | Cloud Zeta, Ollama predictions, the Zeta prompt formats and their eval tooling                           | `edit_prediction_cli`, `edit_prediction_metrics`                                             |
-| Telemetry           | Event collection and hang reporting                                                                      | `telemetry`, `telemetry_events`, `hang_telemetry`                                            |
-| Feature flags       | The staff and feature-flag system. Features that were behind flags are now always on                     | `feature_flags`, `feature_flags_macros`                                                      |
-| Upstream automation | Zed's CI, release, deployment and community workflows, and tooling used only by them                     | None                                                                                         |
+| Area                | What's gone                                                                                                               | Crates deleted                                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Collaboration       | Calls, channels, shared projects, the collab server and its peer layer                                                    | `call`, `channel`, `collab`, `collab_ui`, `livekit_api`, `livekit_client`, `proxy_handshake`          |
+| Zed cloud           | The Zed model provider, plans, organizations, billing, account pages, data-retention consent, web search, account sign-in | `cloud_llm_client`, `language_models_cloud`, `web_search`, `web_search_providers`, `cloud_api_client` |
+| Edit prediction     | Cloud Zeta, Ollama predictions, the Zeta prompt formats and their eval tooling                                            | `edit_prediction_cli`, `edit_prediction_metrics`                                                      |
+| Telemetry           | Event collection, hang reporting, and the docs site's analytics and consent banner                                        | `telemetry`, `telemetry_events`, `hang_telemetry`                                                     |
+| Feature flags       | The staff and feature-flag system. Features that were behind flags are now always on                                      | `feature_flags`, `feature_flags_macros`                                                               |
+| Upstream automation | Zed's CI, release, deployment and community workflows, and tooling used only by them                                      | None                                                                                                  |
 
 Edit prediction still works with GitHub Copilot, Codestral, Mercury and any OpenAI-compatible server (`edit_predictions.provider`).
 
-### Still present but unused
-
-The zed.dev account sign-in is still wired up: `client::Client::sign_in`, `cloud_api_client`, `cloud_api_types`, the title bar's **Sign In** button and avatar menu, and the `title_bar.show_sign_in` and `title_bar.show_user_picture` settings. Nothing in the fork needs an account any more, so signing in only fetches an avatar. Removing it is planned as its own change.
+MCP servers that use OAuth register through Dynamic Client Registration, or a `client_id` pre-registered in settings. Upstream Zed also identifies itself with a client metadata document hosted on zed.dev; the fork doesn't, so authorization servers that support only that method need a pre-registered `client_id`.
 
 ### Still using zed.dev
 
-- The extension store browses, installs and updates extensions through Zed's extension API on zed.dev (`extension_host`, with the URL taken from the `server_url` setting).
-- MCP servers that use OAuth receive `https://zed.dev/oauth/client-metadata.json` as Zed's client ID (`context_server::oauth::CIMD_URL`), so the authorization server fetches that document from zed.dev.
-- Help links in the app open the upstream docs on zed.dev rather than this repository's `docs/`.
+The extension store browses, installs and updates extensions through Zed's extension API on zed.dev (`extension_host`, with the URL taken from the `server_url` setting), so the fork stays compatible with Zed's extensions and themes. `cloud_api_types` keeps only the extension API types for this.
 
 ## Added
 
+- **Help links point at this repository.** Links in the app open pages under `docs/src` on GitHub, built by `release_channel::docs_url`.
 - **Updates from this fork's GitHub releases.** `auto_update` downloads and installs the newest release that has the current platform's installer. Releases are tagged `v<version>-g<7-character commit>`, and a release counts as newer when it was built from a different commit. Set `ZED_RELEASES_REPOSITORY` at build time to point a build at a different repository.
 - **Claude Code usage in the status bar** (`claude_usage` crate). It reads Claude Code's own OAuth credentials and shows the 5-hour and weekly limits. It never refreshes the token itself. Turn it off with `status_bar.claude_usage_button`.
 - **A per-thread sandbox toggle** in the agent panel. The sandbox lock menu can turn terminal sandboxing off for one thread. The choice is saved with the thread.

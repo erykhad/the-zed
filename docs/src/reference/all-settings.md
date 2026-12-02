@@ -4337,7 +4337,7 @@ If you wish to exclude certain hosts from using the proxy, set the `NO_PROXY` en
 
 ## Server URL {#server-url}
 
-- Description: URL of the Zed service.
+- Description: URL of Zed's extension registry. This fork uses it only for extensions.
 - Setting: `server_url`
 - Default: `"https://zed.dev"`
 
