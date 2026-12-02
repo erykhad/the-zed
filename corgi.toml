@@ -52,7 +52,6 @@ targets = ["x86_64-unknown-linux-gnu"]
 # alsa: alsa-sys; fontconfig: yeslogic-fontconfig-sys; freetype: required by
 # fontconfig.pc; x11 (and x11proto for xproto.pc and kbproto.pc): x11;
 # x11-xcb: the x11 crate's xlib_xcb feature;
-# glib (glib, gobject, gio): glib-sys, gobject-sys and gio-sys;
 # xkbcommon, xkbcommon-x11: xkbcommon; xcb: x11rb.
 
 [libraries.libasound2-dev-amd64]
@@ -121,18 +120,6 @@ url = "https://snapshot.debian.org/archive/debian/20250601T000000Z/pool/main/x/x
 sha256 = "d5568d587d9ad2664c34c14b0ac538ccb3c567e126ee5291085a8de704a565f5"
 targets = ["x86_64-unknown-linux-gnu"]
 
-[libraries."libglib2.0-dev-amd64"]
-# libglib2.0-dev 2.66.8-1+deb11u4 (Debian bullseye)
-url = "https://snapshot.debian.org/archive/debian/20250601T000000Z/pool/main/g/glib2.0/libglib2.0-dev_2.66.8-1+deb11u4_amd64.deb"
-sha256 = "6aee47dab59b9adf5a01988bdfced79a629478eeff4902d8de73a93f23b5398f"
-targets = ["x86_64-unknown-linux-gnu"]
-
-[libraries."libglib2.0-0-amd64"]
-# libglib2.0-0 2.66.8-1+deb11u4 (Debian bullseye)
-url = "https://snapshot.debian.org/archive/debian/20250601T000000Z/pool/main/g/glib2.0/libglib2.0-0_2.66.8-1+deb11u4_amd64.deb"
-sha256 = "7aff8c1338b58a6fa2b3a914724040a2b7f6e8dc2333f30c98834f7948f1884f"
-targets = ["x86_64-unknown-linux-gnu"]
-
 [libraries.libxkbcommon-dev-amd64]
 # libxkbcommon-dev 1.0.3-2 (Debian bullseye)
 url = "https://snapshot.debian.org/archive/debian/20250601T000000Z/pool/main/libx/libxkbcommon/libxkbcommon-dev_1.0.3-2_amd64.deb"
@@ -186,9 +173,6 @@ profiles = ["release"]
 inherit = true
 packages = [
     "alsa-sys",
-    "gio-sys",
-    "glib-sys",
-    "gobject-sys",
     "x11",
     "yeslogic-fontconfig-sys",
 ]
@@ -197,9 +181,6 @@ packages = [
 inherit = true
 packages = [
     "alsa-sys",
-    "gio-sys",
-    "glib-sys",
-    "gobject-sys",
     "x11",
     "yeslogic-fontconfig-sys",
 ]
