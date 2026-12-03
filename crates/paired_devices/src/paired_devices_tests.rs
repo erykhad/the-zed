@@ -432,7 +432,12 @@ async fn test_pairing_code_works_once(cx: &mut TestAppContext) {
     let (host, _tailscale, _db) = new_host("test_pairing_code_works_once", cx).await;
     let (_session, payload) = start_pairing(&host, cx);
     let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
+    let mut wrong_code = pairing_code.to_string();
+    let last = if wrong_code.ends_with('A') { "B" } else { "A" };
+    wrong_code.replace_range(wrong_code.len() - 1.., last);
 
+    let wrong = pair(&host, &wrong_code, cx).await;
+    assert!(matches!(wrong, Err(PairingError::InvalidCode)));
     pair(&host, pairing_code, cx)
         .await
         .expect("a fresh code should pair");
@@ -2066,6 +2071,58 @@ async fn test_follow_up_to_an_idle_thread_starts_a_turn(cx: &mut TestAppContext)
         prompt.await.map(|response| response.stop_reason),
         Ok(acp::StopReason::EndTurn),
         "the prompt should be answered when its turn ends"
+    );
+}
+
+#[gpui::test]
+async fn test_built_in_command_from_a_device_runs_and_the_rest_follows(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new(
+        "test_built_in_command_from_a_device_runs_and_the_rest_follows",
+        cx,
+    )
+    .await;
+    let device = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&device], cx).await;
+    thread.update(cx, |thread, cx| {
+        thread.update_available_commands(
+            vec![acp_v2::AvailableCommand::Command(
+                acp_v2::Command::new("compact", "").meta(acp_thread::meta_with_command_category(
+                    acp_thread::CommandCategory::Native,
+                )),
+            )],
+            cx,
+        )
+    });
+
+    let prompt = device.start_request(prompt_request(thread_id, "/compact then add tests"), cx);
+
+    assert_eq!(
+        thread.read_with(cx, |thread, _| thread.status()),
+        acp_thread::ThreadStatus::Generating,
+        "the command should run"
+    );
+    assert_eq!(
+        thread.read_with(cx, |thread, _| {
+            thread
+                .message_queue()
+                .iter()
+                .map(|entry| entry.content.clone())
+                .collect::<Vec<_>>()
+        }),
+        [vec![acp_v2::ContentBlock::from("then add tests")]],
+        "the rest of the message should wait for the command, like in the agent panel"
+    );
+
+    end_turn(&threads_host.agent, &thread, cx);
+    assert_eq!(
+        prompt.await.map(|response| response.stop_reason),
+        Ok(acp::StopReason::EndTurn)
+    );
+    assert!(
+        device
+            .take_session_updates(&session_id_of(thread_id))
+            .contains(&user_text("then add tests")),
+        "the rest should go out once the command's turn ends"
     );
 }
 

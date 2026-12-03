@@ -363,21 +363,7 @@ impl DeviceSessions {
         let submission = thread.update(cx, |thread, cx| {
             // Sending is engaging with the Thread again, so a queue paused by a stop resumes.
             thread.update_message_queue(cx, MessageQueue::resume);
-            let is_native_command = match content.first() {
-                Some(acp_v2::ContentBlock::Text(text)) => {
-                    acp_thread::commands::leading_native_command(
-                        &text.text,
-                        thread.available_commands(),
-                    )
-                    .is_some()
-                }
-                _ => false,
-            };
-            if is_native_command {
-                thread.send_command(content, cx)
-            } else {
-                thread.send(content, cx)
-            }
+            thread.send_message(content, cx)
         });
         open_session.pending_prompts.push(PendingPrompt {
             id: prompt_id,
