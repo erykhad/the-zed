@@ -29,6 +29,7 @@ use crate::ExpandMessageEditor;
 use crate::ManageProfiles;
 use crate::agent_connection_store::AgentConnectionStore;
 use crate::completion_provider::{AgentContextSelection, AgentContextSource};
+use crate::host_threads::HostThreads;
 use crate::system_notifications::NotificationTag;
 use crate::terminal_thread_metadata_store::{
     TerminalThreadMetadata, TerminalThreadMetadataStore, compose_terminal_thread_title,
@@ -1445,7 +1446,7 @@ impl AgentPanel {
         })
     }
 
-    pub(crate) fn new(workspace: &Workspace, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fs = workspace.app_state().fs.clone();
         let project = workspace.project();
         let language_registry = project.read(cx).languages().clone();
@@ -1471,7 +1472,9 @@ impl AgentPanel {
             })
         });
 
-        let connection_store = cx.new(|cx| AgentConnectionStore::new(project.clone(), cx));
+        let connection_store = HostThreads::global(cx).update(cx, |host_threads, cx| {
+            host_threads.connection_store(&project, cx)
+        });
         let _project_subscription =
             cx.subscribe(&project, |this, _project, event, cx| match event {
                 project::Event::WorktreeAdded(_)
@@ -1502,8 +1505,12 @@ impl AgentPanel {
 
         cx.on_release(|this, cx| {
             this.dismiss_all_terminal_notifications(cx);
+            this.hand_running_threads_to_host(cx);
         })
         .detach();
+        cx.defer_in(window, |this, window, cx| {
+            this.attach_host_threads(window, cx)
+        });
 
         let panel = Self {
             workspace_id,
@@ -4037,6 +4044,66 @@ impl AgentPanel {
         false
     }
 
+    /// Hands the Threads still running in this panel to the Host, which keeps them running while
+    /// keep-alive is on.
+    fn hand_running_threads_to_host(&self, cx: &mut App) {
+        let Some(host_threads) = HostThreads::try_global(cx) else {
+            return;
+        };
+        let threads = self
+            .conversation_views()
+            .into_iter()
+            .filter_map(|conversation_view| {
+                let conversation_view = conversation_view.read(cx);
+                let thread = conversation_view.root_thread(cx)?;
+                Some((
+                    conversation_view.thread_id,
+                    conversation_view.agent_key().clone(),
+                    thread,
+                ))
+            })
+            .collect::<Vec<_>>();
+        host_threads.update(cx, |host_threads, cx| {
+            for (thread_id, agent, thread) in threads {
+                host_threads.hold_running_thread(thread_id, agent, thread, cx);
+            }
+        });
+    }
+
+    /// Shows the Threads the Host holds in this panel's Project, attached to the live Threads.
+    fn attach_host_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host_threads) = HostThreads::try_global(cx) else {
+            return;
+        };
+        let held_threads = host_threads.read(cx).held_threads_in(&self.project);
+        if held_threads.is_empty() {
+            return;
+        }
+        // Attaching a Thread mustn't change the agent that new Threads use.
+        let selected_agent = self.selected_agent.clone();
+        for (thread_id, agent) in held_threads {
+            if self.conversation_view_for_id(&thread_id, cx).is_some() {
+                continue;
+            }
+            let thread = self.create_agent_thread_with_server(
+                agent,
+                None,
+                Some(thread_id),
+                None,
+                None,
+                None,
+                None,
+                window,
+                cx,
+            );
+            self.insert_retained_thread(thread_id, thread.conversation_view, cx);
+        }
+        if self.selected_agent != selected_agent {
+            self.set_selected_agent_and_persist(selected_agent, cx);
+        }
+        cx.notify();
+    }
+
     fn update_thread_work_dirs(&self, cx: &mut Context<Self>) {
         let new_work_dirs = self.project.read(cx).default_path_list(cx);
         let new_worktree_paths = self.project.read(cx).worktree_paths(cx);
@@ -4518,7 +4585,15 @@ impl AgentPanel {
             .is_some()
             .then(|| self.thread_store.clone());
 
-        let connection_store = self.connection_store.clone();
+        // A Thread the Host kept running is attached through the connections it runs on.
+        let host_thread = HostThreads::held_thread_with_store(thread_id, cx);
+        let resume_session_id = host_thread
+            .as_ref()
+            .map(|(thread, _)| thread.read(cx).session_id().clone())
+            .or(resume_session_id);
+        let connection_store = host_thread
+            .map(|(_, connection_store)| connection_store)
+            .unwrap_or_else(|| self.connection_store.clone());
 
         let conversation_view = cx.new(|cx| {
             crate::ConversationView::new(

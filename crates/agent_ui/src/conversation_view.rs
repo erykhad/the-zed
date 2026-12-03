@@ -84,6 +84,7 @@ use crate::agent_connection_store::{
 use crate::agent_diff::AgentDiff;
 use crate::completion_provider::{AgentContextSelection, AvailableSkill};
 use crate::entry_view_state::{EntryViewEvent, ViewEvent};
+use crate::host_threads::HostThreads;
 use crate::message_editor::{InputAttempt, MessageEditor, MessageEditorEvent};
 use crate::profile_selector::{ProfileProvider, ProfileSelector};
 
@@ -1040,7 +1041,11 @@ impl ConnectedServerState {
     }
 
     fn release_sessions(&self, cx: &mut App) -> Task<Result<()>> {
-        if self.connection.should_close_sessions_on_release() {
+        let held_by_host = self
+            .threads
+            .values()
+            .any(|view| HostThreads::is_holding(&view.read(cx).thread, cx));
+        if self.connection.should_close_sessions_on_release() && !held_by_host {
             self.close_all_sessions(cx)
         } else {
             Task::ready(Ok(()))
@@ -1380,7 +1385,9 @@ impl ConversationView {
             };
             let result = if let Some(session_id) = resume_session_id.clone() {
                 cx.update(|_, cx| {
-                    if connection.supports_load_session() {
+                    if let Some(thread) = HostThreads::held_session(&connection, &session_id, cx) {
+                        Task::ready(Ok(thread))
+                    } else if connection.supports_load_session() {
                         connection.clone().load_session(
                             session_id,
                             project.clone(),
