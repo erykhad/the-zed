@@ -2,9 +2,13 @@
 //! the phone, pairing through the Host and talking ACP over an in-memory
 //! channel.
 
-use acp_thread::{AcpThread, AgentConnection, StubAgentConnection};
+use acp_thread::{
+    AcpThread, AgentConnection, AgentModelId, AgentModelInfo, AgentModelList, AgentModelSelector,
+    AgentSessionConfigOptions, AgentSessionModes, StubAgentConnection,
+};
+use agent::{SiblingThreadHost as _, SiblingThreadRequest};
 use agent_client_protocol::{
-    Agent, Channel, Client, JsonRpcRequest, schema::ProtocolVersion, v1::schema as acp,
+    Agent, Channel, Client, ErrorCode, JsonRpcRequest, schema::ProtocolVersion, v1::schema as acp,
     v2::schema as acp_v2,
 };
 use agent_servers::AgentServer;
@@ -16,7 +20,10 @@ use agent_ui::{
 use chrono::Utc;
 use collections::HashMap;
 use futures::channel::oneshot;
-use gpui::{App, AppContext as _, Entity, SharedString, Task, TestAppContext};
+use gpui::{
+    App, AppContext as _, Entity, SharedString, Task, TestAppContext, UpdateGlobal as _,
+    VisualTestContext,
+};
 use project::{AgentId, Project, WorktreePaths};
 use remote::{RemoteConnectionOptions, SshConnectionOptions};
 use remote_connection::InteractiveAuthRequired;
@@ -34,14 +41,17 @@ use std::{
     time::Duration,
 };
 use util::{path, path_list::PathList};
-use workspace::AppState;
+use workspace::{AppState, OpenResult, RecentWorkspace, SerializedWorkspaceLocation, WorkspaceId};
 
 use crate::{
-    ChangedFile, ChangedFilesRequest, ConnectionRejected, Event, FakeTailscale, Host,
-    MessageQueueNotification, PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb,
-    PairingError, PairingRequest, PairingResponse, PairingSession, PairingState,
-    PermissionWithdrawnNotification, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE, TailnetIdentity,
-    TailscaleStatus, ThreadStatus, ThreadStatusNotification,
+    AgentsRequest, AvailableAgent, ChangedFile, ChangedFilesRequest, ConnectionRejected, Event,
+    FakeTailscale, Host, KnownProject, MessageQueueNotification, PAIRING_CODE_LIFETIME,
+    PAIRING_PAYLOAD_VERSION, PairedDevicesDb, PairingError, PairingRequest, PairingResponse,
+    PairingSession, PairingState, PermissionWithdrawnNotification, ProjectsRequest, QueuedMessage,
+    REMOTE_PROJECT_UNAVAILABLE, RemoteHost, TailnetIdentity, TailscaleStatus, ThreadStatus,
+    ThreadStatusNotification,
+    projects::ProjectLocation,
+    sibling_threads::{HostSiblingThreads, NEW_WORKTREE_NEEDS_A_WINDOW},
 };
 
 fn identity() -> TailnetIdentity {
@@ -1017,7 +1027,11 @@ async fn test_device_lists_threads_with_their_project_and_status(cx: &mut TestAp
             json!({
                 "agent": "stub",
                 "status": "idle",
-                "project": { "paths": [path!("/project")], "remote": null },
+                "project": {
+                    "id": local_project_id(&[path!("/project")]),
+                    "paths": [path!("/project")],
+                    "remote": null,
+                },
             })
         )
     );
@@ -1028,7 +1042,11 @@ async fn test_device_lists_threads_with_their_project_and_status(cx: &mut TestAp
             json!({
                 "agent": "stub",
                 "status": "running",
-                "project": { "paths": [path!("/other")], "remote": null },
+                "project": {
+                    "id": local_project_id(&[path!("/other")]),
+                    "paths": [path!("/other")],
+                    "remote": null,
+                },
             })
         )
     );
@@ -1040,6 +1058,11 @@ async fn test_device_lists_threads_with_their_project_and_status(cx: &mut TestAp
                 "agent": "stub",
                 "status": "idle",
                 "project": {
+                    "id": ProjectLocation {
+                        paths: PathList::new(&["/home/me/app"]),
+                        remote: Some(build_box()),
+                    }
+                    .id(),
                     "paths": ["/home/me/app"],
                     "remote": { "kind": "ssh", "name": "build-box" },
                 },
@@ -1978,4 +2001,960 @@ async fn test_device_answers_a_v2_agents_permission_request(cx: &mut TestAppCont
         }
         other => panic!("expected the device's answer, got {other:?}"),
     }
+}
+
+// Starting Threads.
+
+fn build_box() -> RemoteConnectionOptions {
+    RemoteConnectionOptions::Ssh(SshConnectionOptions {
+        host: "build-box".into(),
+        ..Default::default()
+    })
+}
+
+fn local_project_id(paths: &[&str]) -> String {
+    ProjectLocation {
+        paths: PathList::new(paths),
+        remote: None,
+    }
+    .id()
+}
+
+/// A row of Open Recent: the folders to reopen, and the repositories they belong to.
+fn recent_project(
+    id: i64,
+    paths: &[&str],
+    identity_paths: &[&str],
+    remote: Option<RemoteConnectionOptions>,
+) -> RecentWorkspace {
+    RecentWorkspace {
+        workspace_id: WorkspaceId::from_i64(id),
+        location: match remote {
+            Some(options) => SerializedWorkspaceLocation::Remote(options),
+            None => SerializedWorkspaceLocation::Local,
+        },
+        paths: PathList::new(paths),
+        identity_paths: PathList::new(identity_paths),
+        path_style: None,
+        timestamp: Utc::now(),
+    }
+}
+
+impl ThreadsHost {
+    /// Sets Open Recent's list and configures the external agents `stub` (the scripted agent)
+    /// and `claude-acp`.
+    fn set_known_projects(&self, recent: Vec<RecentWorkspace>, cx: &mut TestAppContext) {
+        self.host.update(cx, |host, cx| {
+            host.threads().update(cx, |threads, _| {
+                threads.set_recent_projects(Rc::new(move |_| Task::ready(Ok(recent.clone()))));
+            });
+        });
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.agent_servers = Some(
+                        serde_json::from_value(json!({
+                            "stub": { "type": "custom", "command": "stub-agent" },
+                            "claude-acp": { "type": "registry" },
+                        }))
+                        .expect("valid agent settings"),
+                    );
+                });
+            });
+        });
+    }
+
+    fn set_agent(
+        &self,
+        agent: impl AgentConnection + Clone + Send + 'static,
+        cx: &mut TestAppContext,
+    ) {
+        self.host.update(cx, |host, cx| {
+            host.threads().update(cx, |threads, _| {
+                threads.set_agent_servers(Rc::new(move |_, _| {
+                    Ok(Rc::new(StubAgentServer::new(agent.clone())) as Rc<dyn AgentServer>)
+                }));
+            });
+        });
+    }
+
+    fn held_projects(&self, cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| HostThreads::global(cx).read(cx).held_projects().count())
+    }
+
+    fn metadata(&self, thread_id: ThreadId, cx: &mut TestAppContext) -> Option<ThreadMetadata> {
+        cx.update(|cx| {
+            ThreadMetadataStore::global(cx)
+                .read(cx)
+                .entry(thread_id)
+                .cloned()
+        })
+    }
+}
+
+fn new_session_request(
+    cwd: &str,
+    project_id: Option<&str>,
+    agent: Option<&str>,
+) -> acp::NewSessionRequest {
+    let mut meta = acp::Meta::new();
+    meta.insert(
+        "zed".into(),
+        json!({ "projectId": project_id, "agent": agent }),
+    );
+    acp::NewSessionRequest::new(cwd).meta(meta)
+}
+
+async fn start_thread_on(
+    threads_host: &ThreadsHost,
+    device: &TestDevice,
+    cx: &mut TestAppContext,
+) -> (ThreadId, Entity<AcpThread>, acp::NewSessionResponse) {
+    let response = device
+        .request(new_session_request(
+            path!("/project"),
+            Some(&local_project_id(&[path!("/project")])),
+            Some("stub"),
+        ))
+        .await
+        .expect("the Host should start a Thread");
+    let thread_id = cx
+        .update(|cx| {
+            ThreadMetadataStore::global(cx)
+                .read(cx)
+                .entries()
+                .find(|metadata| {
+                    metadata.thread_id.to_key_string() == response.session_id.0.as_ref()
+                })
+                .map(|metadata| metadata.thread_id)
+        })
+        .expect("the new Thread should be in the threads sidebar's store");
+    let thread = threads_host
+        .held_thread(thread_id, cx)
+        .expect("the Host should hold the new Thread while the device has it open");
+    (thread_id, thread, response)
+}
+
+#[gpui::test]
+async fn test_projects_list_open_recent_and_the_projects_of_threads(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new(
+        "test_projects_list_open_recent_and_the_projects_of_threads",
+        cx,
+    )
+    .await;
+    threads_host.set_known_projects(
+        vec![
+            recent_project(1, &[path!("/project")], &[path!("/project")], None),
+            // A git worktree of /repo, which Open Recent shows as /repo but reopens as itself.
+            recent_project(2, &[path!("/repo-feature")], &[path!("/repo")], None),
+            recent_project(3, &["/home/me/app"], &["/home/me/app"], Some(build_box())),
+        ],
+        cx,
+    );
+    // Threads in a recent Project don't add it again, nor do archived Threads and drafts.
+    threads_host.save_thread(Some("in-recent"), &[path!("/project")], None, false, cx);
+    threads_host.save_thread(
+        Some("in-remote"),
+        &["/home/me/app"],
+        Some(build_box()),
+        false,
+        cx,
+    );
+    threads_host.save_thread(Some("archived"), &[path!("/archived")], None, true, cx);
+    threads_host.save_thread(None, &[path!("/draft")], None, false, cx);
+    threads_host.save_thread(Some("other"), &[path!("/other")], None, false, cx);
+    let device = threads_host.connect_device(cx).await;
+
+    let response = device
+        .request(ProjectsRequest {})
+        .await
+        .expect("the Host should list its Projects");
+
+    assert_eq!(
+        response.projects,
+        [
+            KnownProject {
+                id: local_project_id(&[path!("/project")]),
+                name: "project".into(),
+                paths: vec![PathBuf::from(path!("/project"))],
+                remote: None,
+            },
+            KnownProject {
+                id: local_project_id(&[path!("/repo-feature")]),
+                name: "repo".into(),
+                paths: vec![PathBuf::from(path!("/repo-feature"))],
+                remote: None,
+            },
+            KnownProject {
+                id: ProjectLocation {
+                    paths: PathList::new(&["/home/me/app"]),
+                    remote: Some(build_box()),
+                }
+                .id(),
+                name: "app".into(),
+                paths: vec![PathBuf::from("/home/me/app")],
+                remote: Some(RemoteHost {
+                    kind: "ssh".into(),
+                    name: "build-box".into(),
+                }),
+            },
+            KnownProject {
+                id: local_project_id(&[path!("/other")]),
+                name: "other".into(),
+                paths: vec![PathBuf::from(path!("/other"))],
+                remote: None,
+            },
+        ]
+    );
+}
+
+#[gpui::test]
+async fn test_agents_list_zeds_agent_and_the_configured_agents(cx: &mut TestAppContext) {
+    let threads_host =
+        ThreadsHost::new("test_agents_list_zeds_agent_and_the_configured_agents", cx).await;
+    threads_host.set_known_projects(Vec::new(), cx);
+    let device = threads_host.connect_device(cx).await;
+
+    let response = device
+        .request(AgentsRequest {})
+        .await
+        .expect("the Host should list its agents");
+
+    assert_eq!(
+        response.agents,
+        [
+            AvailableAgent {
+                id: "Zed Agent".into(),
+                name: "Zed Agent".into(),
+            },
+            AvailableAgent {
+                id: "claude-acp".into(),
+                name: "claude-acp".into(),
+            },
+            AvailableAgent {
+                id: "stub".into(),
+                name: "stub".into(),
+            },
+        ]
+    );
+}
+
+#[gpui::test]
+async fn test_thread_started_in_a_project_with_no_window_reaches_every_list(
+    cx: &mut TestAppContext,
+) {
+    let threads_host = ThreadsHost::new(
+        "test_thread_started_in_a_project_with_no_window_reaches_every_list",
+        cx,
+    )
+    .await;
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &[path!("/project")],
+            &[path!("/project")],
+            None,
+        )],
+        cx,
+    );
+    let device = threads_host.connect_device(cx).await;
+    let other_device = threads_host.connect_device(cx).await;
+
+    let (thread_id, thread, _) = start_thread_on(&threads_host, &device, cx).await;
+
+    assert!(
+        cx.windows().is_empty(),
+        "starting a Thread shouldn't open a window"
+    );
+    let project = thread.read_with(cx, |thread, _| thread.project().clone());
+    cx.update(|cx| {
+        assert_eq!(
+            HostThreads::global(cx)
+                .read(cx)
+                .held_local_project(&PathList::new(&[path!("/project")]), cx),
+            Some(project),
+            "the Host should hold the windowless Project, so a window opened later reuses it"
+        );
+    });
+
+    let prompt = device.start_request(prompt_request(thread_id, "Fix the greeting"), cx);
+    let listed = other_device
+        .request(acp::ListSessionsRequest::new())
+        .await
+        .expect("the Host should list sessions");
+    assert_eq!(
+        listed
+            .sessions
+            .iter()
+            .map(|session| (session.session_id.clone(), session.cwd.clone()))
+            .collect::<Vec<_>>(),
+        [(session_id_of(thread_id), PathBuf::from(path!("/project")))],
+        "other devices should list the new Thread once it has a message"
+    );
+    let metadata = threads_host
+        .metadata(thread_id, cx)
+        .expect("the threads sidebar's store should have the Thread");
+    assert_eq!(
+        metadata.folder_paths(),
+        &PathList::new(&[path!("/project")])
+    );
+    assert_eq!(metadata.agent_id, AgentId::new("stub"));
+    assert!(!metadata.archived && !metadata.is_draft());
+    assert!(
+        other_device
+            .take_notifications()
+            .contains(&DeviceNotification::ThreadStatus(
+                ThreadStatusNotification {
+                    session_id: session_id_of(thread_id),
+                    status: ThreadStatus::Running,
+                }
+            )),
+        "other devices should see the new Thread running"
+    );
+
+    end_turn(&threads_host.agent, &thread, cx);
+    assert_eq!(
+        prompt.await.map(|response| response.stop_reason),
+        Ok(acp::StopReason::EndTurn)
+    );
+}
+
+#[gpui::test]
+async fn test_opening_the_project_later_shows_the_started_thread_in_its_agent_panel(
+    cx: &mut TestAppContext,
+) {
+    let threads_host = ThreadsHost::new(
+        "test_opening_the_project_later_shows_the_started_thread_in_its_agent_panel",
+        cx,
+    )
+    .await;
+    cx.update(|cx| {
+        agent::ThreadStore::init_global(cx);
+        language_model::LanguageModelRegistry::test(cx);
+        agent_ui::test_support::init_host_threads(cx);
+    });
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &[path!("/project")],
+            &[path!("/project")],
+            None,
+        )],
+        cx,
+    );
+    // The panel attaches to a live Thread on the same connection. A plain stub's Threads point
+    // at that connection; `HistoryAgent`'s point at the stub inside it.
+    threads_host.set_agent(StubAgentConnection::new(), cx);
+    let device = threads_host.connect_device(cx).await;
+    let (thread_id, thread, _) = start_thread_on(&threads_host, &device, cx).await;
+    let _prompt = device.start_request(prompt_request(thread_id, "Fix the greeting"), cx);
+
+    let OpenResult {
+        window, workspace, ..
+    } = cx
+        .update(|cx| {
+            workspace::open_paths(
+                &[PathBuf::from(path!("/project"))],
+                threads_host.app_state.clone(),
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .expect("the Project should open");
+    let mut window_cx = VisualTestContext::from_window(window.into(), cx);
+    let panel = agent_ui::test_support::add_agent_panel(&workspace, &mut window_cx);
+
+    let thread_project = thread.read_with(cx, |thread, _| thread.project().clone());
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(
+            workspace.project(),
+            &thread_project,
+            "the window should show the Project the Thread runs in"
+        );
+    });
+    cx.update(|cx| {
+        assert_eq!(
+            agent_ui::test_support::shown_thread(&panel, thread_id, cx),
+            Some(thread.clone()),
+            "the agent panel should show the running Thread"
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_new_thread_rejects_unknown_projects_and_agents(cx: &mut TestAppContext) {
+    let threads_host =
+        ThreadsHost::new("test_new_thread_rejects_unknown_projects_and_agents", cx).await;
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &[path!("/project")],
+            &[path!("/project")],
+            None,
+        )],
+        cx,
+    );
+    let device = threads_host.connect_device(cx).await;
+
+    let unknown_project = device
+        .request(new_session_request(
+            path!("/project"),
+            Some("nope"),
+            Some("stub"),
+        ))
+        .await
+        .expect_err("there's no such Project");
+    assert_eq!(unknown_project.code, ErrorCode::RESOURCE_NOT_FOUND);
+
+    let unknown_agent = device
+        .request(new_session_request(
+            path!("/project"),
+            Some(&local_project_id(&[path!("/project")])),
+            Some("nope"),
+        ))
+        .await
+        .expect_err("there's no such agent");
+    assert_eq!(unknown_agent.code, ErrorCode::INVALID_PARAMS);
+
+    assert_eq!(threads_host.held_projects(cx), 0);
+
+    let mut by_folder = acp::NewSessionRequest::new(path!("/project"));
+    let mut meta = acp::Meta::new();
+    meta.insert("zed".into(), json!({ "agent": "stub" }));
+    by_folder = by_folder.meta(meta);
+    device
+        .request(by_folder)
+        .await
+        .expect("a plain ACP client can name a local Project by its folder");
+    assert_eq!(threads_host.held_projects(cx), 1);
+}
+
+#[gpui::test]
+async fn test_remote_project_that_needs_a_password_cant_start_a_thread(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new(
+        "test_remote_project_that_needs_a_password_cant_start_a_thread",
+        cx,
+    )
+    .await;
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &["/home/me/app"],
+            &["/home/me/app"],
+            Some(build_box()),
+        )],
+        cx,
+    );
+    threads_host.host.update(cx, |host, cx| {
+        host.threads().update(cx, |threads, _| {
+            threads.set_remote_connector(Rc::new(move |_, _| {
+                Task::ready(Err(InteractiveAuthRequired.into()))
+            }));
+        });
+    });
+    let device = threads_host.connect_device(cx).await;
+    let project_id = ProjectLocation {
+        paths: PathList::new(&["/home/me/app"]),
+        remote: Some(build_box()),
+    }
+    .id();
+
+    let error = device
+        .request(new_session_request(
+            "/home/me/app",
+            Some(&project_id),
+            Some("stub"),
+        ))
+        .await
+        .expect_err("the Host can't reach the remote Project");
+
+    assert_eq!(error.code, REMOTE_PROJECT_UNAVAILABLE);
+    assert!(
+        error.message.contains("Connect from the computer"),
+        "unexpected message: {}",
+        error.message
+    );
+    assert_eq!(threads_host.held_projects(cx), 0);
+}
+
+/// A Thread whose connection is `connection` itself. `StubAgentConnection` makes Threads that
+/// point at the stub, which would hide a wrapper's modes and options.
+fn new_thread_on(
+    connection: Rc<dyn AgentConnection>,
+    project: Entity<Project>,
+    work_dirs: PathList,
+    cx: &mut App,
+) -> Entity<AcpThread> {
+    let action_log = cx.new(|_| action_log::ActionLog::new(project.clone()));
+    cx.new(|cx| {
+        AcpThread::new(
+            None,
+            None,
+            Some(work_dirs),
+            connection,
+            project,
+            action_log,
+            acp_v2::SessionId::new(uuid::Uuid::new_v4().to_string()),
+            watch::Receiver::constant(acp_v2::PromptCapabilities::new()),
+            cx,
+        )
+    })
+}
+
+/// An agent with modes and models but no configuration options, like many ACP agents.
+#[derive(Clone)]
+struct ModesAgent {
+    stub: StubAgentConnection,
+    mode: Arc<parking_lot::Mutex<String>>,
+    model: Arc<parking_lot::Mutex<String>>,
+}
+
+impl ModesAgent {
+    fn new() -> Self {
+        Self {
+            stub: StubAgentConnection::new(),
+            mode: Arc::new(parking_lot::Mutex::new("ask".into())),
+            model: Arc::new(parking_lot::Mutex::new("fast".into())),
+        }
+    }
+
+    fn model_info(id: &str, name: &str) -> AgentModelInfo {
+        AgentModelInfo {
+            id: AgentModelId::new(id.to_string()),
+            name: name.to_string().into(),
+            description: None,
+            icon: None,
+            is_latest: false,
+            cost: None,
+            disabled: None,
+        }
+    }
+}
+
+impl AgentConnection for ModesAgent {
+    fn agent_id(&self) -> AgentId {
+        self.stub.agent_id()
+    }
+
+    fn telemetry_id(&self) -> SharedString {
+        "modes".into()
+    }
+
+    fn new_session(
+        self: Rc<Self>,
+        project: Entity<Project>,
+        work_dirs: PathList,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<Entity<AcpThread>>> {
+        Task::ready(Ok(new_thread_on(self, project, work_dirs, cx)))
+    }
+
+    fn auth_methods(&self) -> &[acp_v2::AuthMethod] {
+        &[]
+    }
+
+    fn authenticate(
+        &self,
+        _method: acp_v2::AuthMethodId,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<()>> {
+        Task::ready(Ok(()))
+    }
+
+    fn prompt(
+        &self,
+        params: acp_v2::PromptRequest,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<acp::PromptResponse>> {
+        self.stub.prompt(params, cx)
+    }
+
+    fn cancel(&self, session_id: &acp_v2::SessionId, cx: &mut App) -> anyhow::Result<()> {
+        self.stub.cancel(session_id, cx)
+    }
+
+    fn session_modes(
+        &self,
+        _session_id: &acp_v2::SessionId,
+        _cx: &App,
+    ) -> Option<Rc<dyn AgentSessionModes>> {
+        Some(Rc::new(self.clone()))
+    }
+
+    fn model_selector(
+        &self,
+        _session_id: &acp_v2::SessionId,
+    ) -> Option<Rc<dyn AgentModelSelector>> {
+        Some(Rc::new(self.clone()))
+    }
+
+    fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
+        self
+    }
+}
+
+impl AgentSessionModes for ModesAgent {
+    fn current_mode(&self) -> acp_v2::SessionConfigValueId {
+        acp_v2::SessionConfigValueId::new(self.mode.lock().clone())
+    }
+
+    fn all_modes(&self) -> Vec<acp_v2::SessionConfigSelectOption> {
+        vec![
+            acp_v2::SessionConfigSelectOption::new("ask", "Ask"),
+            acp_v2::SessionConfigSelectOption::new("write", "Write"),
+        ]
+    }
+
+    fn set_mode(
+        &self,
+        mode: acp_v2::SessionConfigValueId,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<()>> {
+        *self.mode.lock() = mode.0.to_string();
+        Task::ready(Ok(()))
+    }
+}
+
+impl AgentModelSelector for ModesAgent {
+    fn list_models(&self, _cx: &mut App) -> Task<anyhow::Result<AgentModelList>> {
+        Task::ready(Ok(AgentModelList::Flat(vec![
+            Self::model_info("fast", "Fast"),
+            Self::model_info("smart", "Smart"),
+        ])))
+    }
+
+    fn select_model(&self, model_id: AgentModelId, _cx: &mut App) -> Task<anyhow::Result<()>> {
+        *self.model.lock() = model_id.to_string();
+        Task::ready(Ok(()))
+    }
+
+    fn selected_model(&self, _cx: &mut App) -> Task<anyhow::Result<AgentModelInfo>> {
+        let model = self.model.lock().clone();
+        Task::ready(Ok(Self::model_info(&model, &model)))
+    }
+}
+
+fn mode_and_model_options(mode: &str, model: &str) -> Vec<acp::SessionConfigOption> {
+    vec![
+        acp::SessionConfigOption::select(
+            "mode",
+            "Mode",
+            mode.to_string(),
+            vec![
+                acp::SessionConfigSelectOption::new("ask", "Ask"),
+                acp::SessionConfigSelectOption::new("write", "Write"),
+            ],
+        )
+        .category(acp::SessionConfigOptionCategory::Mode),
+        acp::SessionConfigOption::select(
+            "model",
+            "Model",
+            model.to_string(),
+            vec![
+                acp::SessionConfigSelectOption::new("fast", "Fast"),
+                acp::SessionConfigSelectOption::new("smart", "Smart"),
+            ],
+        )
+        .category(acp::SessionConfigOptionCategory::Model),
+    ]
+}
+
+#[gpui::test]
+async fn test_mode_and_model_are_chosen_through_config_options(cx: &mut TestAppContext) {
+    let threads_host =
+        ThreadsHost::new("test_mode_and_model_are_chosen_through_config_options", cx).await;
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &[path!("/project")],
+            &[path!("/project")],
+            None,
+        )],
+        cx,
+    );
+    let agent = ModesAgent::new();
+    threads_host.set_agent(agent.clone(), cx);
+    let device = threads_host.connect_device(cx).await;
+
+    let (_, _, response) = start_thread_on(&threads_host, &device, cx).await;
+    let session_id = response.session_id;
+    assert_eq!(
+        response.config_options,
+        Some(mode_and_model_options("ask", "fast"))
+    );
+
+    let response = device
+        .request(acp::SetSessionConfigOptionRequest::new(
+            session_id.clone(),
+            "mode",
+            "write",
+        ))
+        .await
+        .expect("the device should change the mode");
+    assert_eq!(
+        response.config_options,
+        mode_and_model_options("write", "fast")
+    );
+    assert_eq!(*agent.mode.lock(), "write");
+
+    let response = device
+        .request(acp::SetSessionConfigOptionRequest::new(
+            session_id.clone(),
+            "model",
+            "smart",
+        ))
+        .await
+        .expect("the device should change the model");
+    assert_eq!(
+        response.config_options,
+        mode_and_model_options("write", "smart")
+    );
+    assert_eq!(*agent.model.lock(), "smart");
+}
+
+/// An agent that reports its own configuration options.
+#[derive(Clone)]
+struct OptionsAgent {
+    stub: StubAgentConnection,
+    effort: Arc<parking_lot::Mutex<String>>,
+}
+
+impl AgentConnection for OptionsAgent {
+    fn agent_id(&self) -> AgentId {
+        self.stub.agent_id()
+    }
+
+    fn telemetry_id(&self) -> SharedString {
+        "options".into()
+    }
+
+    fn new_session(
+        self: Rc<Self>,
+        project: Entity<Project>,
+        work_dirs: PathList,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<Entity<AcpThread>>> {
+        Task::ready(Ok(new_thread_on(self, project, work_dirs, cx)))
+    }
+
+    fn auth_methods(&self) -> &[acp_v2::AuthMethod] {
+        &[]
+    }
+
+    fn authenticate(
+        &self,
+        _method: acp_v2::AuthMethodId,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<()>> {
+        Task::ready(Ok(()))
+    }
+
+    fn prompt(
+        &self,
+        params: acp_v2::PromptRequest,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<acp::PromptResponse>> {
+        self.stub.prompt(params, cx)
+    }
+
+    fn cancel(&self, session_id: &acp_v2::SessionId, cx: &mut App) -> anyhow::Result<()> {
+        self.stub.cancel(session_id, cx)
+    }
+
+    fn session_config_options(
+        &self,
+        _session_id: &acp_v2::SessionId,
+        _cx: &App,
+    ) -> Option<Rc<dyn AgentSessionConfigOptions>> {
+        Some(Rc::new(self.clone()))
+    }
+
+    fn model_selector(
+        &self,
+        _session_id: &acp_v2::SessionId,
+    ) -> Option<Rc<dyn AgentModelSelector>> {
+        Some(self.stub.model_selector_impl())
+    }
+
+    fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
+        self
+    }
+}
+
+impl AgentSessionConfigOptions for OptionsAgent {
+    fn config_options(&self) -> Vec<acp_v2::SessionConfigOption> {
+        vec![
+            acp_v2::SessionConfigOption::select(
+                "effort",
+                "Effort",
+                self.effort.lock().clone(),
+                vec![
+                    acp_v2::SessionConfigSelectOption::new("low", "Low"),
+                    acp_v2::SessionConfigSelectOption::new("high", "High"),
+                ],
+            )
+            .category(acp_v2::SessionConfigOptionCategory::ThoughtLevel),
+        ]
+    }
+
+    fn set_config_option(
+        &self,
+        config_id: acp_v2::SessionConfigId,
+        value: acp_v2::SessionConfigOptionValue,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<Vec<acp_v2::SessionConfigOption>>> {
+        match (config_id.0.as_ref(), value.as_id()) {
+            ("effort", Some(value)) => {
+                *self.effort.lock() = value.0.to_string();
+                Task::ready(Ok(self.config_options()))
+            }
+            _ => Task::ready(Err(anyhow::anyhow!("no such option"))),
+        }
+    }
+}
+
+fn effort_option(effort: &str) -> acp::SessionConfigOption {
+    acp::SessionConfigOption::select(
+        "effort",
+        "Effort",
+        effort.to_string(),
+        vec![
+            acp::SessionConfigSelectOption::new("low", "Low"),
+            acp::SessionConfigSelectOption::new("high", "High"),
+        ],
+    )
+    .category(acp::SessionConfigOptionCategory::ThoughtLevel)
+}
+
+#[gpui::test]
+async fn test_agents_own_config_options_pass_through(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new("test_agents_own_config_options_pass_through", cx).await;
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &[path!("/project")],
+            &[path!("/project")],
+            None,
+        )],
+        cx,
+    );
+    let agent = OptionsAgent {
+        stub: StubAgentConnection::new(),
+        effort: Arc::new(parking_lot::Mutex::new("low".into())),
+    };
+    threads_host.set_agent(agent.clone(), cx);
+    let device = threads_host.connect_device(cx).await;
+
+    let (_, _, response) = start_thread_on(&threads_host, &device, cx).await;
+    assert_eq!(
+        response.config_options,
+        Some(vec![effort_option("low")]),
+        "an agent's own options replace the Host's mode and model"
+    );
+
+    let changed = device
+        .request(acp::SetSessionConfigOptionRequest::new(
+            response.session_id.clone(),
+            "effort",
+            "high",
+        ))
+        .await
+        .expect("the device should change the option");
+    assert_eq!(changed.config_options, [effort_option("high")]);
+    assert_eq!(*agent.effort.lock(), "high");
+
+    let error = device
+        .request(acp::SetSessionConfigOptionRequest::new(
+            response.session_id,
+            "model",
+            "smart",
+        ))
+        .await
+        .expect_err("the agent has no such option");
+    assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+}
+
+fn sibling_request(use_new_worktree: bool) -> SiblingThreadRequest {
+    SiblingThreadRequest {
+        title: "Write the tests".into(),
+        prompt: "Write tests for the greeting".into(),
+        agent_id: Some("stub".into()),
+        model: None,
+        use_new_worktree,
+        worktree_name: None,
+        base_ref: None,
+    }
+}
+
+#[gpui::test]
+async fn test_zeds_agent_starts_threads_in_a_project_with_no_window(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new(
+        "test_zeds_agent_starts_threads_in_a_project_with_no_window",
+        cx,
+    )
+    .await;
+    cx.update(|cx| {
+        HostThreads::global(cx).update(cx, |host_threads, cx| host_threads.set_keep_alive(true, cx))
+    });
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &[path!("/project")],
+            &[path!("/project")],
+            None,
+        )],
+        cx,
+    );
+    let device = threads_host.connect_device(cx).await;
+    let (_, thread, _) = start_thread_on(&threads_host, &device, cx).await;
+    let project = thread.read_with(cx, |thread, _| thread.project().downgrade());
+    let sibling_threads = HostSiblingThreads {
+        directory: threads_host
+            .host
+            .read_with(cx, |host, _| host.threads().downgrade()),
+        project,
+    };
+
+    let in_worktree = cx
+        .update(|cx| {
+            let mut async_cx = cx.to_async();
+            sibling_threads.create_sibling_thread(sibling_request(true), &mut async_cx)
+        })
+        .await
+        .expect_err("a new git worktree needs a window");
+    assert_eq!(in_worktree.to_string(), NEW_WORKTREE_NEEDS_A_WINDOW);
+    assert!(cx.windows().is_empty());
+
+    let info = cx
+        .update(|cx| {
+            let mut async_cx = cx.to_async();
+            sibling_threads.create_sibling_thread(sibling_request(false), &mut async_cx)
+        })
+        .await
+        .expect("the Host should start the Thread");
+    cx.run_until_parked();
+    assert_eq!(info.agent_id, "stub");
+    let started = cx
+        .update(|cx| {
+            ThreadMetadataStore::global(cx)
+                .read(cx)
+                .entries()
+                .find(|metadata| metadata.title.as_deref() == Some("Write the tests"))
+                .cloned()
+        })
+        .expect("the new Thread should be in the threads sidebar's store");
+    assert!(!started.is_draft());
+    let sibling = threads_host
+        .held_thread(started.thread_id, cx)
+        .expect("the Host should hold the running Thread");
+    sibling.read_with(cx, |sibling, cx| {
+        assert_eq!(sibling.status(), acp_thread::ThreadStatus::Generating);
+        assert!(
+            sibling
+                .to_markdown(cx)
+                .contains("Write tests for the greeting")
+        );
+    });
+    assert!(cx.windows().is_empty());
 }

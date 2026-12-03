@@ -57,7 +57,9 @@ chrono.workspace = true
 db = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+language_model = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 remote = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
+watch.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

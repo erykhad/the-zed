@@ -9,6 +9,9 @@ mod pair_device_modal;
 mod pairing;
 mod permissions;
 mod persistence;
+mod projects;
+mod session_config;
+mod sibling_threads;
 mod tailscale;
 mod thread_mirror;
 mod threads;
@@ -22,8 +25,9 @@ use std::sync::Arc;
 use workspace::Workspace;
 
 pub use acp_endpoint::{
-    ChangedFile, ChangedFilesRequest, ChangedFilesResponse, MessageQueueNotification,
-    PermissionWithdrawnNotification, QueuedMessage, ThreadStatusNotification,
+    AgentsRequest, AgentsResponse, AvailableAgent, ChangedFile, ChangedFilesRequest,
+    ChangedFilesResponse, KnownProject, MessageQueueNotification, PermissionWithdrawnNotification,
+    ProjectsRequest, ProjectsResponse, QueuedMessage, RemoteHost, ThreadStatusNotification,
 };
 pub use host::{ConnectionRejected, DeviceId, Event, Host, ListenerState, PairedDevice};
 pub use listener::{CONNECT_PATH, PAIR_PATH};

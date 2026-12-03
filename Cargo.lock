@@ -10735,6 +10735,7 @@ dependencies = [
  "futures 0.3.34",
  "gpui",
  "httparse",
+ "language_model",
  "log",
  "menu",
  "parking_lot",
@@ -10753,6 +10754,7 @@ dependencies = [
  "ui",
  "util",
  "uuid",
+ "watch",
  "workspace",
 ]
 
