@@ -732,6 +732,9 @@ fn main() {
         miniprofiler_ui::init(*STARTUP_TIME.get().unwrap(), cx);
         which_key::init(cx);
         paired_devices::init(cx);
+        if let Some(host) = paired_devices::Host::global(cx) {
+            zed::keep_running_while_devices_are_paired(host, cx);
+        }
         #[cfg(target_os = "windows")]
         etw_tracing::init(cx);
 
