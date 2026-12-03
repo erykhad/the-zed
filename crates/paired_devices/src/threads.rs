@@ -296,7 +296,7 @@ impl ThreadDirectory {
             .filter(|metadata| !metadata.archived && !metadata.is_draft())
             .filter(|metadata| cwd.is_none_or(|cwd| metadata.references_folder_path(cwd)))
             .collect::<Vec<_>>();
-        threads.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+        threads.sort_by_key(|metadata| std::cmp::Reverse(metadata.updated_at));
         threads
             .into_iter()
             .filter_map(|metadata| self.session_info(metadata, cx))
