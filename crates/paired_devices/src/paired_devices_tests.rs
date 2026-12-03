@@ -15,6 +15,7 @@ use agent_ui::{
 };
 use chrono::Utc;
 use collections::HashMap;
+use credentials_provider::test_support::FakeCredentialsProvider;
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Entity, SharedString, Task, TestAppContext};
 use project::{AgentId, Project, WorktreePaths};
@@ -24,7 +25,7 @@ use serde_json::json;
 use settings::SettingsStore;
 use std::{
     any::Any,
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr},
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -35,12 +36,13 @@ use std::{
 };
 use util::{path, path_list::PathList};
 use workspace::AppState;
+use zed_credentials_provider::ZedCredentialsProvider;
 
 use crate::{
-    ChangedFile, ChangedFilesRequest, ConnectionRejected, Event, FakeTailscale, Host,
-    PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb, PairingError, PairingRequest,
-    PairingResponse, PairingSession, PairingState, REMOTE_PROJECT_UNAVAILABLE, TailnetIdentity,
-    TailscaleStatus, ThreadStatus, ThreadStatusNotification,
+    AuthKey, ChangedFile, ChangedFilesRequest, ConnectionRejected, Event, FakeTailscale, Host,
+    OAuthClient, PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb, PairingError,
+    PairingRequest, PairingResponse, PairingSession, PairingState, REMOTE_PROJECT_UNAVAILABLE,
+    TailnetIdentity, TailscaleSetup, TailscaleStatus, ThreadStatus, ThreadStatusNotification,
 };
 
 fn identity() -> TailnetIdentity {
@@ -51,18 +53,58 @@ fn identity() -> TailnetIdentity {
     }
 }
 
+fn oauth_client() -> OAuthClient {
+    OAuthClient {
+        client_id: "client-id".into(),
+        client_secret: "tskey-client-secret".into(),
+    }
+}
+
+/// A running Tailscale whose tailnet accepts [`oauth_client`], and a
+/// credential store that holds `stored_client`, as after the setup.
+async fn tailnet(
+    stored_client: Option<OAuthClient>,
+    cx: &mut TestAppContext,
+) -> (Arc<FakeTailscale>, Arc<FakeCredentialsProvider>) {
+    let tailscale = FakeTailscale::new(TailscaleStatus::Running(identity()));
+    tailscale.set_oauth_client(oauth_client());
+    let credentials = Arc::new(FakeCredentialsProvider::default());
+    cx.update(|cx| cx.set_global(ZedCredentialsProvider(credentials.clone())));
+    if let Some(client) = stored_client {
+        cx.update(|cx| cx.spawn(async move |cx| client.store(cx).await))
+            .await
+            .expect("the client should be stored");
+    }
+    (tailscale, credentials)
+}
+
 async fn new_host(
     db_name: &'static str,
     cx: &mut TestAppContext,
 ) -> (Entity<Host>, Arc<FakeTailscale>, PairedDevicesDb) {
+    let (host, tailscale, db, _credentials) =
+        new_host_with_client(db_name, Some(oauth_client()), cx).await;
+    (host, tailscale, db)
+}
+
+async fn new_host_with_client(
+    db_name: &'static str,
+    stored_client: Option<OAuthClient>,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Host>,
+    Arc<FakeTailscale>,
+    PairedDevicesDb,
+    Arc<FakeCredentialsProvider>,
+) {
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
     });
-    let tailscale = FakeTailscale::new(TailscaleStatus::Running(identity()));
+    let (tailscale, credentials) = tailnet(stored_client, cx).await;
     let db = PairedDevicesDb::open_test_db(db_name).await;
     let host = cx.new(|cx| Host::new_without_listener(tailscale.clone(), db.clone(), cx));
-    (host, tailscale, db)
+    (host, tailscale, db, credentials)
 }
 
 /// Opens the Pair a Device dialog's session and reads its QR payload, as the
@@ -196,9 +238,7 @@ impl TestDevice {
         let mut notifications = self.notifications.lock();
         let mut updates = Vec::new();
         notifications.retain(|notification| match notification {
-            DeviceNotification::Session(notification)
-                if &notification.session_id == session_id =>
-            {
+            DeviceNotification::Session(notification) if &notification.session_id == session_id => {
                 updates.push(notification.update.clone());
                 false
             }
@@ -243,6 +283,7 @@ async fn test_device_pairs_and_gets_an_acp_handshake(cx: &mut TestAppContext) {
             "magic_dns_name": "studio.tail1234.ts.net",
             "port": 43210,
             "pairing_code": pairing_code,
+            "tailscale_auth_key": "tskey-auth-k1CNTRL-secret",
         })
     );
 
@@ -479,6 +520,361 @@ async fn test_pairing_waits_for_tailscale(cx: &mut TestAppContext) {
     assert!(host.read_with(cx, |host, cx| host.pairing_payload(&session, cx).is_ok()));
 }
 
+fn pair_from(
+    host: &Entity<Host>,
+    pairing_code: &str,
+    address: IpAddr,
+    cx: &mut TestAppContext,
+) -> Task<Result<PairingResponse, PairingError>> {
+    host.update(cx, |host, cx| {
+        host.pair_from(
+            PairingRequest {
+                pairing_code: pairing_code.to_string(),
+                device_name: "Pixel".into(),
+                push_token: None,
+            },
+            Some(address),
+            cx,
+        )
+    })
+}
+
+/// Releases the dialog's session the way closing the dialog does. Release
+/// observers run only when effects are flushed, which an update does.
+fn close_dialog(session: Entity<PairingSession>, cx: &mut TestAppContext) {
+    drop(session);
+    cx.update(|_| {});
+    cx.run_until_parked();
+}
+
+fn phone_address() -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(100, 90, 1, 2))
+}
+
+#[gpui::test]
+async fn test_auth_key_is_deleted_when_the_dialog_closes_unused(cx: &mut TestAppContext) {
+    let (host, tailscale, _db) =
+        new_host("test_auth_key_is_deleted_when_the_dialog_closes_unused", cx).await;
+    let (session, payload) = start_pairing(&host, cx);
+    assert_eq!(
+        tailscale.auth_keys(),
+        [AuthKey {
+            id: "k1CNTRL".into(),
+            key: payload["tailscale_auth_key"]
+                .as_str()
+                .expect("the payload should have an auth key")
+                .into(),
+        }]
+    );
+
+    close_dialog(session, cx);
+
+    assert_eq!(tailscale.auth_keys(), []);
+}
+
+#[gpui::test]
+async fn test_auth_key_is_deleted_when_the_dialog_closes_after_pairing(cx: &mut TestAppContext) {
+    let (host, tailscale, _db) = new_host(
+        "test_auth_key_is_deleted_when_the_dialog_closes_after_pairing",
+        cx,
+    )
+    .await;
+    let (session, payload) = start_pairing(&host, cx);
+    let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
+    pair(&host, pairing_code, cx)
+        .await
+        .expect("a fresh code should pair");
+
+    close_dialog(session, cx);
+
+    assert_eq!(tailscale.auth_keys(), []);
+    assert_eq!(tailscale.created_auth_key_count(), 1);
+}
+
+#[gpui::test]
+async fn test_auth_key_that_arrives_after_the_dialog_closed_is_deleted(cx: &mut TestAppContext) {
+    let (host, tailscale, _db) = new_host(
+        "test_auth_key_that_arrives_after_the_dialog_closed_is_deleted",
+        cx,
+    )
+    .await;
+    let session = host
+        .update(cx, |host, cx| host.start_pairing(cx))
+        .expect("Pairing should start");
+
+    // Closed before the key request finished.
+    close_dialog(session, cx);
+
+    assert_eq!(tailscale.created_auth_key_count(), 1);
+    assert_eq!(tailscale.auth_keys(), []);
+}
+
+#[gpui::test]
+async fn test_a_new_code_comes_with_a_new_auth_key(cx: &mut TestAppContext) {
+    let (host, tailscale, _db) = new_host("test_a_new_code_comes_with_a_new_auth_key", cx).await;
+    let (session, _payload) = start_pairing(&host, cx);
+    cx.executor()
+        .advance_clock(PAIRING_CODE_LIFETIME + Duration::from_secs(1));
+    cx.run_until_parked();
+
+    host.update(cx, |host, cx| host.renew_pairing(&session, cx))
+        .expect("a new code should be created");
+    cx.run_until_parked();
+
+    let payload = host
+        .read_with(cx, |host, cx| host.pairing_payload(&session, cx))
+        .expect("the new QR code should be ready");
+    assert_eq!(
+        tailscale.auth_keys(),
+        [AuthKey {
+            id: "k2CNTRL".into(),
+            key: payload.tailscale_auth_key,
+        }],
+        "the first key should be deleted"
+    );
+}
+
+#[gpui::test]
+async fn test_pairing_explains_the_missing_setup_until_it_is_done(cx: &mut TestAppContext) {
+    let (host, tailscale, _db, _credentials) = new_host_with_client(
+        "test_pairing_explains_the_missing_setup_until_it_is_done",
+        None,
+        cx,
+    )
+    .await;
+    let session = host
+        .update(cx, |host, cx| host.start_pairing(cx))
+        .expect("Pairing should start");
+    cx.run_until_parked();
+
+    assert_eq!(
+        host.read_with(cx, |host, _| host.tailscale_setup()),
+        TailscaleSetup::NotSetUp
+    );
+    let blocker = host.read_with(cx, |host, cx| host.pairing_payload(&session, cx).err());
+    assert!(
+        blocker
+            .as_ref()
+            .is_some_and(|blocker| blocker.contains("Finish the Tailscale setup")),
+        "unexpected explanation: {blocker:?}"
+    );
+    assert_eq!(
+        host.read_with(cx, |host, _| host.pairing_blocker()),
+        blocker,
+        "the settings page should explain it too"
+    );
+    assert_eq!(tailscale.created_auth_key_count(), 0);
+
+    let client = oauth_client();
+    host.update(cx, |host, cx| {
+        host.set_up_tailscale(&client.client_id, &client.client_secret, cx)
+    })
+    .await
+    .expect("the client should be accepted");
+    cx.run_until_parked();
+
+    let payload = host
+        .read_with(cx, |host, cx| host.pairing_payload(&session, cx))
+        .expect("the open dialog should get its key once the setup is done");
+    assert_eq!(
+        tailscale.auth_keys(),
+        [AuthKey {
+            id: "k2CNTRL".into(),
+            key: payload.tailscale_auth_key,
+        }],
+        "the check's own key should be deleted"
+    );
+}
+
+#[gpui::test]
+async fn test_oauth_client_is_checked_and_kept_only_in_the_credential_store(
+    cx: &mut TestAppContext,
+) {
+    let (host, tailscale, _db, credentials) = new_host_with_client(
+        "test_oauth_client_is_checked_and_kept_only_in_the_credential_store",
+        None,
+        cx,
+    )
+    .await;
+    host.update(cx, |host, cx| host.load_tailscale_setup(cx));
+    cx.run_until_parked();
+
+    let refused = host
+        .update(cx, |host, cx| {
+            host.set_up_tailscale("client-id", "tskey-client-wrong", cx)
+        })
+        .await;
+    assert!(refused.is_err());
+    let error = host.read_with(cx, |host, _| host.oauth_client_error().cloned());
+    assert!(
+        error
+            .as_ref()
+            .is_some_and(|error| error.contains("Check its ID and secret")),
+        "unexpected error: {error:?}"
+    );
+    assert_eq!(
+        host.read_with(cx, |host, _| host.tailscale_setup()),
+        TailscaleSetup::NotSetUp
+    );
+    assert!(credentials.state.lock().keys.is_empty());
+
+    host.update(cx, |host, cx| {
+        host.set_up_tailscale(" client-id ", "tskey-client-secret\n", cx)
+    })
+    .await
+    .expect("the right client should be accepted");
+    assert_eq!(
+        host.read_with(cx, |host, _| host.tailscale_setup()),
+        TailscaleSetup::SetUp {
+            client_id: "client-id".into()
+        }
+    );
+    assert_eq!(
+        host.read_with(cx, |host, _| host.oauth_client_error().cloned()),
+        None
+    );
+    assert_eq!(tailscale.created_auth_key_count(), 1);
+    assert_eq!(
+        tailscale.auth_keys(),
+        [],
+        "the check's key should be deleted"
+    );
+    let stored = credentials
+        .state
+        .lock()
+        .keys
+        .values()
+        .map(|secret| String::from_utf8_lossy(secret).into_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(stored.as_slice(), [stored] if stored.contains("tskey-client-secret")),
+        "the client should be in the credential store: {stored:?}"
+    );
+    let settings = cx.update(|cx| {
+        serde_json::to_string(&cx.global::<SettingsStore>().raw_user_settings())
+            .expect("the settings should serialize")
+    });
+    assert!(!settings.contains("tskey-client-secret"));
+
+    // A Host started later reads it back.
+    let restarted_db = PairedDevicesDb::open_test_db(
+        "test_oauth_client_is_checked_and_kept_only_in_the_credential_store_2",
+    )
+    .await;
+    let restarted = cx.new(|cx| Host::new_without_listener(tailscale.clone(), restarted_db, cx));
+    restarted.update(cx, |host, cx| host.load_tailscale_setup(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        restarted.read_with(cx, |host, _| host.tailscale_setup()),
+        TailscaleSetup::SetUp {
+            client_id: "client-id".into()
+        }
+    );
+
+    host.update(cx, |host, cx| host.remove_tailscale_setup(cx))
+        .await
+        .expect("the client should be removed");
+    assert_eq!(
+        host.read_with(cx, |host, _| host.tailscale_setup()),
+        TailscaleSetup::NotSetUp
+    );
+    assert!(credentials.state.lock().keys.is_empty());
+}
+
+#[gpui::test]
+async fn test_revoke_removes_the_phone_from_the_tailnet(cx: &mut TestAppContext) {
+    let (host, tailscale, db) =
+        new_host("test_revoke_removes_the_phone_from_the_tailnet", cx).await;
+    tailscale.add_device(phone_address(), "nPhone1CNTRL");
+    tailscale.add_device(IpAddr::V4(Ipv4Addr::new(100, 90, 9, 9)), "nLaptopCNTRL");
+    let (_session, payload) = start_pairing(&host, cx);
+    let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
+
+    pair_from(&host, pairing_code, phone_address(), cx)
+        .await
+        .expect("a fresh code should pair");
+
+    let device = host.read_with(cx, |host, _| {
+        host.paired_devices()
+            .next()
+            .cloned()
+            .expect("the device should be paired")
+    });
+    assert_eq!(device.tailscale_device_id.as_deref(), Some("nPhone1CNTRL"));
+    let stored = db.list_devices().expect("the registry should be readable");
+    assert_eq!(
+        stored
+            .iter()
+            .map(|stored| stored.device.tailscale_device_id.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("nPhone1CNTRL")]
+    );
+
+    host.update(cx, |host, cx| host.revoke(device.id, cx))
+        .await
+        .expect("revoking should succeed");
+
+    assert_eq!(tailscale.devices(), ["nLaptopCNTRL"]);
+}
+
+#[gpui::test]
+async fn test_revoke_reports_a_phone_it_could_not_remove_from_the_tailnet(cx: &mut TestAppContext) {
+    let (host, tailscale, _db) = new_host(
+        "test_revoke_reports_a_phone_it_could_not_remove_from_the_tailnet",
+        cx,
+    )
+    .await;
+    tailscale.add_device(phone_address(), "nPhone1CNTRL");
+    let (_session, payload) = start_pairing(&host, cx);
+    let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
+    pair_from(&host, pairing_code, phone_address(), cx)
+        .await
+        .expect("a fresh code should pair");
+    let device_id = host.read_with(cx, |host, _| {
+        host.paired_devices()
+            .next()
+            .map(|device| device.id)
+            .expect("the device should be paired")
+    });
+
+    // The OAuth client was deleted in Tailscale's admin console.
+    tailscale.set_oauth_client(OAuthClient {
+        client_id: "another-client".into(),
+        client_secret: "tskey-client-another".into(),
+    });
+    let revoked = host.update(cx, |host, cx| host.revoke(device_id, cx)).await;
+
+    let error = format!(
+        "{:#}",
+        revoked.expect_err("removing the device should fail")
+    );
+    assert!(
+        error.contains("couldn't remove it from your tailnet"),
+        "unexpected error: {error}"
+    );
+    assert!(!host.read_with(cx, |host, _| host.has_paired_devices()));
+    assert_eq!(tailscale.devices(), ["nPhone1CNTRL"]);
+}
+
+#[gpui::test]
+async fn test_pairing_from_an_unknown_address_still_pairs(cx: &mut TestAppContext) {
+    let (host, _tailscale, _db) =
+        new_host("test_pairing_from_an_unknown_address_still_pairs", cx).await;
+    let (_session, payload) = start_pairing(&host, cx);
+    let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
+
+    let response = pair_from(&host, pairing_code, phone_address(), cx).await;
+
+    assert!(response.is_ok());
+    assert_eq!(
+        host.read_with(cx, |host, _| host
+            .paired_devices()
+            .next()
+            .map(|device| device.tailscale_device_id.clone())),
+        Some(None)
+    );
+}
+
 /// The real listener, on a loopback address that stands in for the tailnet
 /// address: a phone pairs over HTTP and then speaks ACP over a WebSocket.
 #[gpui::test]
@@ -497,11 +893,13 @@ async fn test_listener_pairs_and_connects_over_a_real_socket(cx: &mut TestAppCon
             })
         });
     });
-    let tailscale = FakeTailscale::new(TailscaleStatus::Running(TailnetIdentity {
+    let (tailscale, _credentials) = tailnet(Some(oauth_client()), cx).await;
+    tailscale.set_status(TailscaleStatus::Running(TailnetIdentity {
         host_name: "loopback".into(),
         ipv4: Ipv4Addr::LOCALHOST,
         magic_dns_name: None,
     }));
+    tailscale.add_device(IpAddr::V4(Ipv4Addr::LOCALHOST), "nPhone1CNTRL");
     let db =
         PairedDevicesDb::open_test_db("test_listener_pairs_and_connects_over_a_real_socket").await;
     let host = cx.new(|cx| Host::new(tailscale, db, cx));
@@ -550,6 +948,14 @@ async fn test_listener_pairs_and_connects_over_a_real_socket(cx: &mut TestAppCon
     assert_eq!(status_line, "HTTP/1.1 200 OK");
     let pairing: PairingResponse =
         serde_json::from_str(response_body).expect("the body should be a Pairing response");
+    assert_eq!(
+        host.read_with(cx, |host, _| host
+            .paired_devices()
+            .next()
+            .and_then(|device| device.tailscale_device_id.clone())),
+        Some("nPhone1CNTRL".to_string()),
+        "the Host should look up the phone's Tailscale device from the request's address"
+    );
 
     let websocket_request = || {
         format!("ws://{address}{}", crate::CONNECT_PATH)
@@ -616,7 +1022,9 @@ impl HistoryAgent {
     }
 
     fn save_history(&self, session_id: &str, history: Vec<acp::SessionUpdate>) {
-        self.histories.lock().insert(session_id.to_string(), history);
+        self.histories
+            .lock()
+            .insert(session_id.to_string(), history);
     }
 }
 
@@ -660,7 +1068,8 @@ impl AgentConnection for HistoryAgent {
             .get(session_id.0.as_ref())
             .cloned()
             .unwrap_or_default();
-        let load = Rc::new(self.stub.clone()).load_session(session_id, project, work_dirs, title, cx);
+        let load =
+            Rc::new(self.stub.clone()).load_session(session_id, project, work_dirs, title, cx);
         cx.spawn(async move |cx| {
             let thread = load.await?;
             thread.update(cx, |thread, cx| {
@@ -724,7 +1133,7 @@ impl ThreadsHost {
             .await;
 
         let db = PairedDevicesDb::open_test_db(db_name).await;
-        let tailscale = FakeTailscale::new(TailscaleStatus::Running(identity()));
+        let (tailscale, _credentials) = tailnet(Some(oauth_client()), cx).await;
         let host = cx.new(|cx| Host::new_without_listener(tailscale, db, cx));
         let agent = HistoryAgent::new();
         host.update(cx, |host, cx| {
@@ -769,8 +1178,8 @@ impl ThreadsHost {
     ) -> ThreadId {
         let thread_id = ThreadId::new();
         let folder_paths = PathList::new(folders);
-        let worktree_paths =
-            WorktreePaths::from_path_lists(folder_paths.clone(), folder_paths).expect("same lengths");
+        let worktree_paths = WorktreePaths::from_path_lists(folder_paths.clone(), folder_paths)
+            .expect("same lengths");
         cx.update(|cx| {
             ThreadMetadataStore::global(cx).update(cx, |store, cx| {
                 store.save(
@@ -795,7 +1204,11 @@ impl ThreadsHost {
         thread_id
     }
 
-    fn held_thread(&self, thread_id: ThreadId, cx: &mut TestAppContext) -> Option<Entity<AcpThread>> {
+    fn held_thread(
+        &self,
+        thread_id: ThreadId,
+        cx: &mut TestAppContext,
+    ) -> Option<Entity<AcpThread>> {
         cx.update(|cx| {
             HostThreads::global(cx)
                 .read(cx)
@@ -848,8 +1261,11 @@ fn end_turn(agent: &HistoryAgent, thread: &Entity<AcpThread>, cx: &mut TestAppCo
 
 #[gpui::test]
 async fn test_device_lists_threads_with_their_project_and_status(cx: &mut TestAppContext) {
-    let threads_host =
-        ThreadsHost::new("test_device_lists_threads_with_their_project_and_status", cx).await;
+    let threads_host = ThreadsHost::new(
+        "test_device_lists_threads_with_their_project_and_status",
+        cx,
+    )
+    .await;
     let device = threads_host.connect_device(cx).await;
 
     let saved = threads_host.save_thread(Some("saved"), &[path!("/project")], None, false, cx);
@@ -866,7 +1282,12 @@ async fn test_device_lists_threads_with_their_project_and_status(cx: &mut TestAp
         cx,
     );
     // A running Thread whose Project is open, here without a window.
-    let project = Project::test(threads_host.app_state.fs.clone(), [path!("/other").as_ref()], cx).await;
+    let project = Project::test(
+        threads_host.app_state.fs.clone(),
+        [path!("/other").as_ref()],
+        cx,
+    )
+    .await;
     let thread = cx
         .update(|cx| {
             Rc::new(threads_host.agent.stub.clone()).new_session(
@@ -946,7 +1367,12 @@ async fn test_device_lists_threads_with_their_project_and_status(cx: &mut TestAp
 async fn test_status_changes_reach_connected_devices(cx: &mut TestAppContext) {
     let threads_host = ThreadsHost::new("test_status_changes_reach_connected_devices", cx).await;
     let device = threads_host.connect_device(cx).await;
-    let project = Project::test(threads_host.app_state.fs.clone(), [path!("/other").as_ref()], cx).await;
+    let project = Project::test(
+        threads_host.app_state.fs.clone(),
+        [path!("/other").as_ref()],
+        cx,
+    )
+    .await;
     let thread = cx
         .update(|cx| {
             Rc::new(threads_host.agent.stub.clone()).new_session(
@@ -958,7 +1384,8 @@ async fn test_status_changes_reach_connected_devices(cx: &mut TestAppContext) {
         .await
         .expect("the stub agent should start a session");
     let session_id = thread.read_with(cx, |thread, _| thread.session_id().0.to_string());
-    let thread_id = threads_host.save_thread(Some(&session_id), &[path!("/other")], None, false, cx);
+    let thread_id =
+        threads_host.save_thread(Some(&session_id), &[path!("/other")], None, false, cx);
     device.take_notifications();
 
     let _turn = start_turn(&thread, cx);
@@ -980,9 +1407,7 @@ async fn test_status_changes_reach_connected_devices(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_loading_a_saved_thread_replays_it_without_opening_a_window(
-    cx: &mut TestAppContext,
-) {
+async fn test_loading_a_saved_thread_replays_it_without_opening_a_window(cx: &mut TestAppContext) {
     let threads_host = ThreadsHost::new(
         "test_loading_a_saved_thread_replays_it_without_opening_a_window",
         cx,
@@ -1070,7 +1495,12 @@ async fn test_live_updates_reach_every_device_that_loaded_the_thread(cx: &mut Te
             acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Completed),
         )),
     ] {
-        cx.update(|cx| threads_host.agent.stub.send_update(session_id.clone(), update, cx));
+        cx.update(|cx| {
+            threads_host
+                .agent
+                .stub
+                .send_update(session_id.clone(), update, cx)
+        });
         cx.run_until_parked();
     }
 
@@ -1100,7 +1530,10 @@ async fn test_changed_files_lists_the_files_a_thread_changed(cx: &mut TestAppCon
         session_id: session_id_of(thread_id),
     };
     assert_eq!(
-        device.request(request.clone()).await.map(|response| response.files),
+        device
+            .request(request.clone())
+            .await
+            .map(|response| response.files),
         Ok(Vec::new()),
         "a Thread that isn't loaded has no unreviewed changes"
     );
@@ -1124,9 +1557,13 @@ async fn test_changed_files_lists_the_files_a_thread_changed(cx: &mut TestAppCon
     // The agent's edit happens in one update, as agents make it, so that the action log
     // doesn't take it for the user's.
     cx.update(|cx| {
-        action_log.update(cx, |action_log, cx| action_log.buffer_read(buffer.clone(), cx));
+        action_log.update(cx, |action_log, cx| {
+            action_log.buffer_read(buffer.clone(), cx)
+        });
         buffer.update(cx, |buffer, cx| buffer.set_text("Hi\n", cx));
-        action_log.update(cx, |action_log, cx| action_log.buffer_edited(buffer.clone(), cx));
+        action_log.update(cx, |action_log, cx| {
+            action_log.buffer_edited(buffer.clone(), cx)
+        });
     });
     cx.run_until_parked();
 
@@ -1172,7 +1609,10 @@ async fn test_remote_project_that_needs_a_password_asks_to_connect_from_the_comp
     );
 
     let error = device
-        .request(acp::LoadSessionRequest::new(session_id_of(thread_id), "/home/me/app"))
+        .request(acp::LoadSessionRequest::new(
+            session_id_of(thread_id),
+            "/home/me/app",
+        ))
         .await
         .expect_err("the Host can't reach the remote Project");
 

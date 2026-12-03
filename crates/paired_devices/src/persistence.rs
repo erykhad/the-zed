@@ -80,6 +80,7 @@ impl PairedDevicesDb {
             device.name.to_string(),
             token_hash.as_bytes().to_vec(),
             device.paired_at.unix_timestamp(),
+            device.tailscale_device_id,
             device.push_token,
         )
         .await
@@ -94,9 +95,9 @@ impl PairedDevicesDb {
     }
 
     query! {
-        async fn insert_device(device_id: Uuid, name: String, token_hash: Vec<u8>, paired_at: i64, push_token: Option<String>) -> Result<()> {
-            INSERT INTO paired_devices (device_id, name, token_hash, paired_at, push_token)
-            VALUES ((?), (?), (?), (?), (?))
+        async fn insert_device(device_id: Uuid, name: String, token_hash: Vec<u8>, paired_at: i64, tailscale_device_id: Option<String>, push_token: Option<String>) -> Result<()> {
+            INSERT INTO paired_devices (device_id, name, token_hash, paired_at, tailscale_device_id, push_token)
+            VALUES ((?), (?), (?), (?), (?), (?))
         }
     }
 

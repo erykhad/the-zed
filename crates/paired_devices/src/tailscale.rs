@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AppContext as _, Task};
 use serde::Deserialize;
 use std::{
@@ -8,11 +8,29 @@ use std::{
     process::Output,
 };
 
-/// Everything the Host needs from Tailscale. The Host depends only on this
-/// interface, so tests replace it with [`FakeTailscale`].
+use crate::tailscale_admin::{self, AuthKey, OAuthClient};
+
+/// Everything the Host needs from Tailscale: this computer's state, and the
+/// tailnet admin operations it runs with the user's OAuth client. The Host
+/// depends only on this interface, so tests replace it with [`FakeTailscale`].
 pub trait Tailscale: Send + Sync + 'static {
     /// Reads this computer's Tailscale state.
     fn status(&self, cx: &App) -> Task<Result<TailscaleStatus>>;
+
+    /// The admin API's ID of the tailnet device at `address`.
+    fn device_at(&self, address: IpAddr, cx: &App) -> Task<Result<String>>;
+
+    /// Creates an auth key for one phone: single-use, pre-approved, tagged
+    /// [`PAIRED_DEVICE_TAG`](crate::PAIRED_DEVICE_TAG), not ephemeral, and
+    /// expiring as soon as Tailscale allows.
+    fn create_auth_key(&self, client: &OAuthClient, cx: &App) -> Task<Result<AuthKey>>;
+
+    /// Deletes an auth key. A key that's already gone counts as deleted.
+    fn delete_auth_key(&self, client: &OAuthClient, key_id: &str, cx: &App) -> Task<Result<()>>;
+
+    /// Removes a device from the tailnet. A device that's already gone counts
+    /// as removed.
+    fn delete_device(&self, client: &OAuthClient, device_id: &str, cx: &App) -> Task<Result<()>>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,11 +51,12 @@ pub struct TailnetIdentity {
     pub magic_dns_name: Option<String>,
 }
 
-/// Reads this computer's state from the `tailscale` command-line tool, which
-/// every Tailscale installation includes.
-pub struct TailscaleCli;
+/// The real Tailscale: this computer's state comes from the `tailscale`
+/// command-line tool, which every Tailscale installation includes, and admin
+/// operations go to Tailscale's API through Zed's HTTP client.
+pub struct SystemTailscale;
 
-impl Tailscale for TailscaleCli {
+impl Tailscale for SystemTailscale {
     fn status(&self, cx: &App) -> Task<Result<TailscaleStatus>> {
         cx.background_spawn(async move {
             let Some(output) = run_cli(&["status", "--json", "--peers=false"]).await? else {
@@ -49,6 +68,48 @@ impl Tailscale for TailscaleCli {
                 return Ok(TailscaleStatus::NotRunning);
             }
             parse_status(&output.stdout)
+        })
+    }
+
+    fn device_at(&self, address: IpAddr, cx: &App) -> Task<Result<String>> {
+        cx.background_spawn(async move {
+            let address = address.to_string();
+            let Some(output) = run_cli(&["whois", "--json", &address]).await? else {
+                bail!("Tailscale isn't installed");
+            };
+            if !output.status.success() {
+                bail!(
+                    "`tailscale whois {address}` failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
+            parse_whois(&output.stdout)
+        })
+    }
+
+    fn create_auth_key(&self, client: &OAuthClient, cx: &App) -> Task<Result<AuthKey>> {
+        let http_client = cx.http_client();
+        let client = client.clone();
+        cx.background_spawn(async move {
+            tailscale_admin::create_auth_key(http_client.as_ref(), &client).await
+        })
+    }
+
+    fn delete_auth_key(&self, client: &OAuthClient, key_id: &str, cx: &App) -> Task<Result<()>> {
+        let http_client = cx.http_client();
+        let client = client.clone();
+        let key_id = key_id.to_string();
+        cx.background_spawn(async move {
+            tailscale_admin::delete_auth_key(http_client.as_ref(), &client, &key_id).await
+        })
+    }
+
+    fn delete_device(&self, client: &OAuthClient, device_id: &str, cx: &App) -> Task<Result<()>> {
+        let http_client = cx.http_client();
+        let client = client.clone();
+        let device_id = device_id.to_string();
+        cx.background_spawn(async move {
+            tailscale_admin::delete_device(http_client.as_ref(), &client, &device_id).await
         })
     }
 }
@@ -162,9 +223,42 @@ pub(crate) fn parse_status(json: &[u8]) -> Result<TailscaleStatus> {
     }))
 }
 
+// `tailscale whois --json` prints an `apitype.WhoIsResponse`. A node's
+// `StableID` is the ID the admin API prefers for devices.
+#[derive(Deserialize)]
+struct WhoIsJson {
+    #[serde(rename = "Node")]
+    node: WhoIsNodeJson,
+}
+
+#[derive(Deserialize)]
+struct WhoIsNodeJson {
+    #[serde(rename = "StableID")]
+    stable_id: String,
+}
+
+pub(crate) fn parse_whois(json: &[u8]) -> Result<String> {
+    let whois: WhoIsJson =
+        serde_json::from_slice(json).context("parsing `tailscale whois --json`")?;
+    if whois.node.stable_id.is_empty() {
+        bail!("Tailscale didn't give the device's ID");
+    }
+    Ok(whois.node.stable_id)
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub struct FakeTailscale {
     status: parking_lot::Mutex<TailscaleStatus>,
+    tailnet: parking_lot::Mutex<FakeTailnet>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+struct FakeTailnet {
+    oauth_client: Option<OAuthClient>,
+    devices: Vec<(IpAddr, String)>,
+    auth_keys: Vec<AuthKey>,
+    created_auth_keys: usize,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -172,11 +266,54 @@ impl FakeTailscale {
     pub fn new(status: TailscaleStatus) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             status: parking_lot::Mutex::new(status),
+            tailnet: Default::default(),
         })
     }
 
     pub fn set_status(&self, status: TailscaleStatus) {
         *self.status.lock() = status;
+    }
+
+    /// The one OAuth client the tailnet accepts. Admin operations with any
+    /// other fail.
+    pub fn set_oauth_client(&self, client: OAuthClient) {
+        self.tailnet.lock().oauth_client = Some(client);
+    }
+
+    /// Puts a device on the tailnet at `address`.
+    pub fn add_device(&self, address: IpAddr, device_id: &str) {
+        self.tailnet
+            .lock()
+            .devices
+            .push((address, device_id.to_string()));
+    }
+
+    /// The IDs of the devices on the tailnet.
+    pub fn devices(&self) -> Vec<String> {
+        self.tailnet
+            .lock()
+            .devices
+            .iter()
+            .map(|(_, device_id)| device_id.clone())
+            .collect()
+    }
+
+    /// The auth keys that exist and haven't been deleted.
+    pub fn auth_keys(&self) -> Vec<AuthKey> {
+        self.tailnet.lock().auth_keys.clone()
+    }
+
+    pub fn created_auth_key_count(&self) -> usize {
+        self.tailnet.lock().created_auth_keys
+    }
+
+    fn check_client(&self, client: &OAuthClient) -> Result<()> {
+        if self.tailnet.lock().oauth_client.as_ref() != Some(client) {
+            bail!(
+                "Tailscale rejected the OAuth client. Check its ID and secret (401 Unauthorized)"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -184,6 +321,51 @@ impl FakeTailscale {
 impl Tailscale for FakeTailscale {
     fn status(&self, _cx: &App) -> Task<Result<TailscaleStatus>> {
         Task::ready(Ok(self.status.lock().clone()))
+    }
+
+    fn device_at(&self, address: IpAddr, _cx: &App) -> Task<Result<String>> {
+        let device_id = self
+            .tailnet
+            .lock()
+            .devices
+            .iter()
+            .find(|(device_address, _)| *device_address == address)
+            .map(|(_, device_id)| device_id.clone());
+        Task::ready(device_id.ok_or_else(|| anyhow!("no device on the tailnet has {address}")))
+    }
+
+    fn create_auth_key(&self, client: &OAuthClient, _cx: &App) -> Task<Result<AuthKey>> {
+        if let Err(error) = self.check_client(client) {
+            return Task::ready(Err(error));
+        }
+        let mut tailnet = self.tailnet.lock();
+        tailnet.created_auth_keys += 1;
+        let id = format!("k{}CNTRL", tailnet.created_auth_keys);
+        let key = AuthKey {
+            key: format!("tskey-auth-{id}-secret"),
+            id,
+        };
+        tailnet.auth_keys.push(key.clone());
+        Task::ready(Ok(key))
+    }
+
+    fn delete_auth_key(&self, client: &OAuthClient, key_id: &str, _cx: &App) -> Task<Result<()>> {
+        if let Err(error) = self.check_client(client) {
+            return Task::ready(Err(error));
+        }
+        self.tailnet.lock().auth_keys.retain(|key| key.id != key_id);
+        Task::ready(Ok(()))
+    }
+
+    fn delete_device(&self, client: &OAuthClient, device_id: &str, _cx: &App) -> Task<Result<()>> {
+        if let Err(error) = self.check_client(client) {
+            return Task::ready(Err(error));
+        }
+        self.tailnet
+            .lock()
+            .devices
+            .retain(|(_, existing)| existing != device_id);
+        Task::ready(Ok(()))
     }
 }
 
@@ -251,5 +433,21 @@ mod tests {
 
         let stopped = br#"{ "BackendState": "Stopped", "Self": { "TailscaleIPs": null } }"#;
         assert_eq!(parse_status(stopped).unwrap(), TailscaleStatus::NotRunning);
+    }
+
+    #[test]
+    fn whois_gives_the_devices_stable_id() {
+        let json = br#"{
+            "Node": {
+                "ID": 123456789,
+                "StableID": "nPhone1CNTRL",
+                "Name": "pixel.tail1234.ts.net.",
+                "Addresses": ["100.90.1.2/32"],
+                "Tags": ["tag:zed-paired-device"]
+            },
+            "UserProfile": { "ID": 1 }
+        }"#;
+
+        assert_eq!(parse_whois(json).unwrap(), "nPhone1CNTRL");
     }
 }

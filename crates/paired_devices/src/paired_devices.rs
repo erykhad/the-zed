@@ -9,6 +9,7 @@ mod pair_device_modal;
 mod pairing;
 mod persistence;
 mod tailscale;
+mod tailscale_admin;
 mod thread_mirror;
 mod threads;
 
@@ -23,17 +24,23 @@ use workspace::Workspace;
 pub use acp_endpoint::{
     ChangedFile, ChangedFilesRequest, ChangedFilesResponse, ThreadStatusNotification,
 };
-pub use host::{ConnectionRejected, DeviceId, Event, Host, ListenerState, PairedDevice};
+pub use host::{
+    ConnectionRejected, DeviceId, Event, Host, ListenerState, PairedDevice, TailscaleSetup,
+};
 pub use listener::{CONNECT_PATH, PAIR_PATH};
 pub use pair_device_modal::PairDeviceModal;
 pub use pairing::{
-    PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairingError, PairingEvent, PairingPayload,
-    PairingRequest, PairingResponse, PairingSession, PairingState,
+    AuthKeyState, PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairingError, PairingEvent,
+    PairingPayload, PairingRequest, PairingResponse, PairingSession, PairingState,
 };
 pub use persistence::PairedDevicesDb;
 #[cfg(any(test, feature = "test-support"))]
 pub use tailscale::FakeTailscale;
-pub use tailscale::{TailnetIdentity, Tailscale, TailscaleCli, TailscaleStatus};
+pub use tailscale::{SystemTailscale, TailnetIdentity, Tailscale, TailscaleStatus};
+pub use tailscale_admin::{
+    ACCESS_CONTROLS_URL, AuthKey, OAUTH_CLIENT_SCOPES, OAuthClient, PAIRED_DEVICE_TAG,
+    TRUST_CREDENTIALS_URL, tailnet_policy_snippet,
+};
 pub use threads::{REMOTE_PROJECT_UNAVAILABLE, ThreadStatus};
 
 actions!(
@@ -59,7 +66,7 @@ impl Settings for PairedDevicesSettings {
 }
 
 pub fn init(cx: &mut App) {
-    let host = cx.new(|cx| Host::new(Arc::new(TailscaleCli), PairedDevicesDb::global(cx), cx));
+    let host = cx.new(|cx| Host::new(Arc::new(SystemTailscale), PairedDevicesDb::global(cx), cx));
     Host::set_global(host, cx);
 
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
