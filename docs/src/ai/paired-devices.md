@@ -33,6 +33,14 @@ The Paired Devices page lists each device with its name, when it was paired, and
 
 **Revoke** removes a device at once. Zed closes the device's open connection and rejects its later ones. To use the phone again, pair it again.
 
+## Zed keeps running while a device is paired
+
+While at least one device is paired, closing Zed's last window doesn't quit Zed, on any platform. Zed keeps running without windows, so your Threads keep going after you leave your desk. Closing a project window also leaves that project's running Threads running. Reopen the project to see them in the agent panel again.
+
+There's no tray icon. To get a window back, launch Zed again from the Start menu, the Dock, your application launcher or the `zed` command. The new launch opens a window in the Zed that's already running.
+
+Quit ({#action zed::Quit}) still stops Zed and every Thread. With no paired devices, closing the last window quits Zed as usual, which on macOS follows the [`on_last_window_closed`](../reference/all-settings.md#on-last-window-closed) setting. Revoking the last device turns this off again.
+
 ## How Zed listens
 
 Zed listens only on this computer's Tailscale IPv4 address, so nothing is exposed on your local network or the internet. It listens only while at least one device is paired or the Pair a Device dialog is open. The first time it listens, your operating system's firewall may ask whether to allow Zed. Allow it, or phones can't reach Zed.
