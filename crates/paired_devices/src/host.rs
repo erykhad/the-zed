@@ -27,7 +27,7 @@ use crate::{
     pairing::{
         AuthKeyState, DeviceToken, PAIRING_PAYLOAD_VERSION, PairingError, PairingPayload,
         PairingRequest, PairingResponse, PairingSession, PairingState, TokenHash,
-        generate_pairing_code, validate_pairing_request,
+        ValidPairingRequest, generate_pairing_code, validate_pairing_request,
     },
     persistence::{PairedDevicesDb, StoredDevice},
     tailscale::{Tailscale, TailscaleStatus},
@@ -646,7 +646,11 @@ impl Host {
         peer_address: Option<IpAddr>,
         cx: &mut Context<Self>,
     ) -> Task<Result<PairingResponse, PairingError>> {
-        let (pairing_code, device_name, push_token) = match validate_pairing_request(request) {
+        let ValidPairingRequest {
+            pairing_code,
+            device_name,
+            push_token,
+        } = match validate_pairing_request(request) {
             Ok(request) => request,
             Err(error) => return Task::ready(Err(error)),
         };

@@ -95,9 +95,16 @@ impl fmt::Display for PairingError {
 
 impl std::error::Error for PairingError {}
 
+/// A Pairing request whose fields are within limits.
+pub(crate) struct ValidPairingRequest {
+    pub pairing_code: String,
+    pub device_name: SharedString,
+    pub push_token: Option<String>,
+}
+
 pub(crate) fn validate_pairing_request(
     request: PairingRequest,
-) -> Result<(String, SharedString, Option<String>), PairingError> {
+) -> Result<ValidPairingRequest, PairingError> {
     let device_name = request.device_name.trim();
     if device_name.is_empty() {
         return Err(PairingError::InvalidRequest(
@@ -118,11 +125,11 @@ pub(crate) fn validate_pairing_request(
             "The push token is longer than {MAX_PUSH_TOKEN_BYTES} bytes."
         )));
     }
-    Ok((
-        request.pairing_code,
-        SharedString::from(device_name.to_string()),
-        request.push_token,
-    ))
+    Ok(ValidPairingRequest {
+        pairing_code: request.pairing_code,
+        device_name: SharedString::from(device_name.to_string()),
+        push_token: request.push_token,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -255,7 +262,9 @@ impl PairingSession {
     }
 
     pub(crate) fn accepts(&self, code: &str, now: Instant) -> bool {
-        self.state == PairingState::Waiting && now < self.expires_at && code == self.code
+        self.state == PairingState::Waiting
+            && now < self.expires_at
+            && constant_time_eq(code.as_bytes(), self.code.as_bytes())
     }
 
     pub(crate) fn set_state(&mut self, state: PairingState, cx: &mut Context<Self>) {
@@ -265,6 +274,17 @@ impl PairingSession {
         self.state = state;
         cx.notify();
     }
+}
+
+/// Compares without stopping at the first difference, so the time a Pairing request takes
+/// doesn't tell a guesser how much of the code it got right.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+            == 0
 }
 
 pub(crate) fn generate_pairing_code() -> Result<String> {
