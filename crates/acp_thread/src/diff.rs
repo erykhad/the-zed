@@ -390,6 +390,28 @@ impl Diff {
         }
     }
 
+    /// Whether the file existed before the edit. Only finalized diffs know that a file was
+    /// created.
+    pub fn base_text_exists(&self) -> bool {
+        match self {
+            Self::Pending(_) => true,
+            Self::Finalized(FinalizedDiff {
+                base_text_exists, ..
+            }) => *base_text_exists,
+        }
+    }
+
+    /// The file's text after the edit.
+    pub fn new_text(&self, cx: &App) -> String {
+        match self {
+            Self::Pending(PendingDiff { new_buffer, .. }) => new_buffer.read(cx).text(),
+            Self::Finalized(finalized) => match &finalized.state {
+                FinalizedDiffState::Deferred(deferred) => deferred.new_text.clone(),
+                FinalizedDiffState::Resolved(resolved) => resolved.new_buffer.read(cx).text(),
+            },
+        }
+    }
+
     pub fn file_path(&self, cx: &App) -> Option<String> {
         match self {
             Self::Pending(PendingDiff { new_buffer, .. }) => new_buffer
@@ -1279,6 +1301,35 @@ mod tests {
             assert_eq!(
                 exported_after, exported_before,
                 "export changed when resolving {old_text:?} -> {new_text:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_finalized_diff_new_text_survives_resolution(cx: &mut TestAppContext) {
+        let languages =
+            cx.update(|cx| Arc::new(LanguageRegistry::test(cx.background_executor().clone())));
+        for (old_text, new_text) in [(Some("before"), "after"), (None, "added")] {
+            let diff = cx.new(|_| {
+                Diff::finalized(
+                    "test.rs".into(),
+                    old_text.map(str::to_string),
+                    new_text.to_string(),
+                    languages.clone(),
+                )
+            });
+            assert_eq!(
+                diff.read_with(cx, |diff, _| diff.base_text_exists()),
+                old_text.is_some()
+            );
+            assert_eq!(cx.update(|cx| diff.read(cx).new_text(cx)), new_text);
+
+            diff.update(cx, |diff, cx| diff.multibuffer(cx));
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|cx| diff.read(cx).new_text(cx)),
+                new_text,
+                "resolving the diff must keep its new text"
             );
         }
     }
