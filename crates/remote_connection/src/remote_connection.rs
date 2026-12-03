@@ -1,4 +1,10 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use anyhow::Result;
 use askpass::EncryptedPassword;
@@ -612,7 +618,8 @@ pub fn connect_reusing_pool(
     connection_options: RemoteConnectionOptions,
     cx: &mut App,
 ) -> Task<Result<Option<Entity<RemoteClient>>>> {
-    let delegate: Arc<dyn remote::RemoteClientDelegate> = Arc::new(BackgroundRemoteClientDelegate);
+    let delegate: Arc<dyn remote::RemoteClientDelegate> =
+        Arc::new(BackgroundRemoteClientDelegate::default());
 
     cx.spawn(async move |cx| {
         let connection = remote::connect(connection_options, delegate.clone(), cx).await?;
@@ -631,24 +638,91 @@ pub fn connect_reusing_pool(
     })
 }
 
-/// Delegate for remote connections that reuse an existing pooled
-/// connection. Password prompts are not expected (the SSH transport
-/// is already established), but server binary downloads are supported
-/// via [`AutoUpdater`].
-struct BackgroundRemoteClientDelegate;
+/// Connecting needs the user to answer a password, passphrase or host-key prompt, which only a
+/// window can show.
+#[derive(Debug)]
+pub struct InteractiveAuthRequired;
+
+impl std::fmt::Display for InteractiveAuthRequired {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "connecting needs a password or passphrase")
+    }
+}
+
+impl std::error::Error for InteractiveAuthRequired {}
+
+/// Creates a [`RemoteClient`] without showing any UI, reusing a pooled connection when there is
+/// one. Fails with [`InteractiveAuthRequired`] when connecting needs an answer from the user,
+/// other than a password the connection options already hold.
+pub fn connect_without_prompts(
+    connection_options: RemoteConnectionOptions,
+    cx: &mut App,
+) -> Task<Result<Option<Entity<RemoteClient>>>> {
+    let known_password = match &connection_options {
+        RemoteConnectionOptions::Ssh(ssh_connection_options) => ssh_connection_options
+            .password
+            .as_deref()
+            .and_then(|password| password.try_into().ok()),
+        _ => None,
+    };
+    let delegate = Arc::new(BackgroundRemoteClientDelegate {
+        known_password: Mutex::new(known_password),
+        password_requested: AtomicBool::new(false),
+    });
+
+    cx.spawn(async move |cx| {
+        let connection = match remote::connect(connection_options, delegate.clone(), cx).await {
+            Ok(connection) => connection,
+            Err(error) if delegate.password_requested.load(Ordering::SeqCst) => {
+                log::info!("Remote connection needs interactive authentication: {error:#}");
+                return Err(InteractiveAuthRequired.into());
+            }
+            Err(error) => return Err(error),
+        };
+
+        let (_cancel_guard, cancel_rx) = oneshot::channel::<()>();
+        cx.update(|cx| {
+            RemoteClient::new(
+                ConnectionIdentifier::setup(),
+                connection,
+                cancel_rx,
+                delegate,
+                cx,
+            )
+        })
+        .await
+    })
+}
+
+/// Delegate for remote connections made without a window. It answers a
+/// password prompt only with a password from the connection options, once,
+/// but server binary downloads are supported via [`AutoUpdater`].
+#[derive(Default)]
+struct BackgroundRemoteClientDelegate {
+    known_password: Mutex<Option<EncryptedPassword>>,
+    password_requested: AtomicBool,
+}
 
 impl remote::RemoteClientDelegate for BackgroundRemoteClientDelegate {
     fn ask_password(
         &self,
         prompt: String,
-        _tx: oneshot::Sender<EncryptedPassword>,
+        tx: oneshot::Sender<EncryptedPassword>,
         _cancellation: oneshot::Receiver<()>,
         _cx: &mut AsyncApp,
     ) {
-        log::warn!(
-            "Pooled remote connection unexpectedly requires a password \
-             (prompt: {prompt})"
-        );
+        let known_password = self
+            .known_password
+            .lock()
+            .ok()
+            .and_then(|mut known_password| known_password.take());
+        if let Some(password) = known_password {
+            tx.send(password).ok();
+            return;
+        }
+        // Dropping `tx` fails the connection attempt instead of waiting for an answer.
+        self.password_requested.store(true, Ordering::SeqCst);
+        log::warn!("Remote connection without a window requires a password (prompt: {prompt})");
     }
 
     fn set_status(&self, _status: Option<&str>, _cx: &mut AsyncApp) {}

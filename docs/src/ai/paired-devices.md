@@ -7,7 +7,7 @@ description: Pair a phone with Zed over your Tailscale tailnet, so that it can r
 
 A Paired Device is a phone, running the mobile app, that you've paired with Zed on this computer. Zed is then the phone's Host: the phone connects to it over your own [Tailscale](https://tailscale.com) tailnet, with no hosted relay or account in between.
 
-> **Note:** Pairing, connecting and revoking work today. Watching and controlling Threads from the phone is still being built, so a Paired Device can connect but can't list or open Threads yet.
+> **Note:** Pairing, connecting, revoking and watching Threads work today. Sending messages, answering permission prompts and starting Threads from the phone are still being built.
 
 ## Before you start
 
@@ -32,6 +32,14 @@ You can pair the same phone with several computers. Each computer is its own Hos
 The Paired Devices page lists each device with its name, when it was paired, and when it was last connected.
 
 **Revoke** removes a device at once. Zed closes the device's open connection and rejects its later ones. To use the phone again, pair it again.
+
+## Watch Threads from the phone
+
+A Paired Device lists every Thread the threads sidebar knows, in every Project, whether or not the Project has a window open. Archived Threads are left out. Each Thread shows its Project and whether it's running, waiting for permission, idle or failed, and the phone hears about status changes as they happen.
+
+Opening a Thread on the phone shows its whole history, then its messages, tool calls and diffs live as the agent works. The phone can also list the files the Thread has changed. If the Thread's Project has no window, Zed opens the Project in the background without showing a window. Zed keeps it open while the phone has one of its Threads open or one of them is running, and closes it afterwards.
+
+Threads in SSH, WSL and Docker Projects are included. If Zed isn't connected to the remote computer and reconnecting needs a password or passphrase, the phone can't open its Threads. Connect to it from Zed on this computer, then try again.
 
 ## Zed keeps running while a device is paired
 

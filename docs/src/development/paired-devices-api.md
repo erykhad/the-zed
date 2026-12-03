@@ -105,7 +105,113 @@ Each text frame carries one JSON-RPC message. Binary frames close the connection
 
 The Host speaks ACP protocol version 1 as an agent. Send `initialize` first. Paired Devices run no tools, so the Host ignores their file system and terminal capabilities.
 
-In the `initialize` response, `agentInfo` introduces the Host: `name` is `zed`, `title` is the Host's name on the tailnet, and `version` is Zed's version. It lists no `authMethods`, because the device token already authenticated the connection. The Host doesn't offer sessions, which will carry Threads, yet.
+In the `initialize` response, `agentInfo` introduces the Host: `name` is `zed`, `title` is the Host's name on the tailnet, and `version` is Zed's version. It lists no `authMethods`, because the device token already authenticated the connection. `agentCapabilities` advertises `loadSession` and the `list` and `close` session capabilities.
+
+## Threads as sessions
+
+Each Thread on the Host is an ACP session. Its session ID is the Thread's ID in Zed, a UUID, not the agent's own session ID: agents' session IDs are unique only per agent. Session IDs stay the same across connections and Host restarts.
+
+### Listing Threads
+
+`session/list` returns every Thread the Host knows that isn't archived, in every Project, whether or not the Project has a window open. Drafts, which have no messages yet, are left out. The most recently updated Thread comes first. All Threads come in one page, so there's no `nextCursor`. With `cwd`, only the Threads whose Project includes that folder are returned.
+
+Each `SessionInfo` has the Thread's first Project folder as `cwd`, the others as `additionalDirectories`, its `title` and `updatedAt`, and Zed's details under `_meta.zed`:
+
+```json
+{
+  "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+  "cwd": "/Users/me/code/app",
+  "title": "Fix the login form",
+  "updatedAt": "2026-12-03T10:24:51+00:00",
+  "_meta": {
+    "zed": {
+      "agent": "claude-code",
+      "status": "running",
+      "project": {
+        "paths": ["/Users/me/code/app"],
+        "remote": null
+      }
+    }
+  }
+}
+```
+
+| Field            | Type             | Meaning                                                                                                                                               |
+| ---------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`          | string           | The ID of the agent running the Thread. `Zed Agent` is Zed's own agent.                                                                               |
+| `status`         | string           | `running`, `waiting_for_permission`, `idle` or `failed`. A Thread that isn't loaded on the Host is `idle`.                                            |
+| `project.paths`  | array of strings | The Project's folders. For a remote Project, these are paths on the remote computer.                                                                  |
+| `project.remote` | object or `null` | `null` for a Project on the Host. Otherwise `kind` is `ssh`, `wsl` or `docker`, and `name` is the remote computer's name as Zed shows it to the user. |
+
+### Thread status
+
+The Host sends `_zed/thread_status` whenever a Thread's status changes, for every Thread the device can list, whether or not the device loaded it:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "_zed/thread_status",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "status": "waiting_for_permission"
+  }
+}
+```
+
+`status` takes the same values as in the listing. A Thread becomes `idle` when it's no longer loaded on the Host.
+
+### Loading a Thread
+
+`session/load` loads a saved Thread on the Host and replays its history as `session/update` notifications before it answers. If the Thread's Project has no window, the Host opens it without one. The Host ignores `cwd`, `additionalDirectories` and `mcpServers`: a Thread always runs in its own Project, with the MCP servers Zed configures.
+
+From then on, the Host sends the Thread's updates as they happen, until the device closes the session or disconnects:
+
+- `user_message_chunk`, `agent_message_chunk` and `agent_thought_chunk`. Text streams in pieces: append each chunk to the previous one of the same kind.
+- `tool_call` and `tool_call_update`. Updates carry only the fields that changed. A tool call that edited a file carries a `diff` content item with the file's `path`, `oldText` (absent for a new file) and `newText`. Terminal output isn't sent yet.
+- `session_info_update` with the Thread's `title`, after the history and whenever the title changes.
+
+Several devices can load the same Thread; each receives its updates. Loading a session the device already has open replays its history again.
+
+The Thread stays loaded while any device has it open. Close it with `session/close` when the user leaves it. A Project that has no window is closed once none of its Threads is open on a device or running.
+
+### Changed files
+
+`_zed/changed_files` returns the files a Thread has changed that nobody has kept or rejected in Zed yet:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "_zed/changed_files",
+  "params": { "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10" }
+}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "result": {
+    "files": [
+      {
+        "path": "/Users/me/code/app/src/login.ts",
+        "linesAdded": 12,
+        "linesRemoved": 3
+      }
+    ]
+  }
+}
+```
+
+Zed tracks a Thread's changes only while the Thread is loaded, so a Thread that isn't loaded returns no files.
+
+### Errors
+
+| Code     | When                                                                                                                                                                                                   |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `-32002` | There's no Thread with this session ID, or it's a draft.                                                                                                                                               |
+| `-32050` | The Thread's Project is on a remote computer that Zed isn't connected to, and reconnecting needs a password or passphrase. `message` asks the user to connect from the computer; `data.host` names it. |
+| `-32603` | Anything else, such as an agent that can't load saved Threads. `message` is written for the user.                                                                                                      |
 
 ## Versioning
 

@@ -1,19 +1,105 @@
 //! The Host's side of ACP. Toward each Paired Device the Host acts as an ACP
 //! agent, and each Thread is an ACP session (ADR 0002).
 
-use agent_client_protocol::{Agent, ConnectTo, schema::ProtocolVersion, v1::schema as acp};
+use std::path::PathBuf;
+
+use agent_client_protocol::{
+    Agent, Client, ConnectTo, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
+    schema::ProtocolVersion,
+    v1::{self, schema as acp},
+};
+use futures::channel::{mpsc, oneshot};
 use gpui::App;
 use release_channel::AppVersion;
+use serde::{Deserialize, Serialize};
+
+use crate::threads::ThreadStatus;
+
+/// The Host's end of a device connection, for sending notifications.
+pub(crate) type DeviceConnectionTo = v1::ConnectionTo<Client>;
+
+/// `_zed/thread_status`: a Thread's status changed. Sent for every Thread a device can list,
+/// whether or not the device loaded it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcNotification)]
+#[notification(method = "_zed/thread_status")]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadStatusNotification {
+    pub session_id: acp::SessionId,
+    pub status: ThreadStatus,
+}
+
+/// `_zed/changed_files`: the files a Thread has changed that nobody has kept or rejected yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/changed_files", response = ChangedFilesResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFilesRequest {
+    pub session_id: acp::SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFilesResponse {
+    pub files: Vec<ChangedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFile {
+    pub path: PathBuf,
+    pub lines_added: u32,
+    pub lines_removed: u32,
+}
+
+/// A device's request, handed to the foreground, where the Host's entities live.
+pub(crate) enum DeviceRequest {
+    ListSessions(
+        acp::ListSessionsRequest,
+        v1::Responder<acp::ListSessionsResponse>,
+    ),
+    LoadSession(
+        acp::LoadSessionRequest,
+        v1::Responder<acp::LoadSessionResponse>,
+    ),
+    CloseSession(
+        acp::CloseSessionRequest,
+        v1::Responder<acp::CloseSessionResponse>,
+    ),
+    ChangedFiles(ChangedFilesRequest, v1::Responder<ChangedFilesResponse>),
+}
+
+impl DeviceRequest {
+    fn reject(self) {
+        let error = agent_client_protocol::Error::internal_error().data("the Host is shutting down");
+        let result = match self {
+            Self::ListSessions(_, responder) => responder.respond_with_error(error),
+            Self::LoadSession(_, responder) => responder.respond_with_error(error),
+            Self::CloseSession(_, responder) => responder.respond_with_error(error),
+            Self::ChangedFiles(_, responder) => responder.respond_with_error(error),
+        };
+        if let Err(error) = result {
+            log::debug!("Couldn't reject a Paired Device request: {error:?}");
+        }
+    }
+}
+
+fn forward(requests: &mpsc::UnboundedSender<DeviceRequest>, request: DeviceRequest) {
+    if let Err(error) = requests.unbounded_send(request) {
+        error.into_inner().reject();
+    }
+}
 
 /// How the Host introduces itself in its `initialize` response.
 pub(crate) fn host_info(host_name: Option<String>, cx: &App) -> acp::Implementation {
     acp::Implementation::new("zed", AppVersion::global(cx).to_string()).title(host_name)
 }
 
-/// Answers one device's ACP requests until the connection closes.
+/// Answers one device's ACP requests until the connection closes. Requests that need the Host's
+/// entities go to `requests`; `connection` receives the handle for sending notifications.
 pub(crate) async fn serve(
     transport: impl ConnectTo<Agent> + 'static,
     host_info: acp::Implementation,
+    requests: mpsc::UnboundedSender<DeviceRequest>,
+    connection: oneshot::Sender<DeviceConnectionTo>,
 ) -> agent_client_protocol::Result<()> {
     Agent
         .v1()
@@ -24,12 +110,61 @@ pub(crate) async fn serve(
                 // their client capabilities.
                 responder.respond(
                     acp::InitializeResponse::new(ProtocolVersion::V1)
-                        .agent_capabilities(acp::AgentCapabilities::new())
+                        .agent_capabilities(
+                            acp::AgentCapabilities::new()
+                                .load_session(true)
+                                .session_capabilities(
+                                    acp::SessionCapabilities::new()
+                                        .list(acp::SessionListCapabilities::new())
+                                        .close(acp::SessionCloseCapabilities::new()),
+                                ),
+                        )
                         .agent_info(host_info.clone()),
                 )
             },
             agent_client_protocol::on_receive_request!(),
         )
-        .connect_to(transport)
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: acp::ListSessionsRequest, responder, _connection| {
+                    forward(&requests, DeviceRequest::ListSessions(request, responder));
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: acp::LoadSessionRequest, responder, _connection| {
+                    forward(&requests, DeviceRequest::LoadSession(request, responder));
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: acp::CloseSessionRequest, responder, _connection| {
+                    forward(&requests, DeviceRequest::CloseSession(request, responder));
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: ChangedFilesRequest, responder, _connection| {
+                forward(&requests, DeviceRequest::ChangedFiles(request, responder));
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_with(transport, async move |device: DeviceConnectionTo| {
+            connection.send(device.clone()).ok();
+            device.into_raw().incoming_closed().await;
+            Ok(())
+        })
         .await
 }

@@ -2,12 +2,15 @@
 //! Host's agent Threads over the user's tailnet.
 
 mod acp_endpoint;
+mod device_sessions;
 mod host;
 mod listener;
 mod pair_device_modal;
 mod pairing;
 mod persistence;
 mod tailscale;
+mod thread_mirror;
+mod threads;
 
 #[cfg(test)]
 mod paired_devices_tests;
@@ -17,6 +20,9 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 use std::sync::Arc;
 use workspace::Workspace;
 
+pub use acp_endpoint::{
+    ChangedFile, ChangedFilesRequest, ChangedFilesResponse, ThreadStatusNotification,
+};
 pub use host::{ConnectionRejected, DeviceId, Event, Host, ListenerState, PairedDevice};
 pub use listener::{CONNECT_PATH, PAIR_PATH};
 pub use pair_device_modal::PairDeviceModal;
@@ -28,6 +34,7 @@ pub use persistence::PairedDevicesDb;
 #[cfg(any(test, feature = "test-support"))]
 pub use tailscale::FakeTailscale;
 pub use tailscale::{TailnetIdentity, Tailscale, TailscaleCli, TailscaleStatus};
+pub use threads::{REMOTE_PROJECT_UNAVAILABLE, ThreadStatus};
 
 actions!(
     paired_devices,

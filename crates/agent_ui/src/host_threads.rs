@@ -22,8 +22,9 @@ pub fn init(cx: &mut App) {
 ///
 /// While keep-alive is on, Threads still running when their agent panel goes away (for example
 /// because its window closed) are held here until they stop running, and the agent panel of a
-/// window that shows their Project again attaches to them. While keep-alive is off, nothing is
-/// held, so a Thread lives only as long as the agent panel that shows it.
+/// window that shows their Project again attaches to them. A Thread a Paired Device has open is
+/// held until no device has it open, and then for as long as it runs while keep-alive is on.
+/// Otherwise nothing is held, so a Thread lives only as long as the agent panel that shows it.
 pub struct HostThreads {
     keep_alive: bool,
     /// One per Project, shared by its agent panel and the Host, so that a Thread and every view of
@@ -42,7 +43,15 @@ struct HeldProject {
 struct HeldThread {
     agent: Agent,
     thread: Entity<AcpThread>,
+    /// How many Paired Device sessions have the Thread open.
+    device_opens: usize,
     _subscription: Subscription,
+}
+
+impl HeldThread {
+    fn can_release(&self, keep_alive: bool, cx: &App) -> bool {
+        self.device_opens == 0 && (!keep_alive || self.thread.read(cx).is_idle_for_retention())
+    }
 }
 
 struct GlobalHostThreads(Entity<HostThreads>);
@@ -68,6 +77,7 @@ impl HostThreads {
         // Quit stops every Thread, held or not.
         let quit_subscription = cx.on_app_quit(|this, cx| {
             this.set_keep_alive(false, cx);
+            this.held_projects.clear();
             async {}
         });
         Self {
@@ -82,11 +92,15 @@ impl HostThreads {
         self.keep_alive
     }
 
-    /// Turning keep-alive off releases every Thread that only the Host holds.
+    /// Turning keep-alive off releases every Thread that only the Host holds, keeping those a
+    /// Paired Device has open.
     pub fn set_keep_alive(&mut self, keep_alive: bool, cx: &mut Context<Self>) {
         self.keep_alive = keep_alive;
         if !keep_alive {
-            self.held_projects.clear();
+            self.held_projects.retain(|_, held_project| {
+                held_project.threads.retain(|_, held| held.device_opens > 0);
+                !held_project.threads.is_empty()
+            });
         }
         cx.notify();
     }
@@ -125,6 +139,49 @@ impl HostThreads {
         if !self.keep_alive || thread.read(cx).is_idle_for_retention() {
             return false;
         }
+        self.hold(thread_id, agent, thread, cx).is_some()
+    }
+
+    /// Holds `thread`, with its Project and connections, while a Paired Device has it open. Call
+    /// [`Self::close_for_device`] once for every call that returned true.
+    pub fn open_for_device(
+        &mut self,
+        thread_id: ThreadId,
+        agent: Agent,
+        thread: Entity<AcpThread>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(held) = self.hold(thread_id, agent, thread, cx) else {
+            return false;
+        };
+        held.device_opens += 1;
+        true
+    }
+
+    /// Ends one Paired Device's hold on a Thread. The Thread stays held while it runs if
+    /// keep-alive is on.
+    pub fn close_for_device(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
+        let keep_alive = self.keep_alive;
+        let Some(held) = self
+            .held_projects
+            .values_mut()
+            .find_map(|held_project| held_project.threads.get_mut(&thread_id))
+        else {
+            return;
+        };
+        held.device_opens = held.device_opens.saturating_sub(1);
+        if held.can_release(keep_alive, cx) {
+            self.release_thread(thread_id, cx);
+        }
+    }
+
+    fn hold(
+        &mut self,
+        thread_id: ThreadId,
+        agent: Agent,
+        thread: Entity<AcpThread>,
+        cx: &mut Context<Self>,
+    ) -> Option<&mut HeldThread> {
         let project = thread.read(cx).project().clone();
         let Some(connection_store) = self
             .connection_stores
@@ -132,39 +189,45 @@ impl HostThreads {
             .and_then(WeakEntity::upgrade)
         else {
             log::error!("no agent connections for the Project of thread {thread_id:?}");
-            return false;
+            return None;
         };
-        let subscription = cx.subscribe(&thread, move |this, thread, event, cx| {
-            // The events after which the agent panel checks whether a retained Thread went idle.
-            if matches!(
-                event,
-                AcpThreadEvent::StatusChanged
-                    | AcpThreadEvent::SubmissionUpdated(_)
-                    | AcpThreadEvent::ToolAuthorizationReceived(_)
-                    | AcpThreadEvent::ElicitationResponded(_)
-            ) && thread.read(cx).is_idle_for_retention()
-            {
-                this.release_thread(thread_id, cx);
-            }
-        });
-        self.held_projects
+        cx.notify();
+        let held_project = self
+            .held_projects
             .entry(project.entity_id())
             .or_insert_with(|| HeldProject {
                 project,
                 connection_store,
                 threads: HashMap::default(),
-            })
-            .threads
-            .insert(
-                thread_id,
-                HeldThread {
+            });
+        Some(
+            held_project
+                .threads
+                .entry(thread_id)
+                .or_insert_with(|| HeldThread {
                     agent,
+                    _subscription: cx.subscribe(&thread, move |this, _, event, cx| {
+                        // The events after which the agent panel checks whether a retained Thread
+                        // went idle.
+                        if matches!(
+                            event,
+                            AcpThreadEvent::StatusChanged
+                                | AcpThreadEvent::SubmissionUpdated(_)
+                                | AcpThreadEvent::ToolAuthorizationReceived(_)
+                                | AcpThreadEvent::ElicitationResponded(_)
+                        ) && this
+                            .held_projects
+                            .values()
+                            .find_map(|held_project| held_project.threads.get(&thread_id))
+                            .is_some_and(|held| held.can_release(this.keep_alive, cx))
+                        {
+                            this.release_thread(thread_id, cx);
+                        }
+                    }),
                     thread,
-                    _subscription: subscription,
-                },
-            );
-        cx.notify();
-        true
+                    device_opens: 0,
+                }),
+        )
     }
 
     /// Stops holding a Thread. It keeps running only if something else, such as an agent panel,
@@ -199,6 +262,12 @@ impl HostThreads {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub fn held_projects(&self) -> impl Iterator<Item = &Entity<Project>> {
+        self.held_projects
+            .values()
+            .map(|held_project| &held_project.project)
     }
 
     /// A held local Project whose visible worktrees are exactly `paths`.
