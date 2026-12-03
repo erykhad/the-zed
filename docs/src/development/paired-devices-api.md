@@ -205,11 +205,109 @@ The Thread stays loaded while any device has it open. Close it with `session/clo
 
 Zed tracks a Thread's changes only while the Thread is loaded, so a Thread that isn't loaded returns no files.
 
+## Steering a Thread
+
+Load a Thread with `session/load` before you prompt or stop it; the Host sends a device permission requests only for Threads it has loaded. `session/prompt` for a session the device hasn't loaded fails with `-32002`, and `session/cancel` for one is ignored.
+
+### Sending messages
+
+`session/prompt` sends the user's message to the Thread:
+
+- **When the Thread is idle**, the message starts a turn. The Host answers when the turn ends, with its `stopReason`. If the agent stops because of an error, the Host answers with an error instead.
+- **When the Thread is running**, the message waits in the Thread's queue, like a message typed in Zed's agent panel while the Thread runs. The Host answers at once with `stopReason` `end_turn` and the queued message's ID under `_meta.zed`. The Thread sends queued messages in order, one per turn, when the current turn ends.
+
+```json
+{
+  "stopReason": "end_turn",
+  "_meta": { "zed": { "queuedMessageId": 3 } }
+}
+```
+
+The message then appears in the Thread's updates as `user_message_chunk`s, as it does on every other screen showing the Thread, so don't add it to the transcript yourself.
+
+### The queue
+
+The Host sends `_zed/message_queue` with the Thread's whole queue after `session/load` and whenever the queue changes, whoever changed it: a Paired Device, the agent panel, or the Thread sending the next message.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "_zed/message_queue",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "messages": [
+      {
+        "id": 3,
+        "content": [{ "type": "text", "text": "Then add tests" }]
+      }
+    ],
+    "paused": false
+  }
+}
+```
+
+| Field      | Type    | Meaning                                                                                                                                      |
+| ---------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `messages` | array   | The queued messages, next first. `id` is unique within the Thread's queue and matches `queuedMessageId`. `content` holds ACP content blocks. |
+| `paused`   | boolean | `true` when the queue waits for the user instead of sending when the turn ends, for example after the Thread was stopped.                    |
+
+The device can't change the queue yet; edit or remove queued messages in Zed.
+
+### Stopping
+
+`session/cancel` stops the Thread's current turn, like the agent panel's Stop button. The prompt that started the turn is answered with `stopReason` `cancelled`, open permission requests are withdrawn, and the queue pauses until the user sends another message from any screen.
+
+### Permission requests
+
+When the agent asks for permission, the Host sends `session/request_permission` to every device that has the Thread loaded, while Zed's agent panel shows the same prompt. A device that loads the Thread while a request is open receives it then.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 12,
+  "method": "session/request_permission",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "toolCall": { "toolCallId": "toolu_01", "title": "Run cargo test" },
+    "options": [
+      { "optionId": "allow", "name": "Allow once", "kind": "allow_once" },
+      {
+        "optionId": "always_allow:terminal",
+        "name": "Always for terminal",
+        "kind": "allow_always"
+      },
+      { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+    ],
+    "_meta": {
+      "zed": { "requestId": "9c1e9d0a-5b6f-4d1e-8a43-2f7b8c6d5e4f" }
+    }
+  }
+}
+```
+
+- `toolCall` refers to a tool call already sent in the Thread's updates. A request that isn't about a tool call gets a `toolCallId` of `permission-` followed by its `requestId`, and its `title`. `_meta.zed.description` then explains the request when the agent gave a reason.
+- `options` are what the user can choose: usually allow once, always allow and deny. Show each option's `name`. For Zed's own agent, choosing command patterns to always allow needs the computer.
+- Answer with `{"outcome": {"outcome": "selected", "optionId": "..."}}`. "Always allow" from a device has the same effect as in Zed. Answering `cancelled` only dismisses the prompt on this device; it stays open on the other screens.
+
+The first answer from any screen wins. The Host then sends every other device that was asked `_zed/permission_withdrawn`, and cancels its request with `$/cancel_request`. The Host also withdraws a request when the agent no longer needs an answer, for example after `session/cancel`. Any answer to a withdrawn request is ignored.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "_zed/permission_withdrawn",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "toolCallId": "toolu_01",
+    "requestId": "9c1e9d0a-5b6f-4d1e-8a43-2f7b8c6d5e4f"
+  }
+}
+```
+
 ### Errors
 
 | Code     | When                                                                                                                                                                                                   |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `-32002` | There's no Thread with this session ID, or it's a draft.                                                                                                                                               |
+| `-32002` | There's no Thread with this session ID, or it's a draft. For `session/prompt`, also when the device hasn't loaded the Thread.                                                                          |
 | `-32050` | The Thread's Project is on a remote computer that Zed isn't connected to, and reconnecting needs a password or passphrase. `message` asks the user to connect from the computer; `data.host` names it. |
 | `-32603` | Anything else, such as an agent that can't load saved Threads. `message` is written for the user.                                                                                                      |
 
