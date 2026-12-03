@@ -4,8 +4,8 @@
 use std::ops::Range;
 
 use acp_thread::{
-    AcpThread, AgentThreadEntry, AssistantMessageChunk, MessageContent, ToolCall,
-    ToolCallContent, ToolCallStatus,
+    AcpThread, AgentThreadEntry, AssistantMessageChunk, MessageContent, ToolCall, ToolCallContent,
+    ToolCallStatus,
 };
 use agent_client_protocol::{v1::schema as acp, v2::schema as acp_v2};
 use gpui::App;
@@ -90,7 +90,9 @@ impl ThreadMirror {
                 AgentThreadEntry::UserMessage(_) => {
                     MirroredEntry::UserMessage(BlockCursor::default())
                 }
-                AgentThreadEntry::AssistantMessage(_) => MirroredEntry::AssistantMessage(Vec::new()),
+                AgentThreadEntry::AssistantMessage(_) => {
+                    MirroredEntry::AssistantMessage(Vec::new())
+                }
                 AgentThreadEntry::ToolCall(call) => {
                     let call = tool_call(call, cx);
                     updates.push(acp::SessionUpdate::ToolCall(call.clone()));
@@ -110,7 +112,10 @@ impl ThreadMirror {
                 sync_blocks(cursor, &message.content, ChunkKind::User, updates);
                 false
             }
-            (AgentThreadEntry::AssistantMessage(message), MirroredEntry::AssistantMessage(cursors)) => {
+            (
+                AgentThreadEntry::AssistantMessage(message),
+                MirroredEntry::AssistantMessage(cursors),
+            ) => {
                 for (chunk_index, chunk) in message.chunks.iter().enumerate() {
                     if cursors.len() <= chunk_index {
                         cursors.push(BlockCursor::default());
@@ -129,10 +134,9 @@ impl ThreadMirror {
                 let call = tool_call(call, cx);
                 let fields = changed_fields(sent, &call);
                 if fields != acp::ToolCallUpdateFields::new() {
-                    updates.push(acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
-                        call.tool_call_id.clone(),
-                        fields,
-                    )));
+                    updates.push(acp::SessionUpdate::ToolCallUpdate(
+                        acp::ToolCallUpdate::new(call.tool_call_id.clone(), fields),
+                    ));
                     *sent = call;
                 }
                 false
@@ -162,7 +166,10 @@ fn sync_blocks(
         && let Some(delta) = text.text.get(cursor.sent_text_len..)
         && !delta.is_empty()
     {
-        updates.push(chunk(kind, acp::ContentBlock::Text(acp::TextContent::new(delta))));
+        updates.push(chunk(
+            kind,
+            acp::ContentBlock::Text(acp::TextContent::new(delta)),
+        ));
         cursor.sent_text_len = text.text.len();
     }
     for block in blocks.iter().skip(cursor.sent_blocks) {
@@ -213,9 +220,7 @@ fn tool_call(call: &ToolCall, cx: &App) -> acp::ToolCall {
     .locations(
         call.locations
             .iter()
-            .map(|location| {
-                acp::ToolCallLocation::new(location.path.clone()).line(location.line)
-            })
+            .map(|location| acp::ToolCallLocation::new(location.path.clone()).line(location.line))
             .collect(),
     )
     .raw_input(call.raw_input.clone())
