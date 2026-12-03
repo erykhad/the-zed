@@ -7,6 +7,7 @@ pub mod content;
 mod diff;
 pub mod elicitation;
 mod mention;
+mod message_queue;
 pub mod notices;
 pub mod prompt_capabilities;
 pub mod subagents;
@@ -34,6 +35,7 @@ use language::{
 };
 use markdown::{Markdown, MarkdownOptions};
 pub use mention::*;
+pub use message_queue::*;
 use project::lsp_store::{FormatTrigger, LspFormatTarget};
 use project::{AgentLocation, Project};
 use serde::{Deserialize, Serialize};
@@ -3888,6 +3890,7 @@ pub struct AcpThread {
     draft_prompt: Option<Vec<acp_v2::ContentBlock>>,
     /// Lets observers detect draft changes without comparing prompts.
     draft_prompt_revision: usize,
+    message_queue: MessageQueue,
     /// The initial scroll position for the thread view, set during session registration.
     ui_scroll_position: Option<gpui::ListOffset>,
     /// A cursor over retained source, rather than a second text store, lets the UI
@@ -4042,6 +4045,8 @@ pub enum AcpThreadEvent {
     ModeUpdated(acp_v2::SessionConfigValueId),
     ConfigOptionsUpdated(Vec<acp_v2::SessionConfigOption>),
     WorkingDirectoriesUpdated,
+    /// Read the queue with [`AcpThread::message_queue`].
+    MessageQueueUpdated,
 }
 
 impl EventEmitter<AcpThreadEvent> for AcpThread {}
@@ -4151,8 +4156,10 @@ impl AcpThread {
                     }
                     this.update_idle_sleep_prevention(cx);
                 }
+                AcpThreadEvent::ActivityConfirmedIdle | AcpThreadEvent::Stopped { .. } => {
+                    this.handle_turn_end_for_message_queue(event, cx);
+                }
                 AcpThreadEvent::PromptUpdated
-                | AcpThreadEvent::ActivityConfirmedIdle
                 | AcpThreadEvent::SubmissionUpdated(_)
                 | AcpThreadEvent::NewEntry
                 | AcpThreadEvent::TitleUpdated
@@ -4162,7 +4169,6 @@ impl AcpThread {
                 | AcpThreadEvent::Retry(_)
                 | AcpThreadEvent::SubagentSpawned(_)
                 | AcpThreadEvent::SubagentAssociationUpdated
-                | AcpThreadEvent::Stopped { .. }
                 | AcpThreadEvent::Error
                 | AcpThreadEvent::ConnectionLost
                 | AcpThreadEvent::LoadError(_)
@@ -4171,7 +4177,8 @@ impl AcpThread {
                 | AcpThreadEvent::AvailableCommandsUpdated(_)
                 | AcpThreadEvent::ModeUpdated(_)
                 | AcpThreadEvent::ConfigOptionsUpdated(_)
-                | AcpThreadEvent::WorkingDirectoriesUpdated => {}
+                | AcpThreadEvent::WorkingDirectoriesUpdated
+                | AcpThreadEvent::MessageQueueUpdated => {}
             });
 
         let receipt_submissions = connection.receipt_submissions(&session_id, cx);
@@ -4228,6 +4235,7 @@ impl AcpThread {
             local_execution_error: None,
             draft_prompt: None,
             draft_prompt_revision: 0,
+            message_queue: MessageQueue::default(),
             ui_scroll_position: None,
             streaming_text_buffer: None,
             idle_sleep_prevention: IdleSleepPrevention::Inactive,
@@ -4729,6 +4737,7 @@ impl AcpThread {
             && !self.has_unsettled_submissions()
             && self.recoverable_submissions().next().is_none()
             && self.permission_requests.is_empty()
+            && !self.has_queued_messages_to_send()
             && !self.entries.iter().any(|entry| match entry {
                 AgentThreadEntry::Elicitation(id) => {
                     self.elicitations

@@ -9,9 +9,10 @@ use agent_client_protocol::v2::schema as acp_v2;
 use std::{cell::RefCell, path::Path};
 
 use acp_thread::{
-    Elicitation, ElicitationEntryId, ElicitationStatus, ForegroundActivity, OutputTokensUpdate,
-    SandboxAuthorizationDetails, SandboxFallbackAuthorizationDetails, SandboxNotAppliedReason,
-    SessionMessageSide, SubmissionId, SubmissionResponse, SubmissionState, ToolCallLocation,
+    Elicitation, ElicitationEntryId, ElicitationStatus, ForegroundActivity, MessageQueue,
+    OutputTokensUpdate, QueueEntry, QueueEntryId, SandboxAuthorizationDetails,
+    SandboxFallbackAuthorizationDetails, SandboxNotAppliedReason, SessionMessageSide, SubmissionId,
+    SubmissionResponse, SubmissionState, ToolCallLocation, commands::leading_native_command,
     decode_path_escapes,
 };
 use agent::{
@@ -615,7 +616,7 @@ pub struct ThreadView {
     pub editor_expanded: bool,
     pub should_be_following: bool,
     pub editing_message: Option<usize>,
-    pub message_queue: MessageQueue,
+    queued_message_editors: HashMap<QueueEntryId, QueuedMessageEditor>,
     pub turn_fields: TurnFields,
     pub discarded_partial_edits: HashSet<acp_v2::ToolCallId>,
     pub is_loading_contents: bool,
@@ -682,6 +683,12 @@ pub struct TurnFields {
     pub turn_started_at: Option<Instant>,
     pub turn_tokens: Option<u64>,
     pub reported_activity_generation: Option<u64>,
+}
+
+/// Shows one message of the Thread's queue.
+struct QueuedMessageEditor {
+    editor: Entity<MessageEditor>,
+    _subscription: Subscription,
 }
 
 enum QueuedMessageDispatchSource {
@@ -827,15 +834,19 @@ impl ThreadView {
                 .collect(),
             draft,
             queued: self
-                .message_queue
+                .message_queue(cx)
                 .iter()
                 .map(|entry| {
-                    let editor = entry.editor.read(cx);
+                    let editor = self
+                        .queued_message_editors
+                        .get(&entry.id)
+                        .map(|queued| queued.editor.read(cx));
                     QueuedMessageRecovery {
-                        content: if editor.editor().read(cx).read_only(cx) {
-                            entry.content.clone()
-                        } else {
-                            editor.draft_content_blocks_snapshot(cx)
+                        content: match editor {
+                            Some(editor) if !editor.editor().read(cx).read_only(cx) => {
+                                editor.draft_content_blocks_snapshot(cx)
+                            }
+                            _ => entry.content.clone(),
                         },
                         tracked_buffers: entry.tracked_buffers.clone(),
                     }
@@ -850,15 +861,18 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for queued in &recovery.queued {
-            self.add_to_queue(
-                queued.content.clone(),
-                queued.tracked_buffers.clone(),
-                window,
-                cx,
-            );
+        // The queue lives on the Thread, so a Thread that survived the reconnect still has it.
+        if self.message_queue(cx).is_empty() {
+            for queued in &recovery.queued {
+                self.add_to_queue(
+                    queued.content.clone(),
+                    queued.tracked_buffers.clone(),
+                    window,
+                    cx,
+                );
+            }
         }
-        self.message_queue.pause();
+        self.update_message_queue(cx, MessageQueue::pause);
     }
 
     pub(crate) fn new(
@@ -1162,7 +1176,7 @@ impl ThreadView {
             editor_expanded: false,
             should_be_following: false,
             editing_message: None,
-            message_queue: MessageQueue::default(),
+            queued_message_editors: HashMap::default(),
             turn_fields: TurnFields::default(),
             discarded_partial_edits: HashSet::default(),
             is_loading_contents: false,
@@ -1199,6 +1213,7 @@ impl ThreadView {
         this.sync_generating_indicator(cx);
         this.sync_editor_mode(cx);
         this.sync_existing_elicitation_states(window, cx);
+        this.sync_queued_message_editors(window, cx);
         let list_state_for_scroll = this.list_state.clone();
         let thread_view = cx.entity().downgrade();
 
@@ -1374,8 +1389,27 @@ impl ThreadView {
         }
     }
 
-    pub fn has_queued_messages(&self) -> bool {
-        !self.message_queue.is_empty()
+    pub fn has_queued_messages(&self, cx: &App) -> bool {
+        !self.message_queue(cx).is_empty()
+    }
+
+    pub fn message_queue<'a>(&self, cx: &'a App) -> &'a MessageQueue {
+        self.thread.read(cx).message_queue()
+    }
+
+    pub(crate) fn queued_message_editor(&self, id: QueueEntryId) -> Option<&Entity<MessageEditor>> {
+        self.queued_message_editors
+            .get(&id)
+            .map(|queued| &queued.editor)
+    }
+
+    pub fn update_message_queue<R>(
+        &self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut MessageQueue) -> R,
+    ) -> R {
+        self.thread
+            .update(cx, |thread, cx| thread.update_message_queue(cx, update))
     }
 
     fn materialize_tool_call_views(
@@ -1953,13 +1987,16 @@ impl ThreadView {
         let is_generating = thread.read(cx).status() == ThreadStatus::Generating;
 
         if is_editor_empty {
-            if self.message_queue.can_fast_track()
-                && let Some(id) = self.message_queue.first_id()
+            let message_queue = self.message_queue(cx);
+            if message_queue.can_fast_track()
+                && let Some(id) = message_queue.first_id()
                 && !self.validate_queued_entry(id, cx)
             {
                 return;
             }
-            if let Some(entry) = self.message_queue.try_fast_track(is_generating) {
+            if let Some(entry) =
+                self.update_message_queue(cx, |queue| queue.try_fast_track(is_generating))
+            {
                 self.dispatch_queued_entry(entry, QueuedMessageDispatchSource::Manual, window, cx);
             }
             return;
@@ -2097,7 +2134,7 @@ impl ThreadView {
         self.editing_message.take();
         // Sending a message is active engagement: un-freeze the queue if it
         // was paused by a manual stop.
-        self.message_queue.resume();
+        self.update_message_queue(cx, MessageQueue::resume);
 
         if self.should_be_following {
             self.workspace
@@ -2307,7 +2344,7 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         let thread = self.thread.clone();
-        self.message_queue.pause();
+        self.update_message_queue(cx, MessageQueue::pause);
 
         let cancelled = thread.update(cx, |thread, cx| thread.cancel(cx));
 
@@ -2339,7 +2376,7 @@ impl ThreadView {
     pub fn cancel_generation(&mut self, cx: &mut Context<Self>) {
         self.thread_retry_status.take();
         self.thread_error.take();
-        self.message_queue.pause();
+        self.update_message_queue(cx, MessageQueue::pause);
         self._cancel_task = Some(self.cancel_thread(&self.thread, cx));
         self.sync_generating_indicator(cx);
         cx.notify();
@@ -2532,45 +2569,61 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The ID must be allocated up front so the editor event subscription
-        // can capture it before the entry (which owns the subscription) exists.
-        let id = self.message_queue.next_id();
+        self.update_message_queue(cx, |queue| queue.enqueue(content, tracked_buffers));
+        self.sync_queued_message_editors(window, cx);
+        cx.notify();
+    }
 
-        let editor = cx.new(|cx| {
-            let mut editor = MessageEditor::new(
-                self.workspace.clone(),
-                self.project.clone(),
-                None,
-                self.session_capabilities.clone(),
-                self.agent_id.clone(),
-                "",
-                EditorMode::AutoHeight {
-                    min_lines: 1,
-                    max_lines: Some(10),
-                },
-                window,
-                cx,
-            );
-            editor.set_read_only(true, cx);
-            editor.set_source_message(content.clone(), window, cx);
-            editor
-        });
+    /// Gives each message in the Thread's queue an editor, and drops the editors of messages
+    /// that left it. Others, such as Paired Devices, change the queue too.
+    pub(crate) fn sync_queued_message_editors(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message_queue = self.thread.read(cx).message_queue();
+        self.queued_message_editors
+            .retain(|id, _| message_queue.entry_by_id(*id).is_some());
+        let new_entries = message_queue
+            .iter()
+            .filter(|entry| !self.queued_message_editors.contains_key(&entry.id))
+            .map(|entry| (entry.id, entry.content.clone()))
+            .collect::<Vec<_>>();
 
-        let subscription =
-            cx.subscribe_in(&editor, window, move |this, _editor, event, window, cx| {
-                this.handle_queue_editor_event(id, event, window, cx);
+        for (id, content) in new_entries {
+            let editor = cx.new(|cx| {
+                let mut editor = MessageEditor::new(
+                    self.workspace.clone(),
+                    self.project.clone(),
+                    None,
+                    self.session_capabilities.clone(),
+                    self.agent_id.clone(),
+                    "",
+                    EditorMode::AutoHeight {
+                        min_lines: 1,
+                        max_lines: Some(10),
+                    },
+                    window,
+                    cx,
+                );
+                editor.set_read_only(true, cx);
+                editor.set_source_message(content, window, cx);
+                editor
             });
 
-        self.message_queue.enqueue(QueueEntry {
-            id,
-            content,
-            tracked_buffers,
-            steer: false,
-            editor,
-            _subscription: subscription,
-        });
-        self.sync_queue_flag_to_native_thread(cx);
-        cx.notify();
+            let subscription =
+                cx.subscribe_in(&editor, window, move |this, _editor, event, window, cx| {
+                    this.handle_queue_editor_event(id, event, window, cx);
+                });
+
+            self.queued_message_editors.insert(
+                id,
+                QueuedMessageEditor {
+                    editor,
+                    _subscription: subscription,
+                },
+            );
+        }
     }
 
     fn handle_queue_editor_event(
@@ -2607,7 +2660,7 @@ impl ThreadView {
     }
 
     fn save_queued_message(&mut self, id: QueueEntryId, cx: &mut Context<Self>) {
-        let Some(entry) = self.message_queue.entry_by_id(id) else {
+        let Some(entry) = self.message_queue(cx).entry_by_id(id) else {
             return;
         };
         if !entry
@@ -2617,7 +2670,10 @@ impl ThreadView {
         {
             return;
         }
-        let contents_task = entry
+        let Some(queued) = self.queued_message_editors.get(&id) else {
+            return;
+        };
+        let contents_task = queued
             .editor
             .update(cx, |editor, cx| editor.contents(false, cx));
 
@@ -2625,17 +2681,16 @@ impl ThreadView {
             let (content, tracked_buffers) = contents_task.await?;
 
             this.update(cx, |this, cx| {
-                if let Some(entry) = this.message_queue.entry_by_id_mut(id) {
-                    if !entry
-                        .content
-                        .iter()
-                        .all(acp_thread::content::can_convert_to_v1)
-                    {
-                        return;
+                this.update_message_queue(cx, |queue| {
+                    if queue.entry_by_id(id).is_some_and(|entry| {
+                        entry
+                            .content
+                            .iter()
+                            .all(acp_thread::content::can_convert_to_v1)
+                    }) {
+                        queue.set_content(id, content, tracked_buffers);
                     }
-                    entry.content = content;
-                    entry.tracked_buffers = tracked_buffers;
-                }
+                });
                 cx.notify();
             })?;
 
@@ -2649,41 +2704,21 @@ impl ThreadView {
         id: QueueEntryId,
         cx: &mut Context<Self>,
     ) -> Option<QueueEntry> {
-        let removed = self.message_queue.remove(id);
-        if removed.is_some() {
-            self.sync_queue_flag_to_native_thread(cx);
-        }
-        removed
+        self.queued_message_editors.remove(&id);
+        self.update_message_queue(cx, |queue| queue.remove(id))
     }
 
     fn toggle_queue_entry_steer(&mut self, id: QueueEntryId, cx: &mut Context<Self>) {
-        self.message_queue.toggle_steer(id);
-        self.sync_queue_flag_to_native_thread(cx);
+        self.update_message_queue(cx, |queue| queue.toggle_steer(id));
         cx.notify();
     }
 
-    pub fn sync_queue_flag_to_native_thread(&self, cx: &mut Context<Self>) {
-        if let Some(native_thread) = self.as_native_thread(cx) {
-            // By default queued messages wait for the turn to fully complete.
-            // Only a "steering" front message ends the turn at the next boundary.
-            let end_at_boundary = self.message_queue.front_wants_steer()
-                && self.message_queue.first().is_some_and(|entry| {
-                    self.thread
-                        .read(cx)
-                        .validate_prompt_content(&entry.content)
-                        .is_ok()
-                });
-            native_thread.update(cx, |thread, _| {
-                thread.set_end_turn_at_next_boundary(end_at_boundary);
-            });
-        }
-    }
-
     fn validate_queued_entry(&mut self, id: QueueEntryId, cx: &mut Context<Self>) -> bool {
-        let Some(entry) = self.message_queue.entry_by_id(id) else {
+        let thread = self.thread.read(cx);
+        let Some(entry) = thread.message_queue().entry_by_id(id) else {
             return false;
         };
-        if let Err(error) = self.thread.read(cx).validate_prompt_content(&entry.content) {
+        if let Err(error) = thread.validate_prompt_content(&entry.content) {
             self.handle_thread_error(error, cx);
             return false;
         }
@@ -2702,17 +2737,16 @@ impl ThreadView {
             return false;
         }
         if let Some(id) = self
-            .message_queue
+            .message_queue(cx)
             .auto_send_candidate(is_first_editor_focused)
             .map(|entry| entry.id)
             && !self.validate_queued_entry(id, cx)
         {
-            self.message_queue.pause();
+            self.update_message_queue(cx, MessageQueue::pause);
         }
-        if let Some(entry) = self
-            .message_queue
-            .on_generation_stopped(is_first_editor_focused)
-        {
+        if let Some(entry) = self.update_message_queue(cx, |queue| {
+            queue.on_generation_stopped(is_first_editor_focused)
+        }) {
             self.dispatch_queued_entry(entry, QueuedMessageDispatchSource::Automatic, window, cx);
             true
         } else {
@@ -2730,7 +2764,9 @@ impl ThreadView {
             return;
         }
         let is_generating = self.thread.read(cx).status() == acp_thread::ThreadStatus::Generating;
-        if let Some(entry) = self.message_queue.send_now(id, is_generating) {
+        if let Some(entry) =
+            self.update_message_queue(cx, |queue| queue.send_now(id, is_generating))
+        {
             self.dispatch_queued_entry(entry, QueuedMessageDispatchSource::Manual, window, cx);
         }
     }
@@ -2745,8 +2781,6 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_queue_flag_to_native_thread(cx);
-
         cx.emit(AcpThreadViewEvent::Interacted);
 
         match source {
@@ -2780,8 +2814,7 @@ impl ThreadView {
         let contents_task = cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = cancelled.await {
                 this.update(cx, |this, cx| {
-                    this.message_queue.restore_after_failed_send(entry);
-                    this.sync_queue_flag_to_native_thread(cx);
+                    this.update_message_queue(cx, |queue| queue.restore_after_failed_send(entry));
                     cx.notify();
                 })
                 .log_err();
@@ -2816,7 +2849,7 @@ impl ThreadView {
             );
             return false;
         }
-        if self.message_queue.entry_by_id(id).is_some_and(|entry| {
+        if self.message_queue(cx).entry_by_id(id).is_some_and(|entry| {
             !entry
                 .content
                 .iter()
@@ -2879,7 +2912,7 @@ impl ThreadView {
             cx.propagate();
             return;
         }
-        let Some(last_id) = self.message_queue.last_id() else {
+        let Some(last_id) = self.message_queue(cx).last_id() else {
             cx.propagate();
             return;
         };
@@ -3618,7 +3651,7 @@ impl ThreadView {
         let changed_buffers = action_log.read(cx).changed_buffers(cx).collect::<Vec<_>>();
         let plan = thread.plan().filter(|plan| !plan.is_empty(cx));
         let has_plan = plan.is_some();
-        let queue_is_empty = !self.has_queued_messages();
+        let queue_is_empty = !self.has_queued_messages(cx);
 
         let awaiting_permission = self
             .render_main_agent_awaiting_permission(window, cx)
@@ -4411,7 +4444,7 @@ impl ThreadView {
         _window: &mut Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let queue_count = self.message_queue.len();
+        let queue_count = self.message_queue(cx).len();
         let title: SharedString = if queue_count == 1 {
             "1 Queued Message".into()
         } else {
@@ -4452,8 +4485,7 @@ impl ThreadView {
     }
 
     fn clear_queue(&mut self, cx: &mut Context<Self>) {
-        self.message_queue.clear();
-        self.sync_queue_flag_to_native_thread(cx);
+        self.update_message_queue(cx, MessageQueue::clear);
         cx.notify();
     }
 
@@ -5459,17 +5491,28 @@ impl ThreadView {
         let message_editor = self.message_editor.read(cx);
         let focus_handle = message_editor.focus_handle(cx);
 
-        let queue_len = self.message_queue.len();
-        let can_fast_track = self.message_queue.can_fast_track();
+        let message_queue = self.message_queue(cx);
+        let queue_len = message_queue.len();
+        let can_fast_track = message_queue.can_fast_track();
         let is_native = self.as_native_thread(cx).is_some();
+        let entries = message_queue
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                Some((
+                    index,
+                    entry,
+                    &self.queued_message_editors.get(&entry.id)?.editor,
+                ))
+            })
+            .collect::<Vec<_>>();
 
         v_flex()
             .id("message_queue_list")
             .max_h_40()
             .overflow_y_scroll()
-            .children(self.message_queue.iter().enumerate().map(|(index, entry)| {
+            .children(entries.into_iter().map(|(index, entry, editor)| {
                 let entry_id = entry.id;
-                let editor = &entry.editor;
                 let is_next = index == 0;
                 let (icon_color, tooltip_text) = if is_next {
                     (Color::Accent, "Next in Queue")
@@ -13635,18 +13678,18 @@ impl Render for ThreadView {
                 }),
             )
             .on_action(cx.listener(|this, _: &SendNextQueuedMessage, window, cx| {
-                if let Some(id) = this.message_queue.first_id() {
+                if let Some(id) = this.message_queue(cx).first_id() {
                     this.send_queued_message_now(id, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &RemoveFirstQueuedMessage, _, cx| {
-                if let Some(id) = this.message_queue.first_id() {
+                if let Some(id) = this.message_queue(cx).first_id() {
                     this.remove_from_queue(id, cx);
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &EditFirstQueuedMessage, window, cx| {
-                if let Some(id) = this.message_queue.first_id() {
+                if let Some(id) = this.message_queue(cx).first_id() {
                     this.move_queued_message_to_main_editor(id, None, None, window, cx);
                 }
             }))
@@ -13655,7 +13698,7 @@ impl Render for ThreadView {
                     if this.as_native_thread(cx).is_none() {
                         return;
                     }
-                    if let Some(id) = this.message_queue.first_id() {
+                    if let Some(id) = this.message_queue(cx).first_id() {
                         this.toggle_queue_entry_steer(id, cx);
                     }
                 }),
@@ -14128,31 +14171,6 @@ fn file_link_candidates(
         }
     }
     candidates
-}
-
-/// Returns the name of the leading built-in (native-category) slash command —
-/// e.g. `compact` for `/compact` or `/compact summarize the API work` — whether
-/// or not the user typed any trailing text after it. Built-in commands ignore
-/// trailing arguments, so the caller sends the bare command and queues any
-/// remainder rather than discarding it. Commands from MCP servers and ACP
-/// agents are excluded: their trailing text is a real argument the agent
-/// consumes.
-///
-/// Native commands run a turn that produces its own thread entry, so the typed
-/// command is never echoed as a user message (see `send_command_queueing_remainder`).
-fn leading_native_command(
-    text: &str,
-    available_commands: &[acp_v2::AvailableCommand],
-) -> Option<String> {
-    let rest = text.trim_start().strip_prefix('/')?;
-    let name_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    let name = &rest[..name_end];
-    let is_native = available_commands.iter().any(|command| {
-        command.name() == name
-            && acp_thread::command_category_from_meta(command.meta())
-                == Some(acp_thread::CommandCategory::Native)
-    });
-    is_native.then(|| name.to_string())
 }
 
 /// Removes a leading `/command_name` token from `text`, returning the trimmed
