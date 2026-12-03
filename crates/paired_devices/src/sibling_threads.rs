@@ -11,13 +11,13 @@ use agent::{
     SiblingThreadRequest,
 };
 use agent_client_protocol::v2::schema as acp_v2;
-use agent_ui::{Agent, HostThreads};
+use agent_ui::HostThreads;
 use anyhow::{Result, anyhow};
 use gpui::{App, AsyncApp, Task, TaskExt as _, WeakEntity};
 use project::Project;
 
 use crate::{
-    projects::{ProjectLocation, available_agents},
+    projects::{ProjectLocation, agent_by_id, available_agents},
     threads::{StartedThread, ThreadDirectory},
 };
 
@@ -58,19 +58,15 @@ impl SiblingThreadHost for HostSiblingThreads {
         let directory = self.directory.clone();
         let project = self.project.clone();
         cx.spawn(async move |cx| {
-            let agent = match request.agent_id.as_deref() {
-                None => Agent::NativeAgent,
-                Some(id) => {
-                    let known = cx.update(|cx| available_agents(cx).iter().any(|a| a.id == id));
-                    if !known {
-                        return Err(anyhow!(
-                            "Unknown agent id {id:?}. Call `list_agents_and_models` \
-                             to see the agents available for `create_thread`."
-                        ));
-                    }
-                    Agent::from(project::AgentId(id.to_string().into()))
-                }
-            };
+            let agent = cx
+                .update(|cx| agent_by_id(request.agent_id.as_deref(), cx))
+                .ok_or_else(|| {
+                    anyhow!(
+                        "Unknown agent id {:?}. Call `list_agents_and_models` \
+                         to see the agents available for `create_thread`.",
+                        request.agent_id.as_deref().unwrap_or_default()
+                    )
+                })?;
             let location = project
                 .read_with(cx, |project, cx| ProjectLocation::of_project(project, cx))
                 .map_err(|_| anyhow!("The Project is no longer open"))?;

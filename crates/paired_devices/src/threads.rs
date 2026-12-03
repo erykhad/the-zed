@@ -11,22 +11,22 @@ use agent_ui::{
     thread_metadata_store::{ThreadMetadata, ThreadMetadataStore},
 };
 use anyhow::{Result, anyhow};
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use futures::{FutureExt as _, future::Shared};
 use gpui::{
     App, AsyncApp, Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task,
     WeakEntity,
 };
 use project::{LocalProjectFlags, Project};
-use remote::{RemoteClient, RemoteConnectionOptions};
+use remote::{ConnectionState, RemoteClient, RemoteConnectionIdentity, RemoteConnectionOptions};
 use remote_connection::InteractiveAuthRequired;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use util::{ResultExt as _, path_list::PathList};
+use util::ResultExt as _;
 use workspace::AppState;
 
 use crate::{
-    acp_endpoint::KnownProject,
+    acp_endpoint::{KnownProject, UnavailableProject, UnavailableReason},
     projects::{ProjectLocation, RecentProjectsSource, known_projects, recent_projects_from_db},
     sibling_threads,
 };
@@ -78,7 +78,10 @@ pub(crate) enum OpenThreadError {
     NotFound,
     UnknownProject,
     UnknownAgent(String),
-    RemoteProjectUnavailable { host: String },
+    RemoteProjectUnavailable {
+        host: String,
+        reason: UnavailableReason,
+    },
     Failed(SharedString),
 }
 
@@ -101,13 +104,11 @@ impl OpenThreadError {
                 ErrorCode::INVALID_PARAMS,
                 format!("There's no agent {agent:?} on this computer. Pick one from _zed/agents."),
             ),
-            Self::RemoteProjectUnavailable { host } => RpcError::new(
+            Self::RemoteProjectUnavailable { host, reason } => RpcError::new(
                 REMOTE_PROJECT_UNAVAILABLE,
-                format!(
-                    "Zed can't reach {host} without a password or passphrase. Connect from the computer, then try again."
-                ),
+                unavailable_message(host, *reason),
             )
-            .data(json!({ "host": host })),
+            .data(json!({ "host": host, "reason": reason })),
             Self::Failed(message) => RpcError::new(ErrorCode::INTERNAL_ERROR, message.to_string()),
         }
     }
@@ -138,7 +139,11 @@ pub(crate) struct ThreadDirectory {
     agent_servers: AgentServerFactory,
     remote_connector: RemoteConnector,
     recent_projects: RecentProjectsSource,
+    /// Remote computers that asked for a password or passphrase the last time the Host
+    /// connected to them without a window.
+    needs_authentication: HashSet<RemoteConnectionIdentity<'static>>,
     _new_threads: Subscription,
+    _window_closed: Subscription,
 }
 
 struct LiveThread {
@@ -183,13 +188,54 @@ impl ThreadDirectory {
                 this.update(cx, |this, cx| this.track(thread, cx)).ok();
             });
         });
+        let this = cx.weak_entity();
+        let window_closed = cx.on_window_closed(move |cx, _| {
+            let this = this.clone();
+            // Once the window's workspace is released, and its agent panel has handed its
+            // running Threads to the Host.
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| {
+                    this.start_sibling_threads_without_windows(cx)
+                })
+                .ok();
+            });
+        });
         Self {
             live_threads: Vec::new(),
             opening: HashMap::default(),
             agent_servers,
             remote_connector,
             recent_projects,
+            needs_authentication: HashSet::default(),
             _new_threads: new_threads,
+            _window_closed: window_closed,
+        }
+    }
+
+    /// Makes the Host start the sibling Threads of Zed's agent in every held Project that no
+    /// window shows. A Project whose window closed still has its agent panel's handler, which
+    /// fails for want of the window.
+    fn start_sibling_threads_without_windows(&self, cx: &mut Context<Self>) {
+        let Some(host_threads) = HostThreads::try_global(cx) else {
+            return;
+        };
+        let window_projects = window_projects(cx);
+        let host_threads = host_threads.read(cx);
+        let held_threads = host_threads
+            .held_projects()
+            .filter(|project| !window_projects.contains(project))
+            .flat_map(|project| {
+                host_threads
+                    .held_threads_in(project)
+                    .into_iter()
+                    .filter_map(|(thread_id, _)| host_threads.held_thread(thread_id).cloned())
+                    .map(|thread| (project.downgrade(), thread))
+            })
+            .collect::<Vec<_>>();
+        let this = cx.weak_entity();
+        for (project, thread) in held_threads {
+            let connection = thread.read(cx).connection().clone();
+            sibling_threads::install(&connection, this.clone(), project, cx);
         }
     }
 
@@ -380,7 +426,7 @@ impl ThreadDirectory {
             json!({
                 "agent": metadata.agent_id.0.as_ref(),
                 "status": self.status(metadata, cx),
-                "project": project_json(metadata),
+                "project": self.project_json(metadata, cx),
             }),
         );
         Some(
@@ -390,6 +436,51 @@ impl ThreadDirectory {
                 .updated_at(metadata.updated_at.to_rfc3339())
                 .meta(meta),
         )
+    }
+
+    /// The Thread's Project, as `_meta.zed.project` of a listed session.
+    fn project_json(&self, metadata: &ThreadMetadata, cx: &App) -> serde_json::Value {
+        let location = ProjectLocation::of_thread(metadata);
+        let mut project = json!({
+            "id": location.id(),
+            "paths": location.ordered_paths(),
+            "remote": location.remote_host(),
+        });
+        if let Some(unavailable) = self.unavailable_project(&location, cx) {
+            project["unavailable"] = json!(unavailable);
+        }
+        project
+    }
+
+    /// Why the remote Project at `location` can't be used now, if it can't.
+    fn unavailable(&self, location: &ProjectLocation, cx: &App) -> Option<UnavailableReason> {
+        let options = location.remote.as_ref()?;
+        if let Some(found) = find_project(location, cx) {
+            let remote_client = found.project.read(cx).remote_client()?;
+            return match remote_client.read(cx).connection_state() {
+                ConnectionState::Connected | ConnectionState::HeartbeatMissed => None,
+                ConnectionState::Connecting | ConnectionState::Reconnecting => {
+                    Some(UnavailableReason::Reconnecting)
+                }
+                ConnectionState::Disconnected => Some(UnavailableReason::Disconnected),
+            };
+        }
+        self.needs_authentication
+            .contains(&options.identity())
+            .then_some(UnavailableReason::NeedsAuthentication)
+    }
+
+    fn unavailable_project(
+        &self,
+        location: &ProjectLocation,
+        cx: &App,
+    ) -> Option<UnavailableProject> {
+        let reason = self.unavailable(location, cx)?;
+        let host = location.remote.as_ref()?.display_name();
+        Some(UnavailableProject {
+            reason,
+            message: unavailable_message(&host, reason),
+        })
     }
 
     pub(crate) fn thread_id(&self, session_id: &acp::SessionId, cx: &App) -> Option<ThreadId> {
@@ -474,19 +565,26 @@ impl ThreadDirectory {
         cx: &mut Context<Self>,
     ) -> Task<Vec<(ProjectLocation, KnownProject)>> {
         let recent = (self.recent_projects)(cx);
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let recent = recent.await.log_err().unwrap_or_default();
-            cx.update(|cx| {
-                let Some(store) = metadata_store(cx) else {
-                    return known_projects(recent, &[]);
+            this.read_with(cx, |this, cx| {
+                let mut projects = match metadata_store(cx) {
+                    Some(store) => {
+                        let threads = store
+                            .read(cx)
+                            .entries()
+                            .filter(|metadata| !metadata.archived && !metadata.is_draft())
+                            .collect::<Vec<_>>();
+                        known_projects(recent, &threads)
+                    }
+                    None => known_projects(recent, &[]),
                 };
-                let store = store.read(cx);
-                let threads = store
-                    .entries()
-                    .filter(|metadata| !metadata.archived && !metadata.is_draft())
-                    .collect::<Vec<_>>();
-                known_projects(recent, &threads)
+                for (location, project) in &mut projects {
+                    project.unavailable = this.unavailable_project(location, cx);
+                }
+                projects
             })
+            .unwrap_or_default()
         })
     }
 
@@ -547,8 +645,20 @@ impl ThreadDirectory {
             Err(error) => return Task::ready(Err(OpenThreadError::failed(error))),
         };
         let (project, has_window) = match find_project(location, cx) {
-            Some(Ok((project, has_window))) => (Task::ready(Ok(project)), has_window),
-            Some(Err(error)) => return Task::ready(Err(error)),
+            Some(found) => {
+                if let Some(reason) = self.unavailable(location, cx) {
+                    let host = location
+                        .remote
+                        .as_ref()
+                        .map(|options| options.display_name())
+                        .unwrap_or_default();
+                    return Task::ready(Err(OpenThreadError::RemoteProjectUnavailable {
+                        host,
+                        reason,
+                    }));
+                }
+                (Task::ready(Ok(found.project)), found.has_window)
+            }
             None => (self.open_project_without_window(location, cx), false),
         };
 
@@ -612,17 +722,34 @@ impl ThreadDirectory {
         };
 
         let host = options.display_name();
+        let identity = options.identity().into_owned();
         let connect = (self.remote_connector)(options, cx);
-        cx.spawn(async move |_, cx| {
-            let remote_client = match connect.await {
+        cx.spawn(async move |this, cx| {
+            let connected = connect.await;
+            let needs_authentication = matches!(
+                &connected,
+                Err(error) if error.is::<InteractiveAuthRequired>()
+            );
+            this.update(cx, |this, _| {
+                if needs_authentication {
+                    this.needs_authentication.insert(identity);
+                } else {
+                    this.needs_authentication.remove(&identity);
+                }
+            })
+            .ok();
+            let remote_client = match connected {
                 Ok(Some(remote_client)) => remote_client,
                 Ok(None) => {
                     return Err(OpenThreadError::failed(format!(
                         "Connecting to {host} was cancelled."
                     )));
                 }
-                Err(error) if error.is::<InteractiveAuthRequired>() => {
-                    return Err(OpenThreadError::RemoteProjectUnavailable { host });
+                Err(_) if needs_authentication => {
+                    return Err(OpenThreadError::RemoteProjectUnavailable {
+                        host,
+                        reason: UnavailableReason::NeedsAuthentication,
+                    });
                 }
                 Err(error) => {
                     return Err(OpenThreadError::failed(format!(
@@ -679,33 +806,32 @@ fn thread_id_of(thread: &AcpThread, cx: &App) -> Option<ThreadId> {
         .map(|metadata| metadata.thread_id)
 }
 
-/// The Thread's Project, as `_meta.zed.project` of a listed session.
-fn project_json(metadata: &ThreadMetadata) -> serde_json::Value {
-    let location = ProjectLocation::of_thread(metadata);
-    json!({
-        "id": location.id(),
-        "paths": location.ordered_paths(),
-        "remote": location.remote_host(),
-    })
-}
-
-/// A Project that a window shows, or the Host holds, with exactly the folders at `location`,
-/// and whether a window shows it.
-fn find_project(
-    location: &ProjectLocation,
-    cx: &App,
-) -> Option<Result<(Entity<Project>, bool), OpenThreadError>> {
-    let window_projects = AppState::try_global(cx)
+/// The Projects that windows show.
+fn window_projects(cx: &App) -> Vec<Entity<Project>> {
+    AppState::try_global(cx)
         .map(|app_state| {
             app_state
                 .workspace_store
                 .read(cx)
                 .workspaces()
                 .filter_map(|workspace| workspace.upgrade())
-                .map(|workspace| (workspace.read(cx).project().clone(), true))
-                .collect::<Vec<_>>()
+                .map(|workspace| workspace.read(cx).project().clone())
+                .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// A Project that a window shows, or that the Host holds, with exactly the folders at
+/// `location`.
+struct FoundProject {
+    project: Entity<Project>,
+    has_window: bool,
+}
+
+fn find_project(location: &ProjectLocation, cx: &App) -> Option<FoundProject> {
+    let window_projects = window_projects(cx)
+        .into_iter()
+        .map(|project| (project, true));
     let held_projects = HostThreads::try_global(cx)
         .map(|host_threads| {
             host_threads
@@ -715,34 +841,27 @@ fn find_project(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let (project, has_window) = window_projects
-        .into_iter()
+    window_projects
         .chain(held_projects)
-        .find(|(project, _)| project_matches(project, location, cx))?;
-    if project.read(cx).is_disconnected(cx) {
-        let host = location
-            .remote
-            .as_ref()
-            .map(|options| options.display_name())
-            .unwrap_or_default();
-        return Some(Err(OpenThreadError::RemoteProjectUnavailable { host }));
-    }
-    Some(Ok((project, has_window)))
+        .find(|(project, _)| ProjectLocation::of_project(project.read(cx), cx).same_as(location))
+        .map(|(project, has_window)| FoundProject {
+            project,
+            has_window,
+        })
 }
 
-fn project_matches(project: &Entity<Project>, location: &ProjectLocation, cx: &App) -> bool {
-    let project = project.read(cx);
-    let paths = PathList::new(
-        &project
-            .visible_worktrees(cx)
-            .map(|worktree| worktree.read(cx).abs_path())
-            .collect::<Vec<_>>(),
-    );
-    paths == location.paths
-        && location.remote.as_ref().map(|options| options.identity())
-            == project
-                .remote_connection_options(cx)
-                .map(|options| options.identity())
+fn unavailable_message(host: &str, reason: UnavailableReason) -> String {
+    match reason {
+        UnavailableReason::NeedsAuthentication => format!(
+            "Zed can't reach {host} without a password or passphrase. Connect from the computer, then try again."
+        ),
+        UnavailableReason::Disconnected => format!(
+            "Zed lost its connection to {host}. Reconnect from the computer, then try again."
+        ),
+        UnavailableReason::Reconnecting => {
+            format!("Zed is reconnecting to {host}. Try again in a moment.")
+        }
+    }
 }
 
 /// The events after which the agent panel saves a Thread's metadata.

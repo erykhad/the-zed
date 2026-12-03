@@ -51,8 +51,8 @@ use crate::{
     PAIRED_DEVICE_TAG, PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb,
     PairingError, PairingRequest, PairingResponse, PairingSession, PairingState,
     PermissionWithdrawnNotification, ProjectsRequest, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE,
-    RemoteHost, TailnetIdentity, TailscaleSetup, TailscaleStatus, ThreadStatus,
-    ThreadStatusNotification,
+    RemoteHost, RemoteKind, TailnetIdentity, TailscaleSetup, TailscaleStatus, ThreadStatus,
+    ThreadStatusNotification, UnavailableProject, UnavailableReason,
     projects::ProjectLocation,
     sibling_threads::{HostSiblingThreads, NEW_WORKTREE_NEEDS_A_WINDOW},
 };
@@ -1831,7 +1831,43 @@ async fn test_remote_project_that_needs_a_password_asks_to_connect_from_the_comp
         "unexpected message: {}",
         error.message
     );
+    assert_eq!(
+        error.data,
+        Some(json!({ "host": "build-box", "reason": "needs_authentication" }))
+    );
     assert!(threads_host.held_thread(thread_id, cx).is_none());
+
+    // The lists mark the Project, so the phone can explain it before the user picks it.
+    let listed = device
+        .request(acp::ListSessionsRequest::new())
+        .await
+        .expect("the Host should list sessions");
+    let unavailable = listed
+        .sessions
+        .iter()
+        .find(|session| session.session_id == session_id_of(thread_id))
+        .and_then(|session| session.meta.as_ref())
+        .and_then(|meta| meta.get("zed"))
+        .map(|zed| zed["project"]["unavailable"].clone());
+    assert_eq!(
+        unavailable,
+        Some(json!({ "reason": "needs_authentication", "message": error.message }))
+    );
+    let projects = device
+        .request(ProjectsRequest {})
+        .await
+        .expect("the Host should list its Projects");
+    assert_eq!(
+        projects
+            .projects
+            .iter()
+            .map(|project| project.unavailable.clone())
+            .collect::<Vec<_>>(),
+        [Some(UnavailableProject {
+            reason: UnavailableReason::NeedsAuthentication,
+            message: error.message.clone(),
+        })]
+    );
 }
 
 #[gpui::test]
@@ -2730,12 +2766,14 @@ async fn test_projects_list_open_recent_and_the_projects_of_threads(cx: &mut Tes
                 name: "project".into(),
                 paths: vec![PathBuf::from(path!("/project"))],
                 remote: None,
+                unavailable: None,
             },
             KnownProject {
                 id: local_project_id(&[path!("/repo-feature")]),
                 name: "repo".into(),
                 paths: vec![PathBuf::from(path!("/repo-feature"))],
                 remote: None,
+                unavailable: None,
             },
             KnownProject {
                 id: ProjectLocation {
@@ -2746,15 +2784,17 @@ async fn test_projects_list_open_recent_and_the_projects_of_threads(cx: &mut Tes
                 name: "app".into(),
                 paths: vec![PathBuf::from("/home/me/app")],
                 remote: Some(RemoteHost {
-                    kind: "ssh".into(),
+                    kind: RemoteKind::Ssh,
                     name: "build-box".into(),
                 }),
+                unavailable: None,
             },
             KnownProject {
                 id: local_project_id(&[path!("/other")]),
                 name: "other".into(),
                 paths: vec![PathBuf::from(path!("/other"))],
                 remote: None,
+                unavailable: None,
             },
         ]
     );
@@ -3509,4 +3549,93 @@ async fn test_zeds_agent_starts_threads_in_a_project_with_no_window(cx: &mut Tes
         );
     });
     assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+async fn test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes(
+    cx: &mut TestAppContext,
+) {
+    let threads_host = ThreadsHost::new(
+        "test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes",
+        cx,
+    )
+    .await;
+    cx.update(|cx| {
+        agent::ThreadStore::init_global(cx);
+        language_model::LanguageModelRegistry::test(cx);
+        agent_ui::test_support::init_host_threads(cx);
+        HostThreads::global(cx).update(cx, |host_threads, cx| host_threads.set_keep_alive(true, cx))
+    });
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &[path!("/project")],
+            &[path!("/project")],
+            None,
+        )],
+        cx,
+    );
+    threads_host.host.update(cx, |host, cx| {
+        host.threads().update(cx, |threads, _| {
+            threads.set_agent_servers(Rc::new(|agent, cx| {
+                let fs = AppState::global(cx).fs.clone();
+                Ok(agent.server(fs, agent::ThreadStore::global(cx)))
+            }));
+        });
+    });
+    let OpenResult {
+        window, workspace, ..
+    } = cx
+        .update(|cx| {
+            workspace::open_paths(
+                &[PathBuf::from(path!("/project"))],
+                threads_host.app_state.clone(),
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .expect("the Project should open");
+    drop(workspace);
+    let device = threads_host.connect_device(cx).await;
+    let response = device
+        .request(new_session_request(
+            path!("/project"),
+            Some(&local_project_id(&[path!("/project")])),
+            None,
+        ))
+        .await
+        .expect("the Host should start a Thread with Zed's agent");
+    let thread_id = threads_host
+        .host
+        .read_with(cx, |host, cx| {
+            host.threads().read(cx).thread_id(&response.session_id, cx)
+        })
+        .expect("the new Thread should have an ID");
+    let thread = threads_host
+        .held_thread(thread_id, cx)
+        .expect("the Host should hold the Thread the device has open");
+
+    cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
+        .expect("the window should be open");
+    cx.run_until_parked();
+
+    let sibling_threads = cx
+        .update(|cx| {
+            thread
+                .read(cx)
+                .connection()
+                .clone()
+                .downcast::<agent::NativeAgentConnection>()
+                .and_then(|native| native.0.read(cx).sibling_thread_host())
+        })
+        .expect("Zed's agent should have someone to start its sibling Threads");
+    let in_worktree = cx
+        .update(|cx| {
+            let mut async_cx = cx.to_async();
+            sibling_threads.create_sibling_thread(sibling_request(true), &mut async_cx)
+        })
+        .await
+        .expect_err("a new git worktree needs a window");
+    assert_eq!(in_worktree.to_string(), NEW_WORKTREE_NEEDS_A_WINDOW);
 }

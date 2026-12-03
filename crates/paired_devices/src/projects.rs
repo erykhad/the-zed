@@ -2,20 +2,20 @@
 
 use std::{path::PathBuf, rc::Rc};
 
-use agent_ui::thread_metadata_store::ThreadMetadata;
+use agent_ui::{Agent, thread_metadata_store::ThreadMetadata};
 use anyhow::Result;
 use gpui::{App, Task};
 use project::{
-    AgentRegistryStore, Project, ProjectGroupKey, agent_server_store::AllAgentServersSettings,
-    agent_server_store::CustomAgentServerSettings,
+    AgentId, AgentRegistryStore, Project, ProjectGroupKey,
+    agent_server_store::AllAgentServersSettings, agent_server_store::CustomAgentServerSettings,
 };
-use remote::RemoteConnectionOptions;
+use remote::{RemoteConnectionIdentity, RemoteConnectionOptions};
 use settings::Settings as _;
 use sha2::{Digest as _, Sha256};
 use util::path_list::PathList;
 use workspace::{AppState, RecentWorkspace, SerializedWorkspaceLocation, WorkspaceDb};
 
-use crate::acp_endpoint::{AvailableAgent, KnownProject, RemoteHost};
+use crate::acp_endpoint::{AvailableAgent, KnownProject, RemoteHost, RemoteKind};
 
 /// Reads Zed's recent Projects, as Open Recent shows them. Tests replace it.
 pub(crate) type RecentProjectsSource = Rc<dyn Fn(&mut App) -> Task<Result<Vec<RecentWorkspace>>>>;
@@ -52,6 +52,13 @@ impl ProjectLocation {
         }
     }
 
+    /// Whether `other` has the same folders on the same computer.
+    pub(crate) fn same_as(&self, other: &ProjectLocation) -> bool {
+        self.paths == other.paths
+            && self.remote.as_ref().map(|options| options.identity())
+                == other.remote.as_ref().map(|options| options.identity())
+    }
+
     pub(crate) fn of_thread(metadata: &ThreadMetadata) -> Self {
         Self {
             paths: metadata.folder_paths().clone(),
@@ -60,10 +67,34 @@ impl ProjectLocation {
     }
 
     /// Identifies the Project on the Paired Device API. It's derived from the folders and the
-    /// host, so it stays the same while the Project does.
+    /// host, written out field by field so that it stays the same across Zed versions.
     pub(crate) fn id(&self) -> String {
-        let remote = self.remote.as_ref().map(|options| options.identity());
-        let key = format!("{remote:?}\n{:?}", self.paths.paths());
+        let mut key = match self.remote.as_ref().map(|options| options.identity()) {
+            None => "local".to_string(),
+            Some(RemoteConnectionIdentity::Ssh {
+                host,
+                username,
+                port,
+            }) => format!(
+                "ssh\0{host}\0{}\0{}",
+                username.unwrap_or_default(),
+                port.map(|port| port.to_string()).unwrap_or_default()
+            ),
+            Some(RemoteConnectionIdentity::Wsl { distro_name, user }) => {
+                format!("wsl\0{distro_name}\0{}", user.unwrap_or_default())
+            }
+            Some(RemoteConnectionIdentity::Docker {
+                container_id,
+                remote_user,
+            }) => format!("docker\0{container_id}\0{remote_user}"),
+            // Test-only identities.
+            #[allow(unreachable_patterns)]
+            Some(identity) => format!("{identity:?}"),
+        };
+        for path in self.paths.paths() {
+            key.push('\0');
+            key.push_str(&path.to_string_lossy());
+        }
         let digest = Sha256::digest(key.as_bytes());
         digest[..16]
             .iter()
@@ -79,13 +110,13 @@ impl ProjectLocation {
         self.remote.as_ref().map(|options| {
             #[allow(unreachable_patterns)]
             let kind = match options {
-                RemoteConnectionOptions::Ssh(_) => "ssh",
-                RemoteConnectionOptions::Wsl(_) => "wsl",
-                RemoteConnectionOptions::Docker(_) => "docker",
-                _ => "other",
+                RemoteConnectionOptions::Ssh(_) => RemoteKind::Ssh,
+                RemoteConnectionOptions::Wsl(_) => RemoteKind::Wsl,
+                RemoteConnectionOptions::Docker(_) => RemoteKind::Docker,
+                _ => RemoteKind::Other,
             };
             RemoteHost {
-                kind: kind.into(),
+                kind,
                 name: options.display_name(),
             }
         })
@@ -97,6 +128,7 @@ impl ProjectLocation {
             name: group.display_name(&Default::default()).to_string(),
             paths: self.ordered_paths(),
             remote: self.remote_host(),
+            unavailable: None,
         }
     }
 }
@@ -142,6 +174,18 @@ pub(crate) fn known_projects(
         add(ProjectLocation::of_thread(metadata), group);
     }
     projects
+}
+
+/// The agent from [`available_agents`] with ID `id`, or Zed's agent when there's no ID. `None`
+/// when no such agent is configured.
+pub(crate) fn agent_by_id(id: Option<&str>, cx: &App) -> Option<Agent> {
+    match id {
+        None => Some(Agent::NativeAgent),
+        Some(id) => available_agents(cx)
+            .iter()
+            .any(|agent| agent.id == id)
+            .then(|| Agent::from(AgentId(id.to_string().into()))),
+    }
 }
 
 /// Zed's agent, then the external agents configured in settings.

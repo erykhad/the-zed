@@ -28,7 +28,8 @@ use workspace::Workspace;
 pub use acp_endpoint::{
     AgentsRequest, AgentsResponse, AvailableAgent, ChangedFile, ChangedFilesRequest,
     ChangedFilesResponse, KnownProject, MessageQueueNotification, PermissionWithdrawnNotification,
-    ProjectsRequest, ProjectsResponse, QueuedMessage, RemoteHost, ThreadStatusNotification,
+    ProjectsRequest, ProjectsResponse, QueuedMessage, RemoteHost, RemoteKind,
+    ThreadStatusNotification, UnavailableProject, UnavailableReason,
 };
 pub use host::{
     ConnectionRejected, DeviceId, Event, Host, ListenerState, PairedDevice, TailscaleSetup,

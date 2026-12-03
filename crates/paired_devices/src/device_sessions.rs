@@ -9,11 +9,11 @@ use agent_client_protocol::{
     v1::{self, schema as acp},
     v2::schema as acp_v2,
 };
-use agent_ui::{Agent, HostThreads, ThreadId};
+use agent_ui::{HostThreads, ThreadId};
 use collections::HashMap;
 use futures::channel::oneshot;
-use gpui::{App, Context, Entity, Subscription, TaskExt as _};
-use project::{AgentId, File, ProjectPath};
+use gpui::{App, AsyncApp, Context, Entity, Subscription, TaskExt as _, WeakEntity};
+use project::{File, ProjectPath};
 use serde_json::json;
 use util::{ResultExt as _, path_list::PathList};
 
@@ -24,7 +24,7 @@ use crate::{
         QueuedMessage, ThreadStatusNotification,
     },
     permissions,
-    projects::available_agents,
+    projects::{agent_by_id, available_agents},
     session_config,
     thread_mirror::ThreadMirror,
     threads::{
@@ -123,19 +123,11 @@ impl DeviceSessions {
                             return;
                         }
                     };
-                    let thread = opened.thread.clone();
-                    if this
-                        .update(cx, |this, cx| this.attach(thread_id, opened, cx))
-                        .is_err()
-                    {
+                    let Some(config_options) = attach(this, thread_id, opened, cx).await else {
                         return;
-                    }
-                    let config_options =
-                        cx.update(|cx| session_config::config_options(&thread, cx));
+                    };
                     responder
-                        .respond(
-                            acp::LoadSessionResponse::new().config_options(config_options.await),
-                        )
+                        .respond(acp::LoadSessionResponse::new().config_options(config_options))
                         .log_err();
                 })
                 .detach();
@@ -204,17 +196,14 @@ impl DeviceSessions {
                 .map(str::to_owned)
         };
         let project_id = meta_string("projectId");
-        let agent = match meta_string("agent") {
-            None => Agent::NativeAgent,
-            Some(id) if available_agents(cx).iter().any(|agent| agent.id == id) => {
-                Agent::from(AgentId(id.into()))
-            }
-            Some(id) => {
-                responder
-                    .respond_with_error(OpenThreadError::UnknownAgent(id).to_rpc_error())
-                    .log_err();
-                return;
-            }
+        let agent_id = meta_string("agent");
+        let Some(agent) = agent_by_id(agent_id.as_deref(), cx) else {
+            responder
+                .respond_with_error(
+                    OpenThreadError::UnknownAgent(agent_id.unwrap_or_default()).to_rpc_error(),
+                )
+                .log_err();
+            return;
         };
         let requested_paths = PathList::new(
             &std::iter::once(request.cwd)
@@ -252,18 +241,13 @@ impl DeviceSessions {
                     return;
                 }
             };
-            let thread = opened.thread.clone();
-            if this
-                .update(cx, |this, cx| this.attach(thread_id, opened, cx))
-                .is_err()
-            {
+            let Some(config_options) = attach(this, thread_id, opened, cx).await else {
                 return;
-            }
-            let config_options = cx.update(|cx| session_config::config_options(&thread, cx));
+            };
             responder
                 .respond(
                     acp::NewSessionResponse::new(session_id(thread_id))
-                        .config_options(config_options.await),
+                        .config_options(config_options),
                 )
                 .log_err();
         })
@@ -733,6 +717,23 @@ impl DeviceSessions {
         files.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(files)
     }
+}
+
+/// Opens a loaded or started Thread on the device, and returns the Thread's configuration
+/// options for the response. `None` when the device disconnected meanwhile.
+async fn attach(
+    this: WeakEntity<DeviceSessions>,
+    thread_id: ThreadId,
+    opened: OpenedThread,
+    cx: &mut AsyncApp,
+) -> Option<Vec<acp::SessionConfigOption>> {
+    let thread = opened.thread.clone();
+    this.update(cx, |this, cx| this.attach(thread_id, opened, cx))
+        .ok()?;
+    Some(
+        cx.update(|cx| session_config::config_options(&thread, cx))
+            .await,
+    )
 }
 
 fn not_open_error() -> RpcError {
