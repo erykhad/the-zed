@@ -1,8 +1,13 @@
+use editor::Editor;
 use gpui::{Entity, PromptLevel, ScrollHandle, prelude::*};
-use paired_devices::{Host, ListenerState, PairDeviceModal, PairedDevice, TailscaleStatus};
+use paired_devices::{
+    ACCESS_CONTROLS_URL, Host, ListenerState, OAUTH_CLIENT_SCOPES, PAIRED_DEVICE_TAG,
+    PairDeviceModal, PairedDevice, TRUST_CREDENTIALS_URL, TailscaleSetup, TailscaleStatus,
+    tailnet_policy_snippet,
+};
 use time::{OffsetDateTime, UtcOffset};
 use time_format::TimestampFormat;
-use ui::{Divider, Tooltip, prelude::*};
+use ui::{CopyButton, Divider, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, notifications::DetachAndPromptErr as _};
 
@@ -48,6 +53,8 @@ pub(crate) fn render_paired_devices_page(
                     .color(Color::Muted),
                 )
                 .child(render_tailscale_section(&host, cx))
+                .child(Divider::horizontal())
+                .child(render_setup_section(&host, cx))
                 .child(Divider::horizontal())
                 .child(render_devices_section(settings_window, &host, cx))
                 .child(Divider::horizontal()),
@@ -161,6 +168,229 @@ fn render_tailscale_section(
                         }),
                 ),
         )
+}
+
+fn render_setup_section(host: &Entity<Host>, cx: &mut Context<SettingsWindow>) -> impl IntoElement {
+    let host_state = host.read(cx);
+    let host_ipv4 = match host_state.tailscale_status() {
+        Some(Ok(TailscaleStatus::Running(identity))) => Some(identity.ipv4),
+        _ => None,
+    };
+    let snippet = SharedString::from(tailnet_policy_snippet(host_ipv4, host_state.port()));
+    let scopes = OAUTH_CLIENT_SCOPES
+        .iter()
+        .map(|scope| format!("`{scope}`"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let colors = cx.theme().colors();
+
+    v_flex()
+        .gap_4()
+        .child(SettingsSectionHeader::new("Tailscale Setup").no_padding(true))
+        .child(
+            Label::new(
+                "Pairing adds the phone to your tailnet with a single-use key, so the phone doesn't need the Tailscale app. Zed creates those keys, and removes revoked phones from your tailnet, with an OAuth client you create once.",
+            )
+            .size(LabelSize::Small)
+            .color(Color::Muted),
+        )
+        .child(render_setup_step(
+            "1. Allow Paired Devices in your tailnet policy",
+            format!(
+                "Add these entries to your tailnet policy file, merging them into any tagOwners and grants it already has. They declare the tag {PAIRED_DEVICE_TAG} and let it reach only Zed on this computer. The rule restricts nothing until you remove the default rule that allows all traffic."
+            ),
+            Button::new("open-tailscale-access-controls", "Open Access Controls")
+                .tab_index(0isize)
+                .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Small))
+                .on_click(|_, _, cx| cx.open_url(ACCESS_CONTROLS_URL)),
+        ))
+        .child(
+            h_flex()
+                .w_full()
+                .p_2()
+                .gap_2()
+                .items_start()
+                .justify_between()
+                .rounded_md()
+                .border_1()
+                .border_color(colors.border_variant)
+                .bg(colors.editor_background)
+                .child(
+                    Label::new(snippet.clone())
+                        .size(LabelSize::Small)
+                        .buffer_font(cx),
+                )
+                .child(CopyButton::new("copy-tailnet-policy-snippet", snippet)),
+        )
+        .child(render_setup_step(
+            "2. Create an OAuth client",
+            format!(
+                "On Tailscale's Trust credentials page, add an OAuth credential. Give it write access to the {scopes} scopes, and choose the tag {PAIRED_DEVICE_TAG}. The tag must be in your policy first."
+            ),
+            Button::new("open-tailscale-trust-credentials", "Open Trust Credentials")
+                .tab_index(0isize)
+                .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Small))
+                .on_click(|_, _, cx| cx.open_url(TRUST_CREDENTIALS_URL)),
+        ))
+        .child(
+            v_flex()
+                .gap_2()
+                .child(
+                    v_flex()
+                        .gap_0p5()
+                        .child(Label::new("3. Enter the client's ID and secret"))
+                        .child(
+                            Label::new(
+                                "Zed keeps them in your operating system's credential store, never in settings files, and checks them by creating a key and deleting it.",
+                            )
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                        ),
+                )
+                .child(OAuthClientForm { host: host.clone() }),
+        )
+}
+
+fn render_setup_step(title: &'static str, description: String, button: Button) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .gap_4()
+        .justify_between()
+        .child(
+            v_flex().min_w_0().gap_0p5().child(Label::new(title)).child(
+                Label::new(description)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            ),
+        )
+        .child(button)
+}
+
+/// The OAuth client's ID and secret. The fields' editors live only while
+/// the form is shown, so a saved secret doesn't linger in memory.
+#[derive(IntoElement)]
+struct OAuthClientForm {
+    host: Entity<Host>,
+}
+
+impl RenderOnce for OAuthClientForm {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let host = self.host;
+        let host_state = host.read(cx);
+        let setup = host_state.tailscale_setup();
+        let checking = host_state.is_checking_oauth_client();
+        let error = host_state.oauth_client_error().cloned();
+
+        match setup {
+            TailscaleSetup::Loading => {
+                return Label::new("Reading the OAuth client from the credential store…")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .into_any_element();
+            }
+            TailscaleSetup::SetUp { client_id } => {
+                return h_flex()
+                    .w_full()
+                    .gap_2()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::Check)
+                                    .color(Color::Success)
+                                    .size(IconSize::Small),
+                            )
+                            .child(Label::new(format!("Set up with OAuth client {client_id}."))),
+                    )
+                    .child(
+                        Button::new("remove-tailscale-oauth-client", "Remove")
+                            .tab_index(0isize)
+                            .on_click(move |_, _, cx| {
+                                host.update(cx, |host, cx| host.remove_tailscale_setup(cx))
+                                    .detach_and_log_err(cx)
+                            }),
+                    )
+                    .into_any_element();
+            }
+            TailscaleSetup::NotSetUp | TailscaleSetup::Unreadable(_) => {}
+        }
+        let unreadable = match setup {
+            TailscaleSetup::Unreadable(error) => {
+                Some(format!("Couldn't read the credential store: {error}"))
+            }
+            _ => None,
+        };
+
+        let client_id = window.use_keyed_state("tailscale-oauth-client-id", cx, |window, cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Client ID", window, cx);
+            editor
+        });
+        let client_secret =
+            window.use_keyed_state("tailscale-oauth-client-secret", cx, |window, cx| {
+                let mut editor = Editor::single_line(window, cx);
+                editor.set_placeholder_text("Client secret (tskey-client-…)", window, cx);
+                editor.set_masked(true, cx);
+                editor
+            });
+
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(render_editor_field(&client_id, cx))
+            .child(render_editor_field(&client_secret, cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .justify_between()
+                    .child(match (error, unreadable) {
+                        (Some(error), _) => Label::new(error)
+                            .size(LabelSize::Small)
+                            .color(Color::Error)
+                            .into_any_element(),
+                        (None, Some(unreadable)) => Label::new(unreadable)
+                            .size(LabelSize::Small)
+                            .color(Color::Error)
+                            .into_any_element(),
+                        (None, None) if checking => Label::new("Checking the client…")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .into_any_element(),
+                        (None, None) => div().into_any_element(),
+                    })
+                    .child(
+                        Button::new("save-tailscale-oauth-client", "Save and Check")
+                            .style(ButtonStyle::Filled)
+                            .tab_index(0isize)
+                            .disabled(checking)
+                            .on_click(move |_, _, cx| {
+                                let client_id = client_id.read(cx).text(cx);
+                                let client_secret = client_secret.read(cx).text(cx);
+                                // A refused client's error is shown by the form.
+                                host.update(cx, |host, cx| {
+                                    host.set_up_tailscale(&client_id, &client_secret, cx)
+                                })
+                                .detach_and_log_err(cx);
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn render_editor_field(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
+    let colors = cx.theme().colors();
+    h_flex()
+        .w_full()
+        .h_8()
+        .px_2()
+        .rounded_md()
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.editor_background)
+        .child(editor.clone())
 }
 
 fn render_devices_section(

@@ -10,8 +10,8 @@ use util::ResultExt as _;
 use workspace::{ModalView, Toast, Workspace, notifications::NotificationId};
 
 use crate::{
-    host::Host,
-    pairing::{PAIRING_CODE_LIFETIME, PairingEvent, PairingSession, PairingState},
+    host::{Host, TailscaleSetup},
+    pairing::{AuthKeyState, PAIRING_CODE_LIFETIME, PairingEvent, PairingSession, PairingState},
 };
 
 /// QR readers need a light border at least four modules wide.
@@ -100,7 +100,11 @@ impl PairDeviceModal {
         let Ok(session) = &self.session else {
             return;
         };
-        if let Err(error) = session.update(cx, |session, cx| session.renew(cx)) {
+        let session = session.clone();
+        if let Err(error) = self
+            .host
+            .update(cx, |host, cx| host.renew_pairing(&session, cx))
+        {
             self.session = Err(format!("Couldn't create a new code: {error:#}").into());
             cx.notify();
         }
@@ -173,17 +177,42 @@ impl PairDeviceModal {
         let payload = match self.host.read(cx).pairing_payload(&session, cx) {
             Ok(payload) => payload,
             Err(reason) => {
-                let checking = self.host.read(cx).is_checking_tailscale();
+                let host = self.host.read(cx);
+                let checking = host.is_checking_tailscale();
+                let needs_setup = host.tailscale_setup() == TailscaleSetup::NotSetUp
+                    || *session.read(cx).auth_key() == AuthKeyState::NotSetUp;
                 return v_flex()
                     .gap_2()
                     .child(render_message(reason, Color::Muted))
                     .child(
-                        Button::new("check-tailscale-again", "Check Again")
-                            .disabled(checking)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.host
-                                    .update(cx, |host, cx| host.refresh_tailscale_status(cx))
-                            })),
+                        h_flex()
+                            .gap_2()
+                            .when(needs_setup, |this| {
+                                this.child(
+                                    Button::new("open-paired-devices-settings", "Open Settings")
+                                        .style(ButtonStyle::Filled)
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(zed_actions::OpenSettingsAt {
+                                                    path: zed_actions::PAIRED_DEVICES_SETTINGS_PATH
+                                                        .to_string(),
+                                                    target: None,
+                                                }),
+                                                cx,
+                                            )
+                                        }),
+                                )
+                            })
+                            .child(
+                                Button::new("check-tailscale-again", "Check Again")
+                                    .disabled(checking)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.host.update(cx, |host, cx| {
+                                            host.refresh_tailscale_status(cx);
+                                            host.retry_auth_key(&session, cx);
+                                        })
+                                    })),
+                            ),
                     )
                     .into_any_element();
             }

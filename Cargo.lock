@@ -10730,10 +10730,12 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "collections",
+ "credentials_provider",
  "db",
  "fs",
  "futures 0.3.34",
  "gpui",
+ "http_client",
  "httparse",
  "language_model",
  "log",
@@ -10752,10 +10754,13 @@ dependencies = [
  "smol",
  "time",
  "ui",
+ "url",
  "util",
  "uuid",
  "watch",
  "workspace",
+ "zed_actions",
+ "zed_credentials_provider",
 ]
 
 [[package]]

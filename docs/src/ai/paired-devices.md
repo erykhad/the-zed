@@ -12,10 +12,21 @@ A Paired Device is a phone, running the mobile app, that you've paired with Zed 
 ## Before you start
 
 - Install Tailscale on this computer and sign in to your tailnet.
-- Install the mobile app on your phone. It's a separate project from Zed.
-- Connect the phone to the same tailnet. A later version adds the phone to your tailnet during Pairing, so that it doesn't need the Tailscale app.
+- Install the mobile app on your phone. It's a separate project from Zed. The phone doesn't need the Tailscale app: Pairing adds it to your tailnet.
 
-Open **Settings → AI → Paired Devices**. The Tailscale section shows whether Tailscale is running and signed in, and this computer's tailnet address. Until it is, **Pair a Device** is turned off and the page says what's missing.
+Open **Settings → AI → Paired Devices**. The Tailscale section shows whether Tailscale is running and signed in, and this computer's tailnet address. Until it is, and until you've done the one-time setup below, **Pair a Device** is turned off and the page says what's missing.
+
+## Set up Tailscale once
+
+Pairing puts the phone on your tailnet with a single-use key that Zed creates, and Revoke takes it off again. Zed does both with a Tailscale OAuth client that you create once. The **Tailscale Setup** section of the Paired Devices page walks you through it:
+
+1. **Allow Paired Devices in your tailnet policy.** Copy the snippet from the page and click **Open Access Controls**. Add the snippet's entries to your tailnet policy file, merging them into any `tagOwners` and `grants` it already has. They declare the tag `tag:zed-paired-device` and let devices with it reach only Zed's port on this computer. The rule restricts nothing until you remove the default rule that allows all traffic, which a new tailnet's policy has.
+2. **Create an OAuth client.** Click **Open Trust Credentials** and add an OAuth credential. Give it write access to the `auth_keys` and `devices:core` scopes, and choose the tag `tag:zed-paired-device`. Tailscale offers the tag only once it's in your policy, which is why step 1 comes first.
+3. **Enter the client's ID and secret** and click **Save and Check**. Zed checks them by creating a key and deleting it, and tells you if Tailscale refuses them.
+
+Zed keeps the client's ID and secret in your operating system's credential store, never in settings files. **Remove** forgets them.
+
+Zed never edits your tailnet policy. It uses the client only to create and delete Pairing keys and to remove revoked phones.
 
 ## Pair a device
 
@@ -25,13 +36,15 @@ Open **Settings → AI → Paired Devices**. The Tailscale section shows whether
 
 The code in the QR code works once, for 10 minutes, and only while the dialog is open. Closing the dialog makes it useless, so a photo of an old code can't pair anything. If the code expires, click **Show New Code**.
 
+The QR code also holds a fresh Tailscale key that adds the phone to your tailnet. The key works once, is approved in advance, gives the phone the tag `tag:zed-paired-device`, and expires as soon as Tailscale allows. Zed deletes it from your tailnet when the dialog closes, whether or not a phone used it. The phone stays on the tailnet after the key is gone.
+
 You can pair the same phone with several computers. Each computer is its own Host.
 
 ## Manage paired devices
 
 The Paired Devices page lists each device with its name, when it was paired, and when it was last connected.
 
-**Revoke** removes a device at once. Zed closes the device's open connection and rejects its later ones. To use the phone again, pair it again.
+**Revoke** removes a device at once. Zed closes the device's open connection and rejects its later ones, and removes the phone from your tailnet. If Zed can't remove it, for example because the OAuth client was deleted, it says so; remove the phone in Tailscale's admin console. To use the phone again, pair it again.
 
 ## Watch Threads from the phone
 
