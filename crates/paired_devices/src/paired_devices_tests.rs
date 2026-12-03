@@ -48,10 +48,11 @@ use zed_credentials_provider::ZedCredentialsProvider;
 use crate::{
     AgentsRequest, AuthKey, AvailableAgent, ChangedFile, ChangedFilesRequest, ConnectionRejected,
     Event, FakeTailscale, Host, KnownProject, MessageQueueNotification, OAuthClient,
-    PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb, PairingError, PairingRequest,
-    PairingResponse, PairingSession, PairingState, PermissionWithdrawnNotification,
-    ProjectsRequest, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE, RemoteHost, TailnetIdentity,
-    TailscaleSetup, TailscaleStatus, ThreadStatus, ThreadStatusNotification,
+    PAIRED_DEVICE_TAG, PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb,
+    PairingError, PairingRequest, PairingResponse, PairingSession, PairingState,
+    PermissionWithdrawnNotification, ProjectsRequest, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE,
+    RemoteHost, TailnetIdentity, TailscaleSetup, TailscaleStatus, ThreadStatus,
+    ThreadStatusNotification,
     projects::ProjectLocation,
     sibling_threads::{HostSiblingThreads, NEW_WORKTREE_NEEDS_A_WINDOW},
 };
@@ -501,14 +502,15 @@ async fn test_connection_without_a_valid_token_is_rejected(cx: &mut TestAppConte
 
 #[gpui::test]
 async fn test_revoke_closes_open_connections_and_rejects_later_ones(cx: &mut TestAppContext) {
-    let (host, _tailscale, _db) = new_host(
+    let (host, tailscale, _db) = new_host(
         "test_revoke_closes_open_connections_and_rejects_later_ones",
         cx,
     )
     .await;
+    tailscale.add_device(phone_address(), "nPhone1CNTRL", &[PAIRED_DEVICE_TAG]);
     let (_session, payload) = start_pairing(&host, cx);
     let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
-    let response = pair(&host, pairing_code, cx)
+    let response = pair_from(&host, pairing_code, phone_address(), cx)
         .await
         .expect("a fresh code should pair");
     let authorization = bearer(&response);
@@ -888,8 +890,12 @@ async fn test_oauth_client_is_checked_and_kept_only_in_the_credential_store(
 async fn test_revoke_removes_the_phone_from_the_tailnet(cx: &mut TestAppContext) {
     let (host, tailscale, db) =
         new_host("test_revoke_removes_the_phone_from_the_tailnet", cx).await;
-    tailscale.add_device(phone_address(), "nPhone1CNTRL");
-    tailscale.add_device(IpAddr::V4(Ipv4Addr::new(100, 90, 9, 9)), "nLaptopCNTRL");
+    tailscale.add_device(phone_address(), "nPhone1CNTRL", &[PAIRED_DEVICE_TAG]);
+    tailscale.add_device(
+        IpAddr::V4(Ipv4Addr::new(100, 90, 9, 9)),
+        "nLaptopCNTRL",
+        &[],
+    );
     let (_session, payload) = start_pairing(&host, cx);
     let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
 
@@ -927,7 +933,7 @@ async fn test_revoke_reports_a_phone_it_could_not_remove_from_the_tailnet(cx: &m
         cx,
     )
     .await;
-    tailscale.add_device(phone_address(), "nPhone1CNTRL");
+    tailscale.add_device(phone_address(), "nPhone1CNTRL", &[PAIRED_DEVICE_TAG]);
     let (_session, payload) = start_pairing(&host, cx);
     let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
     pair_from(&host, pairing_code, phone_address(), cx)
@@ -978,6 +984,83 @@ async fn test_pairing_from_an_unknown_address_still_pairs(cx: &mut TestAppContex
     );
 }
 
+#[gpui::test]
+async fn test_pairing_from_an_untagged_tailnet_device_records_no_device(cx: &mut TestAppContext) {
+    let (host, tailscale, _db) = new_host(
+        "test_pairing_from_an_untagged_tailnet_device_records_no_device",
+        cx,
+    )
+    .await;
+    // The address belongs to one of the user's own machines, not a phone that joined with
+    // Pairing's auth key, so Revoke must never remove it.
+    tailscale.add_device(phone_address(), "nLaptopCNTRL", &[]);
+    let (_session, payload) = start_pairing(&host, cx);
+    let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
+
+    pair_from(&host, pairing_code, phone_address(), cx)
+        .await
+        .expect("a fresh code should pair");
+    let device = host.read_with(cx, |host, _| {
+        host.paired_devices()
+            .next()
+            .cloned()
+            .expect("the device should be paired")
+    });
+    assert_eq!(device.tailscale_device_id, None);
+
+    let revoked = host.update(cx, |host, cx| host.revoke(device.id, cx)).await;
+    assert_eq!(tailscale.devices(), ["nLaptopCNTRL"]);
+    let error = format!(
+        "{:#}",
+        revoked.expect_err("Revoke should say the phone is still on the tailnet")
+    );
+    assert!(
+        error.contains("Remove it in Tailscale's admin console"),
+        "unexpected error: {error}"
+    );
+    assert!(!host.read_with(cx, |host, _| host.has_paired_devices()));
+}
+
+#[gpui::test]
+async fn test_revoke_that_cannot_update_the_registry_keeps_the_device(cx: &mut TestAppContext) {
+    let (host, tailscale, db) = new_host(
+        "test_revoke_that_cannot_update_the_registry_keeps_the_device",
+        cx,
+    )
+    .await;
+    tailscale.add_device(phone_address(), "nPhone1CNTRL", &[PAIRED_DEVICE_TAG]);
+    let (_session, payload) = start_pairing(&host, cx);
+    let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
+    let response = pair_from(&host, pairing_code, phone_address(), cx)
+        .await
+        .expect("a fresh code should pair");
+    let device_id = host.read_with(cx, |host, _| {
+        host.paired_devices()
+            .next()
+            .map(|device| device.id)
+            .expect("the device should be paired")
+    });
+    db.write(|connection| connection.exec("DROP TABLE paired_devices")?())
+        .await
+        .expect("the registry table should be dropped");
+
+    let revoked = host.update(cx, |host, cx| host.revoke(device_id, cx)).await;
+
+    assert!(revoked.is_err(), "Revoke should report the failure");
+    assert!(
+        host.read_with(cx, |host, _| host.has_paired_devices()),
+        "a device whose record is still saved must stay listed, since its token works again after a restart"
+    );
+    TestDevice::connect(&host, Some(&bearer(&response)), cx)
+        .await
+        .expect("the device should still be able to connect");
+    assert_eq!(
+        tailscale.devices(),
+        ["nPhone1CNTRL"],
+        "the phone should stay on the tailnet while it's paired"
+    );
+}
+
 /// The real listener, on a loopback address that stands in for the tailnet
 /// address: a phone pairs over HTTP and then speaks ACP over a WebSocket.
 #[gpui::test]
@@ -1002,7 +1085,11 @@ async fn test_listener_pairs_and_connects_over_a_real_socket(cx: &mut TestAppCon
         ipv4: Ipv4Addr::LOCALHOST,
         magic_dns_name: None,
     }));
-    tailscale.add_device(IpAddr::V4(Ipv4Addr::LOCALHOST), "nPhone1CNTRL");
+    tailscale.add_device(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        "nPhone1CNTRL",
+        &[PAIRED_DEVICE_TAG],
+    );
     let db =
         PairedDevicesDb::open_test_db("test_listener_pairs_and_connects_over_a_real_socket").await;
     let host = cx.new(|cx| Host::new(tailscale, db, cx));

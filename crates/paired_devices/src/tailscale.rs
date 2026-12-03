@@ -17,8 +17,8 @@ pub trait Tailscale: Send + Sync + 'static {
     /// Reads this computer's Tailscale state.
     fn status(&self, cx: &App) -> Task<Result<TailscaleStatus>>;
 
-    /// The admin API's ID of the tailnet device at `address`.
-    fn device_at(&self, address: IpAddr, cx: &App) -> Task<Result<String>>;
+    /// The tailnet device at `address`.
+    fn device_at(&self, address: IpAddr, cx: &App) -> Task<Result<TailnetDevice>>;
 
     /// Creates an auth key for one phone: single-use, pre-approved, tagged
     /// [`PAIRED_DEVICE_TAG`](crate::PAIRED_DEVICE_TAG), not ephemeral, and
@@ -40,6 +40,15 @@ pub enum TailscaleStatus {
     NotRunning,
     NeedsLogin,
     Running(TailnetIdentity),
+}
+
+/// A device on the tailnet, as the Host sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TailnetDevice {
+    /// The admin API's ID of the device.
+    pub id: String,
+    /// Its ACL tags, such as [`PAIRED_DEVICE_TAG`](crate::PAIRED_DEVICE_TAG).
+    pub tags: Vec<String>,
 }
 
 /// How this computer appears on the tailnet.
@@ -71,7 +80,7 @@ impl Tailscale for SystemTailscale {
         })
     }
 
-    fn device_at(&self, address: IpAddr, cx: &App) -> Task<Result<String>> {
+    fn device_at(&self, address: IpAddr, cx: &App) -> Task<Result<TailnetDevice>> {
         cx.background_spawn(async move {
             let address = address.to_string();
             let Some(output) = run_cli(&["whois", "--json", &address]).await? else {
@@ -235,15 +244,20 @@ struct WhoIsJson {
 struct WhoIsNodeJson {
     #[serde(rename = "StableID")]
     stable_id: String,
+    #[serde(rename = "Tags", default)]
+    tags: Option<Vec<String>>,
 }
 
-pub(crate) fn parse_whois(json: &[u8]) -> Result<String> {
+pub(crate) fn parse_whois(json: &[u8]) -> Result<TailnetDevice> {
     let whois: WhoIsJson =
         serde_json::from_slice(json).context("parsing `tailscale whois --json`")?;
     if whois.node.stable_id.is_empty() {
         bail!("Tailscale didn't give the device's ID");
     }
-    Ok(whois.node.stable_id)
+    Ok(TailnetDevice {
+        id: whois.node.stable_id,
+        tags: whois.node.tags.unwrap_or_default(),
+    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -256,7 +270,7 @@ pub struct FakeTailscale {
 #[derive(Default)]
 struct FakeTailnet {
     oauth_client: Option<OAuthClient>,
-    devices: Vec<(IpAddr, String)>,
+    devices: Vec<(IpAddr, TailnetDevice)>,
     auth_keys: Vec<AuthKey>,
     created_auth_keys: usize,
 }
@@ -280,12 +294,15 @@ impl FakeTailscale {
         self.tailnet.lock().oauth_client = Some(client);
     }
 
-    /// Puts a device on the tailnet at `address`.
-    pub fn add_device(&self, address: IpAddr, device_id: &str) {
-        self.tailnet
-            .lock()
-            .devices
-            .push((address, device_id.to_string()));
+    /// Puts a device with ACL tags `tags` on the tailnet at `address`.
+    pub fn add_device(&self, address: IpAddr, device_id: &str, tags: &[&str]) {
+        self.tailnet.lock().devices.push((
+            address,
+            TailnetDevice {
+                id: device_id.to_string(),
+                tags: tags.iter().map(ToString::to_string).collect(),
+            },
+        ));
     }
 
     /// The IDs of the devices on the tailnet.
@@ -294,7 +311,7 @@ impl FakeTailscale {
             .lock()
             .devices
             .iter()
-            .map(|(_, device_id)| device_id.clone())
+            .map(|(_, device)| device.id.clone())
             .collect()
     }
 
@@ -323,15 +340,15 @@ impl Tailscale for FakeTailscale {
         Task::ready(Ok(self.status.lock().clone()))
     }
 
-    fn device_at(&self, address: IpAddr, _cx: &App) -> Task<Result<String>> {
-        let device_id = self
+    fn device_at(&self, address: IpAddr, _cx: &App) -> Task<Result<TailnetDevice>> {
+        let device = self
             .tailnet
             .lock()
             .devices
             .iter()
             .find(|(device_address, _)| *device_address == address)
-            .map(|(_, device_id)| device_id.clone());
-        Task::ready(device_id.ok_or_else(|| anyhow!("no device on the tailnet has {address}")))
+            .map(|(_, device)| device.clone());
+        Task::ready(device.ok_or_else(|| anyhow!("no device on the tailnet has {address}")))
     }
 
     fn create_auth_key(&self, client: &OAuthClient, _cx: &App) -> Task<Result<AuthKey>> {
@@ -364,7 +381,7 @@ impl Tailscale for FakeTailscale {
         self.tailnet
             .lock()
             .devices
-            .retain(|(_, existing)| existing != device_id);
+            .retain(|(_, existing)| existing.id != device_id);
         Task::ready(Ok(()))
     }
 }
@@ -436,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn whois_gives_the_devices_stable_id() {
+    fn whois_gives_the_devices_stable_id_and_tags() {
         let json = br#"{
             "Node": {
                 "ID": 123456789,
@@ -448,6 +465,15 @@ mod tests {
             "UserProfile": { "ID": 1 }
         }"#;
 
-        assert_eq!(parse_whois(json).unwrap(), "nPhone1CNTRL");
+        assert_eq!(
+            parse_whois(json).unwrap(),
+            TailnetDevice {
+                id: "nPhone1CNTRL".into(),
+                tags: vec!["tag:zed-paired-device".into()],
+            }
+        );
+
+        let untagged = br#"{ "Node": { "StableID": "nLaptopCNTRL" } }"#;
+        assert_eq!(parse_whois(untagged).unwrap().tags, Vec::<String>::new());
     }
 }
