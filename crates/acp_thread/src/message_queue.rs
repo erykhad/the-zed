@@ -11,6 +11,13 @@ use crate::{AcpThread, AcpThreadEvent, ForegroundActivity, commands::leading_nat
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QueueEntryId(usize);
 
+impl QueueEntryId {
+    /// Identifies the entry within its Thread's queue, for screens outside Zed that show it.
+    pub fn to_u64(self) -> u64 {
+        self.0 as u64
+    }
+}
+
 #[derive(Clone)]
 pub struct QueueEntry {
     pub id: QueueEntryId,

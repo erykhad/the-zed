@@ -7,6 +7,7 @@ mod host;
 mod listener;
 mod pair_device_modal;
 mod pairing;
+mod permissions;
 mod persistence;
 mod tailscale;
 mod tailscale_admin;
@@ -22,7 +23,8 @@ use std::sync::Arc;
 use workspace::Workspace;
 
 pub use acp_endpoint::{
-    ChangedFile, ChangedFilesRequest, ChangedFilesResponse, ThreadStatusNotification,
+    ChangedFile, ChangedFilesRequest, ChangedFilesResponse, MessageQueueNotification,
+    PermissionWithdrawnNotification, QueuedMessage, ThreadStatusNotification,
 };
 pub use host::{
     ConnectionRejected, DeviceId, Event, Host, ListenerState, PairedDevice, TailscaleSetup,

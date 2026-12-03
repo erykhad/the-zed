@@ -14,8 +14,8 @@ use anyhow::{Result, anyhow};
 use collections::HashMap;
 use futures::{FutureExt as _, future::Shared};
 use gpui::{
-    App, AsyncApp, Context, Entity, EntityId, EventEmitter, SharedString,
-    Subscription, Task, WeakEntity,
+    App, AsyncApp, Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task,
+    WeakEntity,
 };
 use project::{LocalProjectFlags, Project};
 use remote::{RemoteClient, RemoteConnectionOptions};
@@ -137,8 +137,7 @@ impl ThreadDirectory {
                 .ok_or_else(|| anyhow!("Zed's agent isn't ready"))?;
             Ok(agent.server(fs, thread_store))
         });
-        let remote_connector: RemoteConnector =
-            Rc::new(remote_connection::connect_without_prompts);
+        let remote_connector: RemoteConnector = Rc::new(remote_connection::connect_without_prompts);
         Self::with_dependencies(agent_servers, remote_connector, cx)
     }
 
@@ -234,8 +233,7 @@ impl ThreadDirectory {
         };
         let live = self.live_threads.remove(index);
         // A Thread that isn't loaded anywhere is idle, unless another copy of it is still loaded.
-        if live.status != ThreadStatus::Idle && self.live_thread_for_session(thread, cx).is_none()
-        {
+        if live.status != ThreadStatus::Idle && self.live_thread_for_session(thread, cx).is_none() {
             emit_status(thread_id_of(thread, cx), ThreadStatus::Idle, cx);
         }
     }
@@ -254,9 +252,12 @@ impl ThreadDirectory {
 
     /// The loaded Thread for `metadata`, preferring the one the Host holds.
     fn live_thread(&self, metadata: &ThreadMetadata, cx: &App) -> Option<Entity<AcpThread>> {
-        if let Some(thread) = HostThreads::try_global(cx)
-            .and_then(|host_threads| host_threads.read(cx).held_thread(metadata.thread_id).cloned())
-        {
+        if let Some(thread) = HostThreads::try_global(cx).and_then(|host_threads| {
+            host_threads
+                .read(cx)
+                .held_thread(metadata.thread_id)
+                .cloned()
+        }) {
             return Some(thread);
         }
         let session_id = metadata.session_id.as_ref()?;
@@ -272,7 +273,9 @@ impl ThreadDirectory {
 
     pub(crate) fn status(&self, metadata: &ThreadMetadata, cx: &App) -> ThreadStatus {
         self.live_thread(metadata, cx)
-            .map_or(ThreadStatus::Idle, |thread| ThreadStatus::of(thread.read(cx)))
+            .map_or(ThreadStatus::Idle, |thread| {
+                ThreadStatus::of(thread.read(cx))
+            })
     }
 
     pub(crate) fn live_thread_by_id(
@@ -334,7 +337,11 @@ impl ThreadDirectory {
 
     /// Loads a saved Thread, opening its Project without a window if no window shows it, or
     /// returns the Thread if it's already loaded. Concurrent calls share one load.
-    pub(crate) fn open_thread(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) -> OpenThreadTask {
+    pub(crate) fn open_thread(
+        &mut self,
+        thread_id: ThreadId,
+        cx: &mut Context<Self>,
+    ) -> OpenThreadTask {
         if let Some(task) = self.opening.get(&thread_id) {
             return task.clone();
         }
@@ -366,8 +373,9 @@ impl ThreadDirectory {
 
         if let Some(thread) = self.live_thread(&metadata, cx) {
             let project = thread.read(cx).project().clone();
-            let connection_store = HostThreads::global(cx)
-                .update(cx, |host_threads, cx| host_threads.connection_store(&project, cx));
+            let connection_store = HostThreads::global(cx).update(cx, |host_threads, cx| {
+                host_threads.connection_store(&project, cx)
+            });
             return Task::ready(Ok(OpenedThread {
                 agent,
                 thread,
@@ -388,12 +396,15 @@ impl ThreadDirectory {
         cx.spawn(async move |_, cx| {
             let project = project.await?;
             let connection_store = cx.update(|cx| {
-                HostThreads::global(cx)
-                    .update(cx, |host_threads, cx| host_threads.connection_store(&project, cx))
+                HostThreads::global(cx).update(cx, |host_threads, cx| {
+                    host_threads.connection_store(&project, cx)
+                })
             });
             let connected = cx.update(|cx| {
                 connection_store
-                    .update(cx, |store, cx| store.request_connection(agent.clone(), server, cx))
+                    .update(cx, |store, cx| {
+                        store.request_connection(agent.clone(), server, cx)
+                    })
                     .read(cx)
                     .wait_for_connection()
             });
@@ -423,7 +434,11 @@ impl ThreadDirectory {
                 "Zed hasn't finished starting.",
             )));
         };
-        let paths = metadata.folder_paths().ordered_paths().cloned().collect::<Vec<_>>();
+        let paths = metadata
+            .folder_paths()
+            .ordered_paths()
+            .cloned()
+            .collect::<Vec<_>>();
         let Some(options) = metadata.remote_connection.clone() else {
             let project = Project::local(
                 app_state.client.clone(),
@@ -544,7 +559,13 @@ fn find_project(
         })
         .unwrap_or_default();
     let held_projects = HostThreads::try_global(cx)
-        .map(|host_threads| host_threads.read(cx).held_projects().cloned().collect::<Vec<_>>())
+        .map(|host_threads| {
+            host_threads
+                .read(cx)
+                .held_projects()
+                .cloned()
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     let project = window_projects
         .into_iter()
@@ -580,7 +601,9 @@ async fn add_worktrees(
 ) -> Result<(), OpenThreadError> {
     for path in paths {
         project
-            .update(cx, |project, cx| project.find_or_create_worktree(path, true, cx))
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(path, true, cx)
+            })
             .await
             .map_err(|error| {
                 OpenThreadError::failed(format!("Couldn't open {}: {error:#}", path.display()))

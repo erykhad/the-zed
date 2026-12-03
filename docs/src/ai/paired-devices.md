@@ -7,7 +7,7 @@ description: Pair a phone with Zed over your Tailscale tailnet, so that it can r
 
 A Paired Device is a phone, running the mobile app, that you've paired with Zed on this computer. Zed is then the phone's Host: the phone connects to it over your own [Tailscale](https://tailscale.com) tailnet, with no hosted relay or account in between.
 
-> **Note:** Pairing, connecting, revoking and watching Threads work today. Sending messages, answering permission prompts and starting Threads from the phone are still being built.
+> **Note:** Pairing, connecting, revoking, watching Threads, sending messages and answering permission prompts work today. Starting Threads from the phone is still being built.
 
 ## Before you start
 
@@ -53,6 +53,16 @@ A Paired Device lists every Thread the threads sidebar knows, in every Project, 
 Opening a Thread on the phone shows its whole history, then its messages, tool calls and diffs live as the agent works. The phone can also list the files the Thread has changed. If the Thread's Project has no window, Zed opens the Project in the background without showing a window. Zed keeps it open while the phone has one of its Threads open or one of them is running, and closes it afterwards.
 
 Threads in SSH, WSL and Docker Projects are included. If Zed isn't connected to the remote computer and reconnecting needs a password or passphrase, the phone can't open its Threads. Connect to it from Zed on this computer, then try again.
+
+## Steer and approve from the phone
+
+From a Thread open on the phone, you can:
+
+- **Send a message.** If the Thread is idle, the message starts the agent's next turn. If it's running, the message waits in the Thread's queue, which shows both in Zed's agent panel and on every phone with the Thread open. Queued messages go out in order as each turn ends, as they do when you queue them in Zed.
+- **Stop the Thread.** This works like the agent panel's Stop button: the agent stops, and queued messages wait until you send another message.
+- **Answer permission prompts** with allow once, always allow, or deny. "Always allow" from the phone has the same effect as in Zed. For terminal commands, choosing which command patterns to always allow needs the computer.
+
+A permission prompt shows in the agent panel and on every phone with the Thread open. The first answer, from any of them, wins, and the prompt disappears from the others. Several phones and the agent panel can show the same Thread at once.
 
 ## Zed keeps running while a device is paired
 

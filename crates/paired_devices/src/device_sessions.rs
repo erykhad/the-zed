@@ -1,19 +1,29 @@
 //! One Paired Device's sessions: the Threads it has loaded, kept in sync with it live.
 
-use acp_thread::{AcpThread, AcpThreadEvent};
+use std::pin::pin;
+
+use acp_thread::{AcpThread, AcpThreadEvent, MessageQueue, PermissionRequestId};
 use action_log::DiffStats;
-use agent_client_protocol::v1::schema as acp;
+use agent_client_protocol::{
+    Error as RpcError, ErrorCode,
+    v1::{self, schema as acp},
+    v2::schema as acp_v2,
+};
 use agent_ui::{HostThreads, ThreadId};
 use collections::HashMap;
-use gpui::{App, Context, Entity, Subscription};
+use futures::channel::oneshot;
+use gpui::{App, Context, Entity, Subscription, TaskExt as _};
 use project::{File, ProjectPath};
+use serde_json::json;
 use util::ResultExt as _;
 
 use crate::{
     acp_endpoint::{
         ChangedFile, ChangedFilesRequest, ChangedFilesResponse, DeviceConnectionTo, DeviceRequest,
+        MessageQueueNotification, PermissionWithdrawnNotification, QueuedMessage,
         ThreadStatusNotification,
     },
+    permissions,
     thread_mirror::ThreadMirror,
     threads::{OpenThreadError, OpenedThread, ThreadDirectory, ThreadDirectoryEvent, session_id},
 };
@@ -22,13 +32,30 @@ pub(crate) struct DeviceSessions {
     connection: DeviceConnectionTo,
     directory: Entity<ThreadDirectory>,
     open_sessions: HashMap<ThreadId, OpenSession>,
+    next_prompt_id: usize,
     _directory_subscription: Subscription,
 }
 
 struct OpenSession {
     thread: Entity<AcpThread>,
     mirror: ThreadMirror,
+    /// The device's prompts whose turn hasn't ended yet.
+    pending_prompts: Vec<PendingPrompt>,
+    /// The permission requests the device was asked and hasn't answered.
+    permission_prompts: HashMap<PermissionRequestId, PermissionPrompt>,
     _subscription: Subscription,
+}
+
+struct PermissionPrompt {
+    tool_call_id: acp::ToolCallId,
+    /// Dropping it stops waiting for the device's answer, which also cancels the request on
+    /// the device.
+    _withdraw: oneshot::Sender<()>,
+}
+
+struct PendingPrompt {
+    id: usize,
+    responder: v1::Responder<acp::PromptResponse>,
 }
 
 impl DeviceSessions {
@@ -56,6 +83,7 @@ impl DeviceSessions {
             connection,
             directory,
             open_sessions: HashMap::default(),
+            next_prompt_id: 0,
             _directory_subscription: directory_subscription,
         }
     }
@@ -113,7 +141,140 @@ impl DeviceSessions {
                     Err(error) => responder.respond_with_error(error.to_rpc_error()).log_err(),
                 };
             }
+            DeviceRequest::Prompt(request, responder) => self.prompt(request, responder, cx),
+            DeviceRequest::Cancel(notification) => self.cancel(&notification.session_id, cx),
         }
+    }
+
+    fn open_session_id(&self, session_id: &acp::SessionId, cx: &App) -> Option<ThreadId> {
+        self.directory
+            .read(cx)
+            .thread_id(session_id, cx)
+            .filter(|thread_id| self.open_sessions.contains_key(thread_id))
+    }
+
+    /// Starts a turn when the Thread is idle. Otherwise the message waits in the Thread's queue,
+    /// like a message sent from the agent panel while the Thread runs.
+    fn prompt(
+        &mut self,
+        request: acp::PromptRequest,
+        responder: v1::Responder<acp::PromptResponse>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread_id) = self.open_session_id(&request.session_id, cx) else {
+            responder.respond_with_error(not_open_error()).log_err();
+            return;
+        };
+        let content = match request
+            .prompt
+            .into_iter()
+            .map(acp_thread::content::from_v1)
+            .collect::<anyhow::Result<Vec<_>>>()
+        {
+            Ok(content) if !content.is_empty() => content,
+            Ok(_) => {
+                responder
+                    .respond_with_error(RpcError::invalid_params().data("the prompt is empty"))
+                    .log_err();
+                return;
+            }
+            Err(error) => {
+                responder
+                    .respond_with_error(RpcError::invalid_params().data(error.to_string()))
+                    .log_err();
+                return;
+            }
+        };
+        let prompt_id = self.next_prompt_id;
+        self.next_prompt_id += 1;
+        let Some(open_session) = self.open_sessions.get_mut(&thread_id) else {
+            return;
+        };
+        let thread = open_session.thread.clone();
+
+        if thread.read(cx).status() != acp_thread::ThreadStatus::Idle {
+            let entry_id = thread.update(cx, |thread, cx| {
+                thread.update_message_queue(cx, |queue| queue.enqueue(content, Vec::new()))
+            });
+            let mut meta = acp::Meta::new();
+            meta.insert(
+                "zed".into(),
+                json!({ "queuedMessageId": entry_id.to_u64() }),
+            );
+            responder
+                .respond(acp::PromptResponse::new(acp::StopReason::EndTurn).meta(meta))
+                .log_err();
+            return;
+        }
+
+        let submission = thread.update(cx, |thread, cx| {
+            // Sending is engaging with the Thread again, so a queue paused by a stop resumes.
+            thread.update_message_queue(cx, MessageQueue::resume);
+            let is_native_command = match content.first() {
+                Some(acp_v2::ContentBlock::Text(text)) => {
+                    acp_thread::commands::leading_native_command(
+                        &text.text,
+                        thread.available_commands(),
+                    )
+                    .is_some()
+                }
+                _ => false,
+            };
+            if is_native_command {
+                thread.send_command(content, cx)
+            } else {
+                thread.send(content, cx)
+            }
+        });
+        open_session.pending_prompts.push(PendingPrompt {
+            id: prompt_id,
+            responder,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = submission.await {
+                this.update(cx, |this, _| {
+                    this.prompt_failed(thread_id, prompt_id, error)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn prompt_failed(&mut self, thread_id: ThreadId, prompt_id: usize, error: anyhow::Error) {
+        let Some(open_session) = self.open_sessions.get_mut(&thread_id) else {
+            return;
+        };
+        let Some(index) = open_session
+            .pending_prompts
+            .iter()
+            .position(|prompt| prompt.id == prompt_id)
+        else {
+            return;
+        };
+        let prompt = open_session.pending_prompts.remove(index);
+        prompt
+            .responder
+            .respond_with_error(RpcError::new(
+                ErrorCode::INTERNAL_ERROR,
+                format!("{error:#}"),
+            ))
+            .log_err();
+    }
+
+    /// Stops the Thread like the agent panel's Stop button, which also holds back its queue.
+    fn cancel(&mut self, session_id: &acp::SessionId, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.open_session_id(session_id, cx) else {
+            return;
+        };
+        let Some(open_session) = self.open_sessions.get(&thread_id) else {
+            return;
+        };
+        let cancel = open_session.thread.update(cx, |thread, cx| {
+            thread.update_message_queue(cx, MessageQueue::pause);
+            thread.cancel(cx)
+        });
+        cancel.detach_and_log_err(cx);
     }
 
     /// Starts sending the Thread's updates to the device, after replaying its history.
@@ -150,14 +311,167 @@ impl DeviceSessions {
         let subscription = cx.subscribe(&thread, move |this, thread, event, cx| {
             this.thread_event(thread_id, &thread, event, cx);
         });
+        let pending_requests = thread
+            .read(cx)
+            .pending_permission_requests()
+            .map(|request| request.id)
+            .collect::<Vec<_>>();
         self.open_sessions.insert(
             thread_id,
             OpenSession {
                 thread,
                 mirror,
+                pending_prompts: Vec::new(),
+                permission_prompts: HashMap::default(),
                 _subscription: subscription,
             },
         );
+        self.send_message_queue(thread_id, cx);
+        for request_id in pending_requests {
+            self.ask_for_permission(thread_id, request_id, cx);
+        }
+    }
+
+    fn send_message_queue(&self, thread_id: ThreadId, cx: &App) {
+        let Some(open_session) = self.open_sessions.get(&thread_id) else {
+            return;
+        };
+        let queue = open_session.thread.read(cx).message_queue();
+        let messages = queue
+            .iter()
+            .map(|entry| QueuedMessage {
+                id: entry.id.to_u64(),
+                content: entry
+                    .content
+                    .iter()
+                    .cloned()
+                    .filter_map(|block| acp_thread::content::to_v1(block).log_err())
+                    .collect(),
+            })
+            .collect();
+        self.connection
+            .send_notification(MessageQueueNotification {
+                session_id: session_id(thread_id),
+                messages,
+                paused: queue.is_paused(),
+            })
+            .log_err();
+    }
+
+    /// Sends the device one of the Thread's permission requests and applies its answer.
+    fn ask_for_permission(
+        &mut self,
+        thread_id: ThreadId,
+        request_id: PermissionRequestId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open_session) = self.open_sessions.get_mut(&thread_id) else {
+            return;
+        };
+        if open_session.permission_prompts.contains_key(&request_id) {
+            return;
+        }
+        let thread = open_session.thread.read(cx);
+        let Some(request) = thread.permission_request(request_id).and_then(|request| {
+            permissions::device_request(session_id(thread_id), thread, request, cx)
+        }) else {
+            return;
+        };
+        let tool_call_id = request.tool_call.tool_call_id.clone();
+        let response = self.connection.send_request(request).block_task();
+        let (withdraw_tx, withdraw_rx) = oneshot::channel();
+        open_session.permission_prompts.insert(
+            request_id,
+            PermissionPrompt {
+                tool_call_id,
+                _withdraw: withdraw_tx,
+            },
+        );
+        cx.spawn(async move |this, cx| {
+            // Dropping the response future when the request is withdrawn cancels it on the device.
+            let response = match futures::future::select(pin!(response), withdraw_rx).await {
+                futures::future::Either::Left((response, _)) => response,
+                futures::future::Either::Right(_) => return,
+            };
+            this.update(cx, |this, cx| {
+                this.permission_answered(thread_id, request_id, response, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn permission_answered(
+        &mut self,
+        thread_id: ThreadId,
+        request_id: PermissionRequestId,
+        response: Result<acp::RequestPermissionResponse, RpcError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open_session) = self.open_sessions.get_mut(&thread_id) else {
+            return;
+        };
+        if open_session
+            .permission_prompts
+            .remove(&request_id)
+            .is_none()
+        {
+            return;
+        }
+        match response {
+            Ok(response) => match response.outcome {
+                acp::RequestPermissionOutcome::Selected(selected) => {
+                    open_session.thread.update(cx, |thread, cx| {
+                        permissions::answer(thread, request_id, &selected.option_id, cx)
+                    });
+                }
+                // The device dismissed the prompt without answering, so it stays open for the
+                // other screens.
+                _ => {}
+            },
+            Err(error) => {
+                log::debug!("A Paired Device didn't answer a permission request: {error:?}")
+            }
+        }
+    }
+
+    fn withdraw_permission(&mut self, thread_id: ThreadId, request_id: PermissionRequestId) {
+        let Some(open_session) = self.open_sessions.get_mut(&thread_id) else {
+            return;
+        };
+        let Some(prompt) = open_session.permission_prompts.remove(&request_id) else {
+            return;
+        };
+        // Tell the device before its request is cancelled, so it knows why.
+        self.connection
+            .send_notification(PermissionWithdrawnNotification {
+                session_id: session_id(thread_id),
+                tool_call_id: prompt.tool_call_id.clone(),
+                request_id: permissions::request_id_string(request_id),
+            })
+            .log_err();
+        drop(prompt);
+    }
+
+    /// Answers the device's prompts once the turn they started ends.
+    fn turn_ended(&mut self, thread_id: ThreadId, stop_reason: Option<&acp_v2::StopReason>) {
+        let Some(open_session) = self.open_sessions.get_mut(&thread_id) else {
+            return;
+        };
+        for prompt in open_session.pending_prompts.drain(..) {
+            let result = match stop_reason {
+                Some(acp_v2::StopReason::Error(_)) => {
+                    prompt.responder.respond_with_error(RpcError::new(
+                        ErrorCode::INTERNAL_ERROR,
+                        "The agent stopped because of an error.",
+                    ))
+                }
+                stop_reason => prompt
+                    .responder
+                    .respond(acp::PromptResponse::new(stop_reason_to_v1(stop_reason))),
+            };
+            result.log_err();
+        }
     }
 
     fn thread_event(
@@ -192,6 +506,24 @@ impl DeviceSessions {
                 if let Some(title) = thread.read(cx).title() {
                     self.send_title(&session_id, title.to_string());
                 }
+                return;
+            }
+            AcpThreadEvent::MessageQueueUpdated => {
+                self.send_message_queue(thread_id, cx);
+                return;
+            }
+            AcpThreadEvent::ToolAuthorizationRequested(request_id) => {
+                self.ask_for_permission(thread_id, *request_id, cx);
+                return;
+            }
+            // Every screen sees the same requests. Whichever answered, or if the agent took the
+            // request back, the others stop showing it.
+            AcpThreadEvent::ToolAuthorizationReceived(request_id) => {
+                self.withdraw_permission(thread_id, *request_id);
+                return;
+            }
+            AcpThreadEvent::Stopped { stop_reason, .. } => {
+                self.turn_ended(thread_id, stop_reason.as_ref());
                 return;
             }
             _ => return,
@@ -261,6 +593,23 @@ impl DeviceSessions {
             .collect::<Vec<_>>();
         files.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(files)
+    }
+}
+
+fn not_open_error() -> RpcError {
+    RpcError::new(
+        ErrorCode::RESOURCE_NOT_FOUND,
+        "Load this Thread with session/load first.",
+    )
+}
+
+fn stop_reason_to_v1(stop_reason: Option<&acp_v2::StopReason>) -> acp::StopReason {
+    match stop_reason {
+        Some(acp_v2::StopReason::MaxTokens) => acp::StopReason::MaxTokens,
+        Some(acp_v2::StopReason::MaxTurnRequests) => acp::StopReason::MaxTurnRequests,
+        Some(acp_v2::StopReason::Refusal) => acp::StopReason::Refusal,
+        Some(acp_v2::StopReason::Cancelled) => acp::StopReason::Cancelled,
+        _ => acp::StopReason::EndTurn,
     }
 }
 
