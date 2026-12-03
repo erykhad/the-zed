@@ -683,6 +683,91 @@ mod tests {
         });
     }
 
+    fn enqueue(thread: &Entity<AcpThread>, text: &str, cx: &mut TestAppContext) {
+        thread.update(cx, |thread, cx| {
+            thread.update_message_queue(cx, |queue| queue.enqueue(vec![text.into()], Vec::new()))
+        });
+        cx.run_until_parked();
+    }
+
+    fn sent_messages(thread: &Entity<AcpThread>, cx: &TestAppContext) -> Vec<String> {
+        thread.read_with(cx, |thread, _| {
+            thread
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    acp_thread::AgentThreadEntry::UserMessage(message) => Some(
+                        message
+                            .content
+                            .source_blocks()
+                            .iter()
+                            .filter_map(|block| match block {
+                                acp_v2::ContentBlock::Text(text) => Some(text.text.clone()),
+                                _ => None,
+                            })
+                            .collect::<String>(),
+                    ),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn shown_queue(project_window: &ProjectWindow, thread_id: ThreadId) -> usize {
+        project_window
+            .panel
+            .read_with(&project_window.cx, |panel, cx| {
+                let thread_view = panel
+                    .conversation_view_for_id(&thread_id, cx)
+                    .and_then(|conversation_view| conversation_view.read(cx).root_thread_view())
+                    .expect("the panel should show the Thread");
+                let thread_view = thread_view.read(cx);
+                thread_view
+                    .message_queue(cx)
+                    .iter()
+                    .filter(|entry| thread_view.queued_message_editor(entry.id).is_some())
+                    .count()
+            })
+    }
+
+    #[gpui::test]
+    async fn test_queued_messages_outlive_the_window_and_go_out_in_order(cx: &mut TestAppContext) {
+        let (app_state, _) = init(cx).await;
+        set_keep_alive(true, cx);
+        let mut project_window = open_project_window(&app_state, cx).await;
+        let connection = StubAgentConnection::new();
+        let (thread_id, thread) = start_external_agent_thread(&mut project_window, &connection);
+        enqueue(&thread, "second", cx);
+        enqueue(&thread, "third", cx);
+        assert_eq!(
+            shown_queue(&project_window, thread_id),
+            2,
+            "the panel should show messages queued on the Thread"
+        );
+
+        close_window(project_window, cx);
+        end_turn(&connection, &thread, cx);
+        assert_eq!(
+            sent_messages(&thread, cx),
+            ["Hello", "second"],
+            "the Thread should send the next queued message with no view"
+        );
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(thread.status(), ThreadStatus::Generating);
+        });
+
+        let reopened = open_project_window(&app_state, cx).await;
+        assert_eq!(
+            shown_queue(&reopened, thread_id),
+            1,
+            "the reopened panel should show the rest of the queue"
+        );
+
+        end_turn(&connection, &thread, cx);
+        assert_eq!(sent_messages(&thread, cx), ["Hello", "second", "third"]);
+        assert_eq!(shown_queue(&reopened, thread_id), 0);
+    }
+
     #[gpui::test]
     async fn test_quit_saves_and_stops_held_threads(cx: &mut TestAppContext) {
         let (app_state, _) = init(cx).await;
