@@ -5,7 +5,7 @@ use acp_thread::{
     PermissionPattern, PermissionRequest, PermissionRequestId, ProtocolErrorInfo, RetryStatus,
     SelectedPermissionOutcome, ThreadStatus, ToolCall, ToolCallContent, ToolCallStatus,
 };
-use acp_thread::{AgentConnection, Plan, PlanContent};
+use acp_thread::{AgentConnection, MessageQueue, Plan, PlanContent};
 use action_log::{ActionLog, DiffStats};
 use agent::{NoModelConfiguredError, ThreadStore};
 use agent_client_protocol::v2::schema as acp_v2;
@@ -107,11 +107,9 @@ const TOKEN_THRESHOLD: u64 = 250;
 pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis(250);
 
 pub(crate) mod elicitation;
-mod message_queue;
 mod subagent_card;
 mod thread_search_bar;
 mod thread_view;
-pub use message_queue::*;
 pub use thread_view::*;
 
 #[derive(Debug)]
@@ -295,7 +293,7 @@ impl Conversation {
             let session_id = session_id.clone();
             move |this, _thread, event, cx| {
                 match event {
-                    AcpThreadEvent::NoticesUpdated => return,
+                    AcpThreadEvent::NoticesUpdated | AcpThreadEvent::MessageQueueUpdated => return,
                     AcpThreadEvent::ToolAuthorizationRequested(id) => {
                         this.add_permission_request(&session_id, id);
                         cx.notify();
@@ -767,7 +765,8 @@ fn affects_thread_metadata(event: &AcpThreadEvent) -> bool {
         | AcpThreadEvent::SubagentSpawned(_)
         | AcpThreadEvent::SubagentAssociationUpdated
         | AcpThreadEvent::NoticesUpdated
-        | AcpThreadEvent::PromptUpdated => false,
+        | AcpThreadEvent::PromptUpdated
+        | AcpThreadEvent::MessageQueueUpdated => false,
     }
 }
 
@@ -1744,6 +1743,8 @@ impl ConversationView {
 
         let subscriptions = vec![
             cx.subscribe_in(&thread, window, Self::handle_thread_event),
+            // This view sends the queued messages when a turn ends, so the Thread doesn't.
+            thread.read(cx).drive_message_queue(),
             cx.observe(&action_log, |_, _, cx| cx.notify()),
         ];
 
@@ -1843,7 +1844,7 @@ impl ConversationView {
                 connected.auth_state = auth_state;
                 if let Some(view) = connected.active_view() {
                     view.update(cx, |view, cx| {
-                        view.message_queue.pause();
+                        view.update_message_queue(cx, MessageQueue::pause);
                         cx.notify();
                     });
                 }
@@ -1997,9 +1998,10 @@ impl ConversationView {
         self.root_thread_view().is_some_and(|active| {
             active.update(cx, |active, cx| {
                 let is_first_editor_focused = active
-                    .message_queue
-                    .first()
-                    .is_some_and(|entry| entry.editor.focus_handle(cx).is_focused(window));
+                    .message_queue(cx)
+                    .first_id()
+                    .and_then(|id| active.queued_message_editor(id))
+                    .is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
                 active.send_queued_message_after_generation_stopped(
                     is_first_editor_focused,
                     window,
@@ -2178,8 +2180,8 @@ impl ConversationView {
                     && thread.read(cx).uses_reported_activity()
                 {
                     if let Some(active) = self.thread_view(&session_id) {
+                        // The Thread pauses its queue itself.
                         active.update(cx, |active, cx| {
-                            active.message_queue.pause();
                             active
                                 .handle_thread_error(anyhow::Error::new(MaxOutputTokensError), cx);
                         });
@@ -2198,7 +2200,6 @@ impl ConversationView {
                 {
                     if let Some(active) = self.thread_view(&session_id) {
                         active.update(cx, |active, cx| {
-                            active.message_queue.pause();
                             active.handle_thread_error(ThreadError::Refusal, cx);
                         });
                     }
@@ -2230,7 +2231,6 @@ impl ConversationView {
                                 ThreadError::from(error)
                             });
                         active.update(cx, |active, cx| {
-                            active.message_queue.pause();
                             active.handle_thread_error(error, cx);
                         });
                     }
@@ -2404,6 +2404,14 @@ impl ConversationView {
                     self.schedule_draft_prompt_persist(cx);
                 }
                 cx.notify();
+            }
+            AcpThreadEvent::MessageQueueUpdated => {
+                if let Some(thread_view) = self.thread_view(&session_id) {
+                    thread_view.update(cx, |thread_view, cx| {
+                        thread_view.sync_queued_message_editors(window, cx);
+                        cx.notify();
+                    });
+                }
             }
         }
         cx.notify();
@@ -5278,7 +5286,8 @@ pub(crate) mod tests {
             view.interrupt_and_send(window, cx);
             assert_eq!(view.thread.read(cx).status(), ThreadStatus::Generating);
             assert!(
-                view.message_queue.on_generation_stopped(false).is_some(),
+                view.update_message_queue(cx, |queue| queue.on_generation_stopped(false))
+                    .is_some(),
                 "rejecting the protected draft must not pause the ongoing turn's queue"
             );
             view.thread.update(cx, |thread, cx| {
@@ -5311,29 +5320,32 @@ pub(crate) mod tests {
         );
         let (queued_id, queued_editor) = thread_view.update_in(cx, |view, window, cx| {
             view.add_to_queue(source.clone(), vec![], window, cx);
-            let queued_id = view.message_queue.last_id().expect("queued source");
+            let queued_id = view.message_queue(cx).last_id().expect("queued source");
             assert!(!view.move_queued_message_to_main_editor(queued_id, None, None, window, cx,));
             let entry = view
-                .message_queue
+                .message_queue(cx)
                 .entry_by_id(queued_id)
                 .expect("source retained");
             assert_eq!(entry.content, source);
+            let queued_editor = view
+                .queued_message_editor(queued_id)
+                .expect("queued source editor")
+                .clone();
             assert!(
-                entry
-                    .editor
+                queued_editor
                     .read(cx)
                     .text(cx)
                     .contains("Unsupported message content")
             );
             assert!(view.message_editor.read(cx).is_empty(cx));
             assert!(view.thread.read(cx).draft_prompt().is_none());
-            (queued_id, entry.editor.clone())
+            (queued_id, queued_editor)
         });
         queued_editor.update(cx, |_, cx| cx.emit(MessageEditorEvent::LostFocus));
         cx.run_until_parked();
         thread_view.read_with(cx, |view, cx| {
             assert_eq!(
-                view.message_queue
+                view.message_queue(cx)
                     .entry_by_id(queued_id)
                     .expect("queued source")
                     .content,
@@ -5720,7 +5732,7 @@ pub(crate) mod tests {
             cx.run_until_parked();
 
             background_thread.read_with(cx, |view, cx| {
-                assert_eq!(view.message_queue.len(), remaining);
+                assert_eq!(view.message_queue(cx).len(), remaining);
                 assert_eq!(view.thread.read(cx).status(), ThreadStatus::Generating);
             });
             foreground_editor.update_in(cx, |editor, window, cx| {
@@ -5749,15 +5761,17 @@ pub(crate) mod tests {
             let thread_view = active_thread(&conversation, cx);
             thread_view.update_in(cx, |view, window, cx| {
                 view.add_to_queue(vec!["queued".into()], vec![], window, cx);
-                let entry = view.message_queue.first().expect("queued message");
-                let id = entry.id;
-                entry.editor.focus_handle(cx).focus(window, cx);
+                let id = view.message_queue(cx).first_id().expect("queued message");
+                view.queued_message_editor(id)
+                    .expect("queued message editor")
+                    .focus_handle(cx)
+                    .focus(window, cx);
                 if send_now {
                     view.send_queued_message_now(id, window, cx);
                 } else {
                     view.send(window, cx);
                 }
-                assert!(view.message_queue.is_empty());
+                assert!(view.message_queue(cx).is_empty());
                 assert!(view.message_editor.focus_handle(cx).is_focused(window));
             });
             cx.run_until_parked();
@@ -5793,41 +5807,42 @@ pub(crate) mod tests {
                 window,
                 cx,
             );
-            thread.message_queue.first_id().unwrap()
+            thread.message_queue(cx).first_id().unwrap()
         });
         cx.run_until_parked();
 
         // Default: steering is off, so the message waits for end-of-generation
         // rather than interrupting the agent at the next boundary.
-        active_thread(&conversation_view, cx).read_with(cx, |thread, _cx| {
+        active_thread(&conversation_view, cx).read_with(cx, |thread, cx| {
             assert!(
-                !thread.message_queue.front_wants_steer(),
+                !thread.message_queue(cx).front_wants_steer(),
                 "steering should default off"
             );
         });
 
         assert!(!native_thread.read_with(cx, |thread, _| thread.end_turn_at_next_boundary()));
         active_thread(&conversation_view, cx).update(cx, |thread, cx| {
-            thread.message_queue.toggle_steer(id);
-            thread.sync_queue_flag_to_native_thread(cx);
+            thread.update_message_queue(cx, |queue| queue.toggle_steer(id));
         });
-        active_thread(&conversation_view, cx).read_with(cx, |thread, _cx| {
+        active_thread(&conversation_view, cx).read_with(cx, |thread, cx| {
             assert!(
-                thread.message_queue.front_wants_steer(),
+                thread.message_queue(cx).front_wants_steer(),
                 "steering should be on after toggling"
             );
         });
         assert!(native_thread.read_with(cx, |thread, _| thread.end_turn_at_next_boundary()));
         active_thread(&conversation_view, cx).update(cx, |view, cx| {
-            view.message_queue
-                .entry_by_id_mut(id)
-                .expect("front source")
-                .content = vec![acp_v2::ContentBlock::Other(acp_v2::OtherContentBlock::new(
-                "_future",
-                Default::default(),
-            ))];
-            view.sync_queue_flag_to_native_thread(cx);
-            assert!(view.message_queue.front_wants_steer());
+            view.update_message_queue(cx, |queue| {
+                queue.set_content(
+                    id,
+                    vec![acp_v2::ContentBlock::Other(acp_v2::OtherContentBlock::new(
+                        "_future",
+                        Default::default(),
+                    ))],
+                    Vec::new(),
+                )
+            });
+            assert!(view.message_queue(cx).front_wants_steer());
         });
         assert!(!native_thread.read_with(cx, |thread, _| thread.end_turn_at_next_boundary()));
     }
@@ -5884,7 +5899,7 @@ pub(crate) mod tests {
 
         assert!(cx.debug_bounds(copy_selector).is_some());
         thread_view.read_with(cx, |view, cx| {
-            assert_eq!(view.message_queue.len(), 1);
+            assert_eq!(view.message_queue(cx).len(), 1);
             assert!(view.turn_fields.turn_started_at.is_some());
             assert!(matches!(
                 view.thread
@@ -5915,7 +5930,7 @@ pub(crate) mod tests {
                 Some(acp_thread::SubmissionState::Accepted { echoed: true, .. })
             ));
             assert_eq!(view.thread.read(cx).entries().len(), 1);
-            assert_eq!(view.message_queue.len(), 1);
+            assert_eq!(view.message_queue(cx).len(), 1);
             assert!(view.turn_fields.turn_started_at.is_some());
         });
 
@@ -5929,9 +5944,9 @@ pub(crate) mod tests {
                 .expect("idle state update");
         });
         cx.run_until_parked();
-        thread_view.read_with(cx, |view, _| {
+        thread_view.read_with(cx, |view, cx| {
             assert!(view.turn_fields.turn_started_at.is_none());
-            assert_eq!(view.message_queue.len(), 0);
+            assert_eq!(view.message_queue(cx).len(), 0);
         });
         finish_queued
             .send(Ok(acp_v2::PromptResponse::new("queued-echo")))
@@ -5984,7 +5999,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
         view.read_with(cx, |view, cx| {
             assert_eq!(view.thread.read(cx).status(), ThreadStatus::Unconfirmed);
-            assert_eq!(view.message_queue.len(), 1);
+            assert_eq!(view.message_queue(cx).len(), 1);
             assert!(view.thread_error.is_none());
             assert!(view.turn_fields.turn_started_at.is_none());
             assert!(view.turn_fields.last_turn_duration.is_none());
@@ -6020,7 +6035,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("activity-unconfirmed").is_none());
         view.read_with(cx, |view, cx| {
-            assert!(view.message_queue.is_empty());
+            assert!(view.message_queue(cx).is_empty());
             assert_eq!(view.thread.read(cx).activity_generation(), 0);
             assert!(view.turn_fields.last_turn_duration.is_none());
         });
@@ -6512,8 +6527,8 @@ pub(crate) mod tests {
             thread_view.read_with(cx, |view, cx| {
                 assert_eq!(view.thread, thread);
                 assert_eq!(view.message_editor.read(cx).text(cx), "newer draft");
-                assert_eq!(view.message_queue.len(), 1);
-                assert!(view.message_queue.auto_send_candidate(false).is_none());
+                assert_eq!(view.message_queue(cx).len(), 1);
+                assert!(view.message_queue(cx).auto_send_candidate(false).is_none());
                 assert!(view.thread_error.is_none());
             });
             thread.read_with(cx, |thread, _| {
@@ -6794,7 +6809,7 @@ pub(crate) mod tests {
             let queued = thread_view.update_in(cx, |view, window, cx| {
                 view.add_to_queue(vec!["first queued".into()], vec![], window, cx);
                 view.add_to_queue(vec!["second queued".into()], vec![], window, cx);
-                view.message_queue
+                view.message_queue(cx)
                     .iter()
                     .map(|entry| (entry.id, entry.content.clone()))
                     .collect::<Vec<_>>()
@@ -6804,7 +6819,7 @@ pub(crate) mod tests {
                 "stop" => view.cancel_generation(cx),
                 "interrupt" => view.interrupt_and_send(window, cx),
                 "queued" => {
-                    let id = view.message_queue.last_id().expect("queued message");
+                    let id = view.message_queue(cx).last_id().expect("queued message");
                     view.send_queued_message_now(id, window, cx);
                 }
                 _ => unreachable!(),
@@ -6825,7 +6840,7 @@ pub(crate) mod tests {
             thread_view.update_in(cx, |view, window, cx| {
                 assert!(view.thread_error.is_some());
                 assert_eq!(
-                    view.message_queue
+                    view.message_queue(cx)
                         .iter()
                         .map(|entry| (entry.id, entry.content.clone()))
                         .collect::<Vec<_>>(),
@@ -6877,8 +6892,8 @@ pub(crate) mod tests {
                 .expect("running B");
         });
         cx.run_until_parked();
-        thread_view.read_with(cx, |view, _| {
-            assert_eq!(view.message_queue.len(), 1);
+        thread_view.read_with(cx, |view, cx| {
+            assert_eq!(view.message_queue(cx).len(), 1);
             assert!(view.should_be_following);
         });
         assert!(thread.read_with(cx, |thread, _| thread.activity_generation() > generation_a));
@@ -6910,7 +6925,7 @@ pub(crate) mod tests {
                 view.thread_error,
                 Some(ThreadError::MaxOutputTokens)
             ));
-            assert_eq!(view.message_queue.len(), 1);
+            assert_eq!(view.message_queue(cx).len(), 1);
             assert!(!view.should_be_following);
             assert!(view.turn_fields.turn_started_at.is_none());
             assert!(view.turn_fields._turn_timer_task.is_none());
@@ -6939,7 +6954,7 @@ pub(crate) mod tests {
                 view.thread_error,
                 Some(ThreadError::MaxOutputTokens)
             ));
-            assert_eq!(view.message_queue.len(), 1);
+            assert_eq!(view.message_queue(cx).len(), 1);
             assert!(view.turn_fields.turn_started_at.is_none());
             assert!(view.turn_fields._turn_timer_task.is_none());
             assert_eq!(
@@ -6991,7 +7006,7 @@ pub(crate) mod tests {
                 .expect("failed local work");
         });
         cx.run_until_parked();
-        thread_view.read_with(cx, |view, _| {
+        thread_view.read_with(cx, |view, cx| {
             let Some(ThreadError::NoCredentials { provider }) = &view.thread_error else {
                 panic!("local provider error classification should be retained");
             };
@@ -6999,8 +7014,8 @@ pub(crate) mod tests {
                 provider.to_string(),
                 language_model::ANTHROPIC_PROVIDER_NAME.to_string()
             );
-            assert_eq!(view.message_queue.len(), 1);
-            assert!(view.message_queue.auto_send_candidate(false).is_none());
+            assert_eq!(view.message_queue(cx).len(), 1);
+            assert!(view.message_queue(cx).auto_send_candidate(false).is_none());
         });
         for (details, expected_message) in [
             (
@@ -7046,8 +7061,8 @@ pub(crate) mod tests {
                     }
                     error => panic!("unexpected error: {error:?}"),
                 }
-                assert_eq!(view.message_queue.len(), 1);
-                assert!(view.message_queue.auto_send_candidate(false).is_none());
+                assert_eq!(view.message_queue(cx).len(), 1);
+                assert!(view.message_queue(cx).auto_send_candidate(false).is_none());
                 assert!(view.turn_fields.turn_started_at.is_none());
                 let thread = view.thread.read(cx);
                 assert!(thread.had_error());
@@ -7120,16 +7135,16 @@ pub(crate) mod tests {
             });
         });
         cx.run_until_parked();
-        child_view.read_with(cx, |view, _| {
+        child_view.read_with(cx, |view, cx| {
             assert!(matches!(
                 view.thread_error,
                 Some(ThreadError::MaxOutputTokens)
             ));
-            assert!(view.message_queue.auto_send_candidate(false).is_none());
+            assert!(view.message_queue(cx).auto_send_candidate(false).is_none());
         });
-        root_view.read_with(cx, |view, _| {
+        root_view.read_with(cx, |view, cx| {
             assert!(view.thread_error.is_none());
-            assert!(view.message_queue.auto_send_candidate(false).is_some());
+            assert!(view.message_queue(cx).auto_send_candidate(false).is_some());
         });
     }
 
@@ -7268,22 +7283,22 @@ pub(crate) mod tests {
             ))];
             view.add_to_queue(source.clone(), vec![], window, cx);
             let id = view
-                .message_queue
+                .message_queue(cx)
                 .first_id()
                 .expect("unsupported queued source");
             let latest = view.thread.read(cx).latest_submission_id();
             view.send_queued_message_now(id, window, cx);
             assert_eq!(
-                view.message_queue
+                view.message_queue(cx)
                     .entry_by_id(id)
                     .expect("source retained")
                     .content,
                 source
             );
-            assert!(view.message_queue.can_fast_track());
+            assert!(view.message_queue(cx).can_fast_track());
             view.send(window, cx);
             assert_eq!(
-                view.message_queue
+                view.message_queue(cx)
                     .entry_by_id(id)
                     .expect("fast-track source retained")
                     .content,
@@ -7291,7 +7306,7 @@ pub(crate) mod tests {
             );
             assert!(!view.send_queued_message_after_generation_stopped(false, window, cx));
             assert_eq!(
-                view.message_queue
+                view.message_queue(cx)
                     .entry_by_id(id)
                     .expect("automatic source retained")
                     .content,
@@ -7320,7 +7335,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
 
         let queue_len = active_thread(&conversation_view, cx)
-            .read_with(cx, |thread, _cx| thread.message_queue.len());
+            .read_with(cx, |thread, cx| thread.message_queue(cx).len());
         assert_eq!(queue_len, 1, "stopping must not send the queued message");
 
         // User sends a new message, which should resume queue auto-processing.
@@ -7347,7 +7362,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
 
         let queue_len = active_thread(&conversation_view, cx)
-            .read_with(cx, |thread, _cx| thread.message_queue.len());
+            .read_with(cx, |thread, cx| thread.message_queue(cx).len());
         assert_eq!(
             queue_len, 0,
             "queued message should be auto-sent after the user re-engages"
@@ -8854,10 +8869,12 @@ pub(crate) mod tests {
             current_view.read_with(cx, |view, cx| {
                 assert_eq!(view.message_editor.read(cx).text(cx), "keep this draft");
                 assert!(view.thread_error.is_none());
-                assert_eq!(view.message_queue.len(), 1);
+                assert_eq!(view.message_queue(cx).len(), 1);
                 assert_eq!(
-                    serde_json::to_value(&view.message_queue.first().expect("saved queue").content)
-                        .expect("queue"),
+                    serde_json::to_value(
+                        &view.message_queue(cx).first().expect("saved queue").content
+                    )
+                    .expect("queue"),
                     serde_json::to_value(&queued).expect("original queue"),
                 );
             });
@@ -8904,7 +8921,7 @@ pub(crate) mod tests {
                 serde_json::to_value(&queued).expect("original source"),
             );
             assert_eq!(view.thread.read(cx).recoverable_submissions().count(), 0);
-            assert_eq!(view.message_queue.len(), 1);
+            assert_eq!(view.message_queue(cx).len(), 1);
         });
         conversation_view.read_with(cx, |view, _| assert_eq!(view.saved_submissions.len(), 2));
         let discard = cx
@@ -8916,7 +8933,7 @@ pub(crate) mod tests {
         assert!(cx.debug_bounds("copy-saved-agent-input").is_none());
         active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
             assert_eq!(
-                view.message_queue.len(),
+                view.message_queue(cx).len(),
                 1,
                 "discarding copies leaves the restored queue alone"
             );
@@ -8974,7 +8991,7 @@ pub(crate) mod tests {
                 });
                 current_view.read_with(cx, |view, cx| {
                     assert_eq!(
-                        view.message_queue.len(),
+                        view.message_queue(cx).len(),
                         1,
                         "previous owner events must not drain the current queue"
                     );
@@ -8989,8 +9006,8 @@ pub(crate) mod tests {
 
             current_thread.update(cx, |_, cx| cx.emit(AcpThreadEvent::ActivityConfirmedIdle));
             cx.run_until_parked();
-            current_view.read_with(cx, |view, _| {
-                assert!(view.message_queue.is_empty());
+            current_view.read_with(cx, |view, cx| {
+                assert!(view.message_queue(cx).is_empty());
                 assert!(view.current_submission.is_some());
             });
             current_thread.update(cx, |_, cx| {
@@ -21247,7 +21264,7 @@ pub(crate) mod tests {
             // Main editor must be empty for this path — it is by default, but
             // assert to make the precondition explicit.
             assert!(thread.message_editor.read(cx).is_empty(cx));
-            let id = thread.message_queue.first_id().unwrap();
+            let id = thread.message_queue(cx).first_id().unwrap();
             thread.move_queued_message_to_main_editor(id, None, None, window, cx);
         });
 
@@ -21255,7 +21272,7 @@ pub(crate) mod tests {
 
         // Queue should now be empty.
         let queue_len = active_thread(&conversation_view, cx)
-            .read_with(cx, |thread, _cx| thread.message_queue.len());
+            .read_with(cx, |thread, cx| thread.message_queue(cx).len());
         assert_eq!(queue_len, 0, "Queue should be empty after move");
 
         // Main editor should contain the queued message text.
@@ -21294,7 +21311,7 @@ pub(crate) mod tests {
                 window,
                 cx,
             );
-            let id = thread.message_queue.first_id().unwrap();
+            let id = thread.message_queue(cx).first_id().unwrap();
             thread.move_queued_message_to_main_editor(id, None, None, window, cx);
         });
 
@@ -21302,7 +21319,7 @@ pub(crate) mod tests {
 
         // Queue should now be empty.
         let queue_len = active_thread(&conversation_view, cx)
-            .read_with(cx, |thread, _cx| thread.message_queue.len());
+            .read_with(cx, |thread, cx| thread.message_queue(cx).len());
         assert_eq!(queue_len, 0, "Queue should be empty after move");
 
         // Main editor should contain existing content + separator + queued content.
@@ -21350,7 +21367,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
 
         let queue_len = active_thread(&conversation_view, cx)
-            .read_with(cx, |thread, _cx| thread.message_queue.len());
+            .read_with(cx, |thread, cx| thread.message_queue(cx).len());
         assert_eq!(
             queue_len, 1,
             "Up arrow should pull the last queued message out of the queue"
@@ -21368,7 +21385,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
 
         let queue_len = active_thread(&conversation_view, cx)
-            .read_with(cx, |thread, _cx| thread.message_queue.len());
+            .read_with(cx, |thread, cx| thread.message_queue(cx).len());
         assert_eq!(queue_len, 1, "Queue should be untouched");
         let text = editor.update(cx, |editor, cx| editor.text(cx));
         assert_eq!(text, "second queued");
@@ -21388,7 +21405,7 @@ pub(crate) mod tests {
         .await;
 
         let queue_len = active_thread(&conversation_view, cx)
-            .read_with(cx, |thread, _cx| thread.message_queue.len());
+            .read_with(cx, |thread, cx| thread.message_queue(cx).len());
         assert_eq!(queue_len, 0);
 
         let text = message_editor(&conversation_view, cx).update(cx, |editor, cx| editor.text(cx));
@@ -21425,7 +21442,7 @@ pub(crate) mod tests {
             paste_into_queued_message(cx, image_clipboard.clone(), capabilities_receiver).await;
 
         let queue_len = active_thread(&conversation_view, cx)
-            .read_with(cx, |thread, _cx| thread.message_queue.len());
+            .read_with(cx, |thread, cx| thread.message_queue(cx).len());
         assert_eq!(queue_len, 0);
 
         let text = message_editor(&conversation_view, cx).update(cx, |editor, cx| editor.text(cx));
@@ -21540,11 +21557,12 @@ pub(crate) mod tests {
         conversation_view.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
 
-        let queued_editor = active_thread(&conversation_view, cx).read_with(cx, |thread, _cx| {
+        let queued_editor = active_thread(&conversation_view, cx).read_with(cx, |thread, cx| {
             thread
-                .message_queue
-                .first()
-                .map(|entry| entry.editor.clone())
+                .message_queue(cx)
+                .first_id()
+                .and_then(|id| thread.queued_message_editor(id))
+                .cloned()
                 .expect("queued message editor not created")
         });
 

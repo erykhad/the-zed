@@ -64,3 +64,28 @@ mod tests {
         Ok(())
     }
 }
+
+/// Returns the name of the leading built-in (native-category) slash command —
+/// e.g. `compact` for `/compact` or `/compact summarize the API work` — whether
+/// or not the user typed any trailing text after it. Built-in commands ignore
+/// trailing arguments, so the caller sends the bare command and queues any
+/// remainder rather than discarding it. Commands from MCP servers and ACP
+/// agents are excluded: their trailing text is a real argument the agent
+/// consumes.
+///
+/// Native commands run a turn that produces its own thread entry, so the typed
+/// command is never echoed as a user message.
+pub fn leading_native_command(
+    text: &str,
+    available_commands: &[acp_v2::AvailableCommand],
+) -> Option<String> {
+    let rest = text.trim_start().strip_prefix('/')?;
+    let name_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let name = &rest[..name_end];
+    let is_native = available_commands.iter().any(|command| {
+        command.name() == name
+            && crate::command_category_from_meta(command.meta())
+                == Some(crate::CommandCategory::Native)
+    });
+    is_native.then(|| name.to_string())
+}
