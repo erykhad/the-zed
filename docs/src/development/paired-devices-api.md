@@ -20,20 +20,38 @@ The Pair a Device dialog shows a QR code that holds one JSON object:
   "tailnet_ipv4": "100.101.102.103",
   "magic_dns_name": "studio.tail1234.ts.net",
   "port": 43210,
-  "pairing_code": "3q2-7wEXAMPLEcodeAAAAA"
+  "pairing_code": "3q2-7wEXAMPLEcodeAAAAA",
+  "tailscale_auth_key": "tskey-auth-kEXAMPLECNTRL-EXAMPLEsecret"
 }
 ```
 
-| Field            | Type             | Meaning                                                                                    |
-| ---------------- | ---------------- | ------------------------------------------------------------------------------------------ |
-| `version`        | number           | Payload version. Refuse versions you don't know. This page describes version 1.            |
-| `host_name`      | string           | The computer's name on the tailnet. Show it to the user.                                   |
-| `tailnet_ipv4`   | string           | The Host's Tailscale IPv4 address. Connect to this.                                        |
-| `magic_dns_name` | string or `null` | The Host's MagicDNS name, without a trailing dot. `null` when the tailnet has no MagicDNS. |
-| `port`           | number           | The port the Host listens on.                                                              |
-| `pairing_code`   | string           | A one-time code for the Pairing request.                                                   |
+| Field                | Type             | Meaning                                                                                    |
+| -------------------- | ---------------- | ------------------------------------------------------------------------------------------ |
+| `version`            | number           | Payload version. Refuse versions you don't know. This page describes version 1.            |
+| `host_name`          | string           | The computer's name on the tailnet. Show it to the user.                                   |
+| `tailnet_ipv4`       | string           | The Host's Tailscale IPv4 address. Connect to this.                                        |
+| `magic_dns_name`     | string or `null` | The Host's MagicDNS name, without a trailing dot. `null` when the tailnet has no MagicDNS. |
+| `port`               | number           | The port the Host listens on.                                                              |
+| `pairing_code`       | string           | A one-time code for the Pairing request.                                                   |
+| `tailscale_auth_key` | string           | A Tailscale auth key that adds the phone to the Host's tailnet.                            |
 
 A pairing code works once, for 10 minutes, and only while the dialog that shows it is open.
+
+### Joining the tailnet
+
+The phone joins the Host's tailnet itself, with TailscaleKit embedded in the app, so it doesn't need the Tailscale app (`docs/adr/0003-host-reachable-only-over-the-tailnet.md`). Join with `tailscale_auth_key` before sending the Pairing request, and send the request through the tailnet: the Host looks up which Tailscale device the request came from and records it, so that Revoke can remove the phone from the tailnet.
+
+The key:
+
+- works once,
+- is approved in advance, so the phone joins without an admin's approval,
+- tags the phone `tag:zed-paired-device`, which the user's tailnet policy lets reach only the Host's port,
+- isn't ephemeral, so the phone stays on the tailnet while it's offline,
+- expires after 10 minutes, like the pairing code. If Tailscale refuses that expiry, it expires after a day instead.
+
+The Host deletes the key when the Pair a Device dialog closes, whether or not it was used. A phone that already joined stays on the tailnet. Keep the phone's Tailscale state for later connections; don't join again with the key.
+
+On iOS 17 and later, iOS blocks plain connections to bare IP addresses such as `tailnet_ipv4`. Opt out with `NSAllowsLocalNetworking`, or connect through TailscaleKit's own dialer.
 
 ## Pairing request
 

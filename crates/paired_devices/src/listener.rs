@@ -13,7 +13,11 @@ use smol::{
     future::FutureExt as _,
     net::{TcpListener, TcpStream},
 };
-use std::{io, net::SocketAddr, time::Duration};
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 
 use crate::{
     host::Host,
@@ -52,8 +56,8 @@ pub(crate) fn listen(address: SocketAddr, cx: &mut Context<Host>) -> Task<()> {
         log::info!("Listening for Paired Devices on {local_address}");
 
         loop {
-            let stream = match listener.accept().await {
-                Ok((stream, _peer_address)) => stream,
+            let (stream, peer_address) = match listener.accept().await {
+                Ok(accepted) => accepted,
                 Err(error) => {
                     host.update(cx, |host, cx| {
                         host.listener_failed(local_address, error.to_string(), cx)
@@ -65,7 +69,7 @@ pub(crate) fn listen(address: SocketAddr, cx: &mut Context<Host>) -> Task<()> {
             cx.spawn({
                 let host = host.clone();
                 async move |cx| {
-                    if let Err(error) = handle_stream(stream, host, cx).await {
+                    if let Err(error) = handle_stream(stream, peer_address.ip(), host, cx).await {
                         log::debug!("Paired Devices request failed: {error:#}");
                     }
                 }
@@ -102,6 +106,7 @@ impl RequestHead {
 
 async fn handle_stream(
     mut stream: TcpStream,
+    peer_address: IpAddr,
     host: WeakEntity<Host>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
@@ -123,7 +128,7 @@ async fn handle_stream(
     };
 
     match (head.method.as_str(), head.path.as_str()) {
-        ("POST", PAIR_PATH) => handle_pairing(stream, head, host, cx).await,
+        ("POST", PAIR_PATH) => handle_pairing(stream, head, peer_address, host, cx).await,
         ("GET", CONNECT_PATH) => handle_connection(stream, head, host, cx).await,
         (_, PAIR_PATH | CONNECT_PATH) => {
             write_error(
@@ -187,6 +192,7 @@ async fn read_head(stream: &mut TcpStream) -> Result<RequestHead> {
 async fn handle_pairing(
     mut stream: TcpStream,
     head: RequestHead,
+    peer_address: IpAddr,
     host: WeakEntity<Host>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
@@ -246,7 +252,9 @@ async fn handle_pairing(
         }
     };
 
-    let pairing = host.update(cx, |host, cx| host.pair(request, cx))?;
+    let pairing = host.update(cx, |host, cx| {
+        host.pair_from(request, Some(peer_address), cx)
+    })?;
     match pairing.await {
         Ok(response) => write_json(&mut stream, 200, &serde_json::to_value(response)?).await,
         Err(error) => {

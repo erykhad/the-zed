@@ -1817,7 +1817,10 @@ impl SettingsWindow {
         if let Some(paired_devices_host) = paired_devices::Host::global(cx) {
             cx.observe(&paired_devices_host, |_, _, cx| cx.notify())
                 .detach();
-            paired_devices_host.update(cx, |host, cx| host.refresh_tailscale_status(cx));
+            paired_devices_host.update(cx, |host, cx| {
+                host.refresh_tailscale_status(cx);
+                host.load_tailscale_setup(cx);
+            });
         }
 
         cx.on_window_closed(|cx, _window_id| {

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{fmt, net::Ipv4Addr, time::Duration, time::Instant};
 
-use crate::host::PairedDevice;
+use crate::{host::PairedDevice, tailscale_admin::AuthKey};
 
 /// The version of [`PairingPayload`]. The mobile app refuses payloads with a
 /// version it doesn't know.
@@ -28,6 +28,9 @@ pub struct PairingPayload {
     pub magic_dns_name: Option<String>,
     pub port: u16,
     pub pairing_code: String,
+    /// A single-use key that adds the phone to the tailnet, so that it
+    /// doesn't need the Tailscale app.
+    pub tailscale_auth_key: String,
 }
 
 /// The body of a Pairing request.
@@ -132,6 +135,16 @@ pub enum PairingState {
     Failed(SharedString),
 }
 
+/// The tailnet auth key of a Pairing session.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AuthKeyState {
+    Creating,
+    /// Tailscale admin access isn't set up, so Zed can't create a key.
+    NotSetUp,
+    Ready(AuthKey),
+    Failed(SharedString),
+}
+
 #[derive(Clone, Debug)]
 pub enum PairingEvent {
     Paired(PairedDevice),
@@ -144,6 +157,10 @@ pub struct PairingSession {
     code: String,
     expires_at: Instant,
     state: PairingState,
+    auth_key: AuthKeyState,
+    /// Bumped whenever a new key is requested, so that a key that arrives
+    /// after it was superseded is recognised as unused.
+    auth_key_request: usize,
     _expiry: Task<()>,
 }
 
@@ -156,6 +173,8 @@ impl PairingSession {
             code,
             expires_at,
             state: PairingState::Waiting,
+            auth_key: AuthKeyState::Creating,
+            auth_key_request: 0,
             _expiry: expiry,
         }
     }
@@ -181,6 +200,46 @@ impl PairingSession {
 
     pub fn state(&self) -> &PairingState {
         &self.state
+    }
+
+    pub fn auth_key(&self) -> &AuthKeyState {
+        &self.auth_key
+    }
+
+    /// Starts waiting for a new auth key. Returns the request's number and
+    /// the key it replaces, which the caller deletes.
+    pub(crate) fn request_auth_key(&mut self, cx: &mut Context<Self>) -> (usize, Option<AuthKey>) {
+        self.auth_key_request += 1;
+        let replaced = self.take_auth_key();
+        self.auth_key = AuthKeyState::Creating;
+        cx.notify();
+        (self.auth_key_request, replaced)
+    }
+
+    /// Records the outcome of auth key request `request`. Returns false when
+    /// a newer request superseded it, so its key is unused.
+    pub(crate) fn finish_auth_key_request(
+        &mut self,
+        request: usize,
+        auth_key: AuthKeyState,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if request != self.auth_key_request {
+            return false;
+        }
+        self.auth_key = auth_key;
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn take_auth_key(&mut self) -> Option<AuthKey> {
+        match std::mem::replace(&mut self.auth_key, AuthKeyState::Creating) {
+            AuthKeyState::Ready(key) => Some(key),
+            other => {
+                self.auth_key = other;
+                None
+            }
+        }
     }
 
     /// Replaces an expired or failed code with a new one.
