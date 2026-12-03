@@ -98,10 +98,17 @@ pub(crate) fn answer(
 }
 
 pub(crate) fn request_id_string(request_id: PermissionRequestId) -> String {
-    serde_json::to_value(request_id)
-        .ok()
-        .and_then(|value| value.as_str().map(ToString::to_string))
-        .unwrap_or_default()
+    match serde_json::to_value(request_id) {
+        Ok(serde_json::Value::String(request_id)) => request_id,
+        Ok(other) => {
+            log::error!("A permission request ID didn't serialize as a string: {other}");
+            other.to_string()
+        }
+        Err(error) => {
+            log::error!("Couldn't serialize a permission request ID: {error}");
+            String::new()
+        }
+    }
 }
 
 fn device_options(request: &PermissionRequest) -> Vec<DeviceOption> {

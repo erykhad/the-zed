@@ -125,7 +125,7 @@ pub fn tailnet_policy_snippet(host_ipv4: Option<Ipv4Addr>, port: u16) -> String 
 /// A non-success answer from Tailscale's API.
 #[derive(Debug)]
 struct ApiError {
-    action: &'static str,
+    action: ApiAction,
     status: StatusCode,
     body: String,
 }
@@ -133,7 +133,7 @@ struct ApiError {
 impl fmt::Display for ApiError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let body = self.body.trim();
-        if self.action == SIGNING_IN {
+        if self.action == ApiAction::SignIn {
             write!(
                 formatter,
                 "Tailscale rejected the OAuth client. Check its ID and secret"
@@ -151,7 +151,25 @@ impl fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
-const SIGNING_IN: &str = "signing in with the OAuth client";
+/// What the Host asked Tailscale's API to do, for error messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApiAction {
+    SignIn,
+    CreateAuthKey,
+    DeleteAuthKey,
+    DeleteDevice,
+}
+
+impl fmt::Display for ApiAction {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            ApiAction::SignIn => "signing in with the OAuth client",
+            ApiAction::CreateAuthKey => "creating an auth key",
+            ApiAction::DeleteAuthKey => "deleting an auth key",
+            ApiAction::DeleteDevice => "removing a device",
+        })
+    }
+}
 
 pub(crate) async fn create_auth_key(
     http_client: &dyn HttpClient,
@@ -188,7 +206,7 @@ pub(crate) async fn delete_auth_key(
         http_client,
         &token,
         &format!("{API_URL}/tailnet/-/keys/{key_id}"),
-        "deleting an auth key",
+        ApiAction::DeleteAuthKey,
     )
     .await
 }
@@ -204,7 +222,7 @@ pub(crate) async fn delete_device(
         http_client,
         &token,
         &format!("{API_URL}/device/{device_id}"),
-        "removing a device",
+        ApiAction::DeleteDevice,
     )
     .await
 }
@@ -226,7 +244,7 @@ async fn access_token(http_client: &dyn HttpClient, client: &OAuthClient) -> Res
         .header("Content-Type", "application/x-www-form-urlencoded")
         .header("Accept", "application/json")
         .body(AsyncBody::from(body.into_bytes()))?;
-    let body = send(http_client, request, SIGNING_IN).await?;
+    let body = send(http_client, request, ApiAction::SignIn).await?;
     let response: TokenResponse =
         serde_json::from_str(&body).context("reading Tailscale's access token")?;
     Ok(response.access_token)
@@ -264,7 +282,7 @@ async fn request_auth_key(
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
         .body(AsyncBody::from(serde_json::to_vec(&body)?))?;
-    let body = send(http_client, request, "creating an auth key").await?;
+    let body = send(http_client, request, ApiAction::CreateAuthKey).await?;
     let response: KeyResponse =
         serde_json::from_str(&body).context("reading the auth key Tailscale created")?;
     Ok(AuthKey {
@@ -277,7 +295,7 @@ async fn delete(
     http_client: &dyn HttpClient,
     token: &str,
     url: &str,
-    action: &'static str,
+    action: ApiAction,
 ) -> Result<()> {
     let request = Request::builder()
         .method(Method::DELETE)
@@ -302,7 +320,7 @@ async fn delete(
 async fn send(
     http_client: &dyn HttpClient,
     request: Request<AsyncBody>,
-    action: &'static str,
+    action: ApiAction,
 ) -> Result<String> {
     let mut response = http_client
         .send(request)
