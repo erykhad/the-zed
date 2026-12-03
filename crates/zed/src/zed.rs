@@ -6297,6 +6297,7 @@ mod tests {
                 "onboarding",
                 "outline",
                 "outline_panel",
+                "paired_devices",
                 "pane",
                 "picker",
                 "project_bookmarks",
