@@ -1266,7 +1266,6 @@ async fn restore_local_windows(
         });
         let restoring =
             cx.update(|cx| workspace::open_saved_workspace(&saved, app_state.clone(), true, cx));
-        drop(project_created);
         let mut restoring = restoring
             .then({
                 let mut cx = cx.clone();
@@ -1282,10 +1281,13 @@ async fn restore_local_windows(
             })
             .boxed_local()
             .fuse();
+        // `Workspace::new_local` creates its Project only after canonicalizing the paths, so
+        // keep watching for it until the window is restored or the wait ends.
         let restored = futures::select_biased! {
             restored = restoring => Some(restored),
             () = restore_wait => None,
         };
+        drop(project_created);
         match restored {
             Some(Ok(window)) => {
                 window
