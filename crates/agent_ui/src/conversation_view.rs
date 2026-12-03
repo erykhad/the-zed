@@ -7181,7 +7181,7 @@ pub(crate) mod tests {
                         receiver.await?;
                         anyhow::Ok(Some((vec!["second".into()], Vec::new())))
                     });
-                    view.send_content(contents, false, window, cx);
+                    view.send_content(contents, window, cx);
                 });
                 Some(sender)
             } else {

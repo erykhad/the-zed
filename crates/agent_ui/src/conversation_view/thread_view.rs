@@ -12,8 +12,7 @@ use acp_thread::{
     Elicitation, ElicitationEntryId, ElicitationStatus, ForegroundActivity, MessageQueue,
     OutputTokensUpdate, QueueEntry, QueueEntryId, SandboxAuthorizationDetails,
     SandboxFallbackAuthorizationDetails, SandboxNotAppliedReason, SessionMessageSide, SubmissionId,
-    SubmissionResponse, SubmissionState, ToolCallLocation, commands::leading_native_command,
-    decode_path_escapes,
+    SubmissionResponse, SubmissionState, ToolCallLocation, decode_path_escapes,
 };
 use agent::{
     SandboxStatusKey, SandboxStatusRefresh, SkillLoadingIssue, SkillLoadingIssueKind,
@@ -2047,79 +2046,8 @@ impl ThreadView {
             }
         }
 
-        // A built-in command (e.g. `/compact`): run the bare command without
-        // echoing it as a user message, and queue any trailing text the user
-        // typed so it isn't silently dropped.
-        let native_command =
-            leading_native_command(text, self.session_capabilities.read().available_commands());
-        if let Some(command_name) = native_command {
-            cx.emit(AcpThreadViewEvent::Interacted);
-            self.send_command_queueing_remainder(message_editor, command_name, window, cx);
-            return;
-        }
-
         cx.emit(AcpThreadViewEvent::Interacted);
         self.send_impl(message_editor, window, cx)
-    }
-
-    /// Sends a bare `/command` turn and queues everything the user typed after
-    /// it as a follow-up message. The queued remainder auto-processes when the
-    /// command turn stops, so e.g. `/compact do X` compacts and then runs `do X`
-    /// rather than discarding it.
-    fn send_command_queueing_remainder(
-        &mut self,
-        message_editor: Entity<MessageEditor>,
-        command_name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Resolve the editor contents before clearing it: the resolve task
-        // reads the editor lazily, so clearing first would wipe the contents.
-        let contents = self.resolve_message_contents(&message_editor, cx);
-        self.thread_error.take();
-        self.editing_message.take();
-
-        cx.spawn_in(window, async move |this, cx| {
-            let (mut content, tracked_buffers) = contents.await?;
-
-            cx.update(|window, cx| {
-                message_editor.update(cx, |message_editor, cx| {
-                    message_editor.clear(window, cx);
-                });
-            })?;
-
-            // Strip the leading `/command` from the first text block; whatever
-            // remains (including any later mention blocks) becomes the queued
-            // follow-up message.
-            if let Some(acp_v2::ContentBlock::Text(text_content)) = content.first_mut() {
-                text_content.text = strip_leading_command(&text_content.text, &command_name);
-            }
-            if matches!(
-                content.first(),
-                Some(acp_v2::ContentBlock::Text(text)) if text.text.trim().is_empty()
-            ) {
-                content.remove(0);
-            }
-
-            let command_block =
-                acp_v2::ContentBlock::Text(acp_v2::TextContent::new(format!("/{command_name}")));
-
-            this.update_in(cx, |this, window, cx| {
-                // Queue the remainder first, then start the command turn; the
-                // queue auto-processes when the command turn stops.
-                if !content.is_empty() {
-                    this.add_to_queue(content, tracked_buffers, window, cx);
-                }
-                this.send_content(
-                    Task::ready(Ok(Some((vec![command_block], Vec::new())))),
-                    true,
-                    window,
-                    cx,
-                );
-            })?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
     }
 
     pub fn send_impl(
@@ -2160,7 +2088,7 @@ impl ThreadView {
             Ok(Some((contents, tracked_buffers)))
         });
 
-        self.send_content(contents_task, false, window, cx);
+        self.send_content(contents_task, window, cx);
     }
 
     pub fn send_content(
@@ -2168,7 +2096,6 @@ impl ThreadView {
         contents_task: Task<
             anyhow::Result<Option<(Vec<acp_v2::ContentBlock>, Vec<Entity<Buffer>>)>>,
         >,
-        is_native_command: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2259,11 +2186,7 @@ impl ThreadView {
                 });
                 drop(guard);
 
-                if is_native_command {
-                    thread.send_command(contents, cx)
-                } else {
-                    thread.send(contents, cx)
-                }
+                thread.send_message(contents, cx)
             })?;
             let submission_id = send.id;
 
@@ -2790,22 +2713,6 @@ impl ThreadView {
             }
         }
 
-        // A queued message can itself be a built-in command (e.g. the user typed
-        // `/compact` while a turn was generating). Detect that so we run it as a
-        // command turn without echoing it as a user message, matching the
-        // non-queued path.
-        let is_native_command = entry
-            .content
-            .first()
-            .and_then(|block| match block {
-                acp_v2::ContentBlock::Text(text) => Some(text.text.as_str()),
-                _ => None,
-            })
-            .and_then(|text| {
-                leading_native_command(text, self.session_capabilities.read().available_commands())
-            })
-            .is_some();
-
         let cancelled = self.thread.update(cx, |thread, cx| thread.cancel(cx));
 
         let workspace = self.workspace.clone();
@@ -2831,7 +2738,7 @@ impl ThreadView {
             Ok(Some((entry.content, entry.tracked_buffers)))
         });
 
-        self.send_content(contents_task, is_native_command, window, cx);
+        self.send_content(contents_task, window, cx);
     }
 
     pub fn move_queued_message_to_main_editor(
@@ -14173,17 +14080,6 @@ fn file_link_candidates(
     candidates
 }
 
-/// Removes a leading `/command_name` token from `text`, returning the trimmed
-/// remainder. Falls back to the trimmed input if the prefix isn't present.
-fn strip_leading_command(text: &str, command_name: &str) -> String {
-    let trimmed = text.trim_start();
-    trimmed
-        .strip_prefix('/')
-        .and_then(|rest| rest.strip_prefix(command_name))
-        .map(|rest| rest.trim_start().to_string())
-        .unwrap_or_else(|| trimmed.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14343,66 +14239,6 @@ mod tests {
                 );
             }
         });
-    }
-
-    fn native_command(name: &str) -> acp_v2::AvailableCommand {
-        acp_v2::AvailableCommand::Command(acp_v2::Command::new(name, "").meta(
-            acp_thread::meta_with_command_category(acp_thread::CommandCategory::Native),
-        ))
-    }
-
-    fn mcp_command(name: &str) -> acp_v2::AvailableCommand {
-        acp_v2::AvailableCommand::Command(acp_v2::Command::new(name, "").meta(
-            acp_thread::meta_with_command_category(acp_thread::CommandCategory::Mcp),
-        ))
-    }
-
-    #[test]
-    fn test_leading_native_command_matches_bare_and_with_remainder() {
-        let commands = [native_command("compact"), mcp_command("deploy")];
-
-        // Native command with trailing text.
-        assert_eq!(
-            leading_native_command("/compact summarize the API work", &commands),
-            Some("compact".to_string())
-        );
-        // Leading/trailing whitespace is tolerated.
-        assert_eq!(
-            leading_native_command("  /compact   do x  ", &commands),
-            Some("compact".to_string())
-        );
-
-        // Bare native command (no remainder) is still recognized, so it runs as
-        // a command turn (without echoing a user message) rather than being sent
-        // to the model as a normal prompt.
-        assert_eq!(
-            leading_native_command("/compact", &commands),
-            Some("compact".to_string())
-        );
-        assert_eq!(
-            leading_native_command("/compact   ", &commands),
-            Some("compact".to_string())
-        );
-
-        // MCP/ACP commands are not native: their trailing text is a real
-        // argument the agent consumes, and they echo as normal user messages.
-        assert_eq!(leading_native_command("/deploy prod", &commands), None);
-        assert_eq!(leading_native_command("/deploy", &commands), None);
-
-        // Unknown command, or not a slash command at all.
-        assert_eq!(leading_native_command("/unknown foo", &commands), None);
-        assert_eq!(leading_native_command("just a message", &commands), None);
-    }
-
-    #[test]
-    fn test_strip_leading_command() {
-        assert_eq!(strip_leading_command("/compact do x", "compact"), "do x");
-        assert_eq!(
-            strip_leading_command("  /compact  do x ", "compact"),
-            "do x "
-        );
-        // No matching prefix: returns the trimmed input unchanged.
-        assert_eq!(strip_leading_command("hello", "compact"), "hello");
     }
 
     #[test]

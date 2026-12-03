@@ -4,8 +4,8 @@
 use std::ops::Range;
 
 use acp_thread::{
-    AcpThread, AgentThreadEntry, AssistantMessageChunk, MessageContent, ToolCall, ToolCallContent,
-    ToolCallStatus,
+    AcpThread, AgentThreadEntry, AssistantMessageChunk, DiffPatch, MessageContent, PlanContent,
+    ToolCall, ToolCallContent, ToolCallStatus,
 };
 use agent_client_protocol::{v1::schema as acp, v2::schema as acp_v2};
 use gpui::App;
@@ -14,6 +14,7 @@ use gpui::App;
 #[derive(Default)]
 pub(crate) struct ThreadMirror {
     entries: Vec<MirroredEntry>,
+    sent_plan: Option<acp::Plan>,
 }
 
 enum MirroredEntry {
@@ -43,11 +44,41 @@ impl ThreadMirror {
     /// The updates that replay the whole Thread to a device that has seen none of it.
     pub(crate) fn replay(&mut self, thread: &AcpThread, cx: &App) -> Vec<acp::SessionUpdate> {
         self.entries.clear();
+        self.sent_plan = None;
         let mut updates = Vec::new();
         for index in 0..thread.entries().len() {
             self.sync_entry(thread, index, cx, &mut updates);
         }
+        updates.extend(self.plan_updated(thread));
         updates
+    }
+
+    /// The update that brings the device's copy of the Thread's plan up to date, if it changed.
+    /// Plans the agent keeps as Markdown aren't carried.
+    pub(crate) fn plan_updated(&mut self, thread: &AcpThread) -> Option<acp::SessionUpdate> {
+        let entries = match thread.plan().map(|plan| &plan.content) {
+            Some(PlanContent::Items(entries)) => entries
+                .iter()
+                .filter_map(|entry| {
+                    serde_json::to_value(&entry.source)
+                        .and_then(serde_json::from_value::<acp::PlanEntry>)
+                        .map_err(|error| {
+                            log::debug!("Not sending a plan entry to a Paired Device: {error}")
+                        })
+                        .ok()
+                })
+                .collect(),
+            Some(PlanContent::Markdown { .. }) | None => Vec::new(),
+        };
+        if self.sent_plan.is_none() && entries.is_empty() {
+            return None;
+        }
+        let plan = acp::Plan::new(entries);
+        if self.sent_plan.as_ref() == Some(&plan) {
+            return None;
+        }
+        self.sent_plan = Some(plan.clone());
+        Some(acp::SessionUpdate::Plan(plan))
     }
 
     /// The updates that bring the device up to date with the entry at `index`.
@@ -214,7 +245,7 @@ fn tool_call(call: &ToolCall, cx: &App) -> acp::ToolCall {
     .content(
         call.content()
             .iter()
-            .filter_map(|content| tool_call_content(content, cx))
+            .flat_map(|content| tool_call_content(content, cx))
             .collect(),
     )
     .locations(
@@ -234,37 +265,83 @@ fn tool_kind(kind: &acp_v2::ToolKind) -> acp::ToolKind {
         .unwrap_or_default()
 }
 
-/// Tool call content a device can show. Terminals and v2 patches aren't carried yet.
-fn tool_call_content(content: &ToolCallContent, cx: &App) -> Option<acp::ToolCallContent> {
+/// Tool call content a device can show. Terminals aren't carried yet.
+fn tool_call_content(content: &ToolCallContent, cx: &App) -> Vec<acp::ToolCallContent> {
     match content {
         ToolCallContent::Text { fragments, .. } => {
             let text = fragments
                 .iter()
                 .map(|fragment| fragment.content.text.as_str())
                 .collect::<String>();
-            Some(text_content(text))
+            vec![text_content(text)]
         }
         ToolCallContent::ContentBlock { block, .. } => {
-            Some(text_content(block.to_markdown(cx).to_string()))
+            vec![text_content(block.to_markdown(cx).to_string())]
         }
         ToolCallContent::Diff(diff) => {
             let diff = diff.read(cx);
-            let path = diff.file_path(cx)?;
-            Some(acp::ToolCallContent::Diff(
+            let Some(path) = diff.file_path(cx) else {
+                return Vec::new();
+            };
+            vec![acp::ToolCallContent::Diff(
                 acp::Diff::new(path, diff.new_text(cx)).old_text(
                     diff.base_text_exists()
                         .then(|| diff.base_text().to_string()),
                 ),
-            ))
+            )]
         }
         ToolCallContent::LegacyDiff { source, .. } => {
-            Some(acp::ToolCallContent::Diff(source.clone()))
+            vec![acp::ToolCallContent::Diff(source.clone())]
+        }
+        ToolCallContent::DiffPatch { source, render } => {
+            diff_patch_content(source, render).unwrap_or_else(|| {
+                // A patch Zed can't split into hunks still shows, as the agent panel shows it.
+                vec![text_content(content.to_markdown(cx))]
+            })
         }
         ToolCallContent::Terminal { .. }
-        | ToolCallContent::DiffPatch { .. }
         | ToolCallContent::SessionReference(_)
-        | ToolCallContent::Other { .. } => None,
+        | ToolCallContent::Other { .. } => Vec::new(),
     }
+}
+
+/// A v2 patch as v1 diffs, one per hunk, each holding just the lines the hunk changes. ACP v1
+/// diffs carry whole files, which a patch doesn't have. `None` when the patch has no hunks Zed
+/// could read.
+fn diff_patch_content(
+    source: &acp_v2::Diff,
+    render: &DiffPatch,
+) -> Option<Vec<acp::ToolCallContent>> {
+    if render.fallback.is_some() || render.files.iter().all(|file| file.hunks.is_empty()) {
+        return None;
+    }
+    let mut contents = Vec::new();
+    for file in &render.files {
+        let Some(change) = source.changes.get(file.change_index) else {
+            continue;
+        };
+        let (path, is_new) = match &change.operation {
+            acp_v2::DiffChangeOperation::Add(change) => (change.path.0.clone(), true),
+            acp_v2::DiffChangeOperation::Delete(change)
+            | acp_v2::DiffChangeOperation::Modify(change) => (change.path.0.clone(), false),
+            acp_v2::DiffChangeOperation::Move(change)
+            | acp_v2::DiffChangeOperation::Copy(change) => (change.path.0.clone(), false),
+            _ => {
+                contents.push(text_content(acp_thread::diff_change_label(change)));
+                continue;
+            }
+        };
+        if file.hunks.is_empty() {
+            contents.push(text_content(acp_thread::diff_change_label(change)));
+        }
+        for hunk in &file.hunks {
+            contents.push(acp::ToolCallContent::Diff(
+                acp::Diff::new(path.clone(), hunk.new_text.to_string())
+                    .old_text((!is_new).then(|| hunk.old_text.to_string())),
+            ));
+        }
+    }
+    Some(contents)
 }
 
 fn text_content(text: String) -> acp::ToolCallContent {

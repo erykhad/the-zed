@@ -10797,9 +10797,11 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(quit_requests(cx), 0);
 
+        // The device paired without a tailnet address, so Revoke also says to remove it from
+        // the tailnet by hand. It's revoked either way.
         host.update(cx, |host, cx| host.revoke(device_id, cx))
             .await
-            .expect("Revoke should succeed");
+            .expect_err("Revoke should say the phone is still on the tailnet");
         cx.run_until_parked();
         assert!(!host_keeps_threads_alive(cx));
         open_and_close_only_window(&app_state, cx).await;

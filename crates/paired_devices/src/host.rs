@@ -1,5 +1,5 @@
 use agent_client_protocol::ConnectTo;
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use futures::{
     FutureExt as _, StreamExt as _,
     channel::{mpsc, oneshot},
@@ -27,11 +27,11 @@ use crate::{
     pairing::{
         AuthKeyState, DeviceToken, PAIRING_PAYLOAD_VERSION, PairingError, PairingPayload,
         PairingRequest, PairingResponse, PairingSession, PairingState, TokenHash,
-        generate_pairing_code, validate_pairing_request,
+        ValidPairingRequest, generate_pairing_code, validate_pairing_request,
     },
     persistence::{PairedDevicesDb, StoredDevice},
     tailscale::{Tailscale, TailscaleStatus},
-    tailscale_admin::{AuthKey, OAuthClient},
+    tailscale_admin::{AuthKey, OAuthClient, PAIRED_DEVICE_TAG},
     threads::ThreadDirectory,
 };
 
@@ -646,7 +646,11 @@ impl Host {
         peer_address: Option<IpAddr>,
         cx: &mut Context<Self>,
     ) -> Task<Result<PairingResponse, PairingError>> {
-        let (pairing_code, device_name, push_token) = match validate_pairing_request(request) {
+        let ValidPairingRequest {
+            pairing_code,
+            device_name,
+            push_token,
+        } = match validate_pairing_request(request) {
             Ok(request) => request,
             Err(error) => return Task::ready(Err(error)),
         };
@@ -690,10 +694,21 @@ impl Host {
         let tailscale_device = peer_address.map(|address| {
             let lookup = self.tailscale.device_at(address, cx);
             async move {
-                lookup
+                let device = lookup
                     .await
                     .with_context(|| format!("looking up the Tailscale device at {address}"))
-                    .log_err()
+                    .log_err()?;
+                // Only a phone that joined with Pairing's auth key carries the tag. Any other
+                // device at that address is one Revoke must never remove.
+                if device.tags.iter().any(|tag| tag == PAIRED_DEVICE_TAG) {
+                    Some(device.id)
+                } else {
+                    log::warn!(
+                        "The Pairing request came from Tailscale device {}, which isn't tagged {PAIRED_DEVICE_TAG}, so Revoke won't remove it from the tailnet",
+                        device.id
+                    );
+                    None
+                }
             }
         });
         cx.spawn(async move |this, cx| {
@@ -809,24 +824,38 @@ impl Host {
         else {
             return Task::ready(Err(anyhow!("there's no Paired Device with ID {device_id}")));
         };
-        let revoked = self.devices.remove(index).device;
+        let revoked = self.devices.remove(index);
         self.connections
             .retain(|connection| connection.device_id != device_id);
-        cx.emit(Event::PairedDevicesChanged);
-        cx.notify();
-        self.update_listener(cx);
+        self.paired_devices_changed(cx);
 
         let db = self.db.clone();
         let delete_record =
             cx.background_spawn(async move { db.delete_device(device_id.as_uuid()).await });
-        let Some(tailscale_device_id) = revoked.tailscale_device_id else {
-            return delete_record;
-        };
-        let client = self.oauth_client(cx);
+        let client = revoked
+            .device
+            .tailscale_device_id
+            .is_some()
+            .then(|| self.oauth_client(cx));
         let tailscale = self.tailscale.clone();
-        let name = revoked.name;
-        cx.spawn(async move |_, cx| {
-            delete_record.await?;
+        cx.spawn(async move |this, cx| {
+            let name = revoked.device.name.clone();
+            if let Err(error) = delete_record.await {
+                // The token would work again after a restart, so the device stays paired.
+                this.update(cx, |this, cx| {
+                    let index = index.min(this.devices.len());
+                    this.devices.insert(index, revoked);
+                    this.paired_devices_changed(cx);
+                })?;
+                return Err(error.context(format!("Couldn't revoke {name}")));
+            }
+            let (Some(tailscale_device_id), Some(client)) =
+                (revoked.device.tailscale_device_id, client)
+            else {
+                bail!(
+                    "{name} is revoked, but Zed couldn't remove it from your tailnet because it doesn't know which Tailscale device it is. Remove it in Tailscale's admin console."
+                );
+            };
             let removed = async {
                 let client = client
                     .await
@@ -842,6 +871,12 @@ impl Host {
                 )
             })
         })
+    }
+
+    fn paired_devices_changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(Event::PairedDevicesChanged);
+        cx.notify();
+        self.update_listener(cx);
     }
 
     fn connection_closed(&mut self, connection_id: usize, cx: &mut Context<Self>) {

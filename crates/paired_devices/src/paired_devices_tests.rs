@@ -48,10 +48,11 @@ use zed_credentials_provider::ZedCredentialsProvider;
 use crate::{
     AgentsRequest, AuthKey, AvailableAgent, ChangedFile, ChangedFilesRequest, ConnectionRejected,
     Event, FakeTailscale, Host, KnownProject, MessageQueueNotification, OAuthClient,
-    PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb, PairingError, PairingRequest,
-    PairingResponse, PairingSession, PairingState, PermissionWithdrawnNotification,
-    ProjectsRequest, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE, RemoteHost, TailnetIdentity,
-    TailscaleSetup, TailscaleStatus, ThreadStatus, ThreadStatusNotification,
+    PAIRED_DEVICE_TAG, PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb,
+    PairingError, PairingRequest, PairingResponse, PairingSession, PairingState,
+    PermissionWithdrawnNotification, ProjectsRequest, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE,
+    RemoteHost, RemoteKind, TailnetIdentity, TailscaleSetup, TailscaleStatus, ThreadStatus,
+    ThreadStatusNotification, UnavailableProject, UnavailableReason,
     projects::ProjectLocation,
     sibling_threads::{HostSiblingThreads, NEW_WORKTREE_NEEDS_A_WINDOW},
 };
@@ -431,7 +432,12 @@ async fn test_pairing_code_works_once(cx: &mut TestAppContext) {
     let (host, _tailscale, _db) = new_host("test_pairing_code_works_once", cx).await;
     let (_session, payload) = start_pairing(&host, cx);
     let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
+    let mut wrong_code = pairing_code.to_string();
+    let last = if wrong_code.ends_with('A') { "B" } else { "A" };
+    wrong_code.replace_range(wrong_code.len() - 1.., last);
 
+    let wrong = pair(&host, &wrong_code, cx).await;
+    assert!(matches!(wrong, Err(PairingError::InvalidCode)));
     pair(&host, pairing_code, cx)
         .await
         .expect("a fresh code should pair");
@@ -501,14 +507,15 @@ async fn test_connection_without_a_valid_token_is_rejected(cx: &mut TestAppConte
 
 #[gpui::test]
 async fn test_revoke_closes_open_connections_and_rejects_later_ones(cx: &mut TestAppContext) {
-    let (host, _tailscale, _db) = new_host(
+    let (host, tailscale, _db) = new_host(
         "test_revoke_closes_open_connections_and_rejects_later_ones",
         cx,
     )
     .await;
+    tailscale.add_device(phone_address(), "nPhone1CNTRL", &[PAIRED_DEVICE_TAG]);
     let (_session, payload) = start_pairing(&host, cx);
     let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
-    let response = pair(&host, pairing_code, cx)
+    let response = pair_from(&host, pairing_code, phone_address(), cx)
         .await
         .expect("a fresh code should pair");
     let authorization = bearer(&response);
@@ -888,8 +895,12 @@ async fn test_oauth_client_is_checked_and_kept_only_in_the_credential_store(
 async fn test_revoke_removes_the_phone_from_the_tailnet(cx: &mut TestAppContext) {
     let (host, tailscale, db) =
         new_host("test_revoke_removes_the_phone_from_the_tailnet", cx).await;
-    tailscale.add_device(phone_address(), "nPhone1CNTRL");
-    tailscale.add_device(IpAddr::V4(Ipv4Addr::new(100, 90, 9, 9)), "nLaptopCNTRL");
+    tailscale.add_device(phone_address(), "nPhone1CNTRL", &[PAIRED_DEVICE_TAG]);
+    tailscale.add_device(
+        IpAddr::V4(Ipv4Addr::new(100, 90, 9, 9)),
+        "nLaptopCNTRL",
+        &[],
+    );
     let (_session, payload) = start_pairing(&host, cx);
     let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
 
@@ -927,7 +938,7 @@ async fn test_revoke_reports_a_phone_it_could_not_remove_from_the_tailnet(cx: &m
         cx,
     )
     .await;
-    tailscale.add_device(phone_address(), "nPhone1CNTRL");
+    tailscale.add_device(phone_address(), "nPhone1CNTRL", &[PAIRED_DEVICE_TAG]);
     let (_session, payload) = start_pairing(&host, cx);
     let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
     pair_from(&host, pairing_code, phone_address(), cx)
@@ -978,6 +989,83 @@ async fn test_pairing_from_an_unknown_address_still_pairs(cx: &mut TestAppContex
     );
 }
 
+#[gpui::test]
+async fn test_pairing_from_an_untagged_tailnet_device_records_no_device(cx: &mut TestAppContext) {
+    let (host, tailscale, _db) = new_host(
+        "test_pairing_from_an_untagged_tailnet_device_records_no_device",
+        cx,
+    )
+    .await;
+    // The address belongs to one of the user's own machines, not a phone that joined with
+    // Pairing's auth key, so Revoke must never remove it.
+    tailscale.add_device(phone_address(), "nLaptopCNTRL", &[]);
+    let (_session, payload) = start_pairing(&host, cx);
+    let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
+
+    pair_from(&host, pairing_code, phone_address(), cx)
+        .await
+        .expect("a fresh code should pair");
+    let device = host.read_with(cx, |host, _| {
+        host.paired_devices()
+            .next()
+            .cloned()
+            .expect("the device should be paired")
+    });
+    assert_eq!(device.tailscale_device_id, None);
+
+    let revoked = host.update(cx, |host, cx| host.revoke(device.id, cx)).await;
+    assert_eq!(tailscale.devices(), ["nLaptopCNTRL"]);
+    let error = format!(
+        "{:#}",
+        revoked.expect_err("Revoke should say the phone is still on the tailnet")
+    );
+    assert!(
+        error.contains("Remove it in Tailscale's admin console"),
+        "unexpected error: {error}"
+    );
+    assert!(!host.read_with(cx, |host, _| host.has_paired_devices()));
+}
+
+#[gpui::test]
+async fn test_revoke_that_cannot_update_the_registry_keeps_the_device(cx: &mut TestAppContext) {
+    let (host, tailscale, db) = new_host(
+        "test_revoke_that_cannot_update_the_registry_keeps_the_device",
+        cx,
+    )
+    .await;
+    tailscale.add_device(phone_address(), "nPhone1CNTRL", &[PAIRED_DEVICE_TAG]);
+    let (_session, payload) = start_pairing(&host, cx);
+    let pairing_code = payload["pairing_code"].as_str().unwrap_or_default();
+    let response = pair_from(&host, pairing_code, phone_address(), cx)
+        .await
+        .expect("a fresh code should pair");
+    let device_id = host.read_with(cx, |host, _| {
+        host.paired_devices()
+            .next()
+            .map(|device| device.id)
+            .expect("the device should be paired")
+    });
+    db.write(|connection| connection.exec("DROP TABLE paired_devices")?())
+        .await
+        .expect("the registry table should be dropped");
+
+    let revoked = host.update(cx, |host, cx| host.revoke(device_id, cx)).await;
+
+    assert!(revoked.is_err(), "Revoke should report the failure");
+    assert!(
+        host.read_with(cx, |host, _| host.has_paired_devices()),
+        "a device whose record is still saved must stay listed, since its token works again after a restart"
+    );
+    TestDevice::connect(&host, Some(&bearer(&response)), cx)
+        .await
+        .expect("the device should still be able to connect");
+    assert_eq!(
+        tailscale.devices(),
+        ["nPhone1CNTRL"],
+        "the phone should stay on the tailnet while it's paired"
+    );
+}
+
 /// The real listener, on a loopback address that stands in for the tailnet
 /// address: a phone pairs over HTTP and then speaks ACP over a WebSocket.
 #[gpui::test]
@@ -1002,7 +1090,11 @@ async fn test_listener_pairs_and_connects_over_a_real_socket(cx: &mut TestAppCon
         ipv4: Ipv4Addr::LOCALHOST,
         magic_dns_name: None,
     }));
-    tailscale.add_device(IpAddr::V4(Ipv4Addr::LOCALHOST), "nPhone1CNTRL");
+    tailscale.add_device(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        "nPhone1CNTRL",
+        &[PAIRED_DEVICE_TAG],
+    );
     let db =
         PairedDevicesDb::open_test_db("test_listener_pairs_and_connects_over_a_real_socket").await;
     let host = cx.new(|cx| Host::new(tailscale, db, cx));
@@ -1739,7 +1831,43 @@ async fn test_remote_project_that_needs_a_password_asks_to_connect_from_the_comp
         "unexpected message: {}",
         error.message
     );
+    assert_eq!(
+        error.data,
+        Some(json!({ "host": "build-box", "reason": "needs_authentication" }))
+    );
     assert!(threads_host.held_thread(thread_id, cx).is_none());
+
+    // The lists mark the Project, so the phone can explain it before the user picks it.
+    let listed = device
+        .request(acp::ListSessionsRequest::new())
+        .await
+        .expect("the Host should list sessions");
+    let unavailable = listed
+        .sessions
+        .iter()
+        .find(|session| session.session_id == session_id_of(thread_id))
+        .and_then(|session| session.meta.as_ref())
+        .and_then(|meta| meta.get("zed"))
+        .map(|zed| zed["project"]["unavailable"].clone());
+    assert_eq!(
+        unavailable,
+        Some(json!({ "reason": "needs_authentication", "message": error.message }))
+    );
+    let projects = device
+        .request(ProjectsRequest {})
+        .await
+        .expect("the Host should list its Projects");
+    assert_eq!(
+        projects
+            .projects
+            .iter()
+            .map(|project| project.unavailable.clone())
+            .collect::<Vec<_>>(),
+        [Some(UnavailableProject {
+            reason: UnavailableReason::NeedsAuthentication,
+            message: error.message.clone(),
+        })]
+    );
 }
 
 #[gpui::test]
@@ -1979,6 +2107,58 @@ async fn test_follow_up_to_an_idle_thread_starts_a_turn(cx: &mut TestAppContext)
         prompt.await.map(|response| response.stop_reason),
         Ok(acp::StopReason::EndTurn),
         "the prompt should be answered when its turn ends"
+    );
+}
+
+#[gpui::test]
+async fn test_built_in_command_from_a_device_runs_and_the_rest_follows(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new(
+        "test_built_in_command_from_a_device_runs_and_the_rest_follows",
+        cx,
+    )
+    .await;
+    let device = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&device], cx).await;
+    thread.update(cx, |thread, cx| {
+        thread.update_available_commands(
+            vec![acp_v2::AvailableCommand::Command(
+                acp_v2::Command::new("compact", "").meta(acp_thread::meta_with_command_category(
+                    acp_thread::CommandCategory::Native,
+                )),
+            )],
+            cx,
+        )
+    });
+
+    let prompt = device.start_request(prompt_request(thread_id, "/compact then add tests"), cx);
+
+    assert_eq!(
+        thread.read_with(cx, |thread, _| thread.status()),
+        acp_thread::ThreadStatus::Generating,
+        "the command should run"
+    );
+    assert_eq!(
+        thread.read_with(cx, |thread, _| {
+            thread
+                .message_queue()
+                .iter()
+                .map(|entry| entry.content.clone())
+                .collect::<Vec<_>>()
+        }),
+        [vec![acp_v2::ContentBlock::from("then add tests")]],
+        "the rest of the message should wait for the command, like in the agent panel"
+    );
+
+    end_turn(&threads_host.agent, &thread, cx);
+    assert_eq!(
+        prompt.await.map(|response| response.stop_reason),
+        Ok(acp::StopReason::EndTurn)
+    );
+    assert!(
+        device
+            .take_session_updates(&session_id_of(thread_id))
+            .contains(&user_text("then add tests")),
+        "the rest should go out once the command's turn ends"
     );
 }
 
@@ -2586,12 +2766,14 @@ async fn test_projects_list_open_recent_and_the_projects_of_threads(cx: &mut Tes
                 name: "project".into(),
                 paths: vec![PathBuf::from(path!("/project"))],
                 remote: None,
+                unavailable: None,
             },
             KnownProject {
                 id: local_project_id(&[path!("/repo-feature")]),
                 name: "repo".into(),
                 paths: vec![PathBuf::from(path!("/repo-feature"))],
                 remote: None,
+                unavailable: None,
             },
             KnownProject {
                 id: ProjectLocation {
@@ -2602,15 +2784,17 @@ async fn test_projects_list_open_recent_and_the_projects_of_threads(cx: &mut Tes
                 name: "app".into(),
                 paths: vec![PathBuf::from("/home/me/app")],
                 remote: Some(RemoteHost {
-                    kind: "ssh".into(),
+                    kind: RemoteKind::Ssh,
                     name: "build-box".into(),
                 }),
+                unavailable: None,
             },
             KnownProject {
                 id: local_project_id(&[path!("/other")]),
                 name: "other".into(),
                 paths: vec![PathBuf::from(path!("/other"))],
                 remote: None,
+                unavailable: None,
             },
         ]
     );
@@ -3365,4 +3549,226 @@ async fn test_zeds_agent_starts_threads_in_a_project_with_no_window(cx: &mut Tes
         );
     });
     assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+async fn test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes(
+    cx: &mut TestAppContext,
+) {
+    let threads_host = ThreadsHost::new(
+        "test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes",
+        cx,
+    )
+    .await;
+    cx.update(|cx| {
+        agent::ThreadStore::init_global(cx);
+        language_model::LanguageModelRegistry::test(cx);
+        agent_ui::test_support::init_host_threads(cx);
+        HostThreads::global(cx).update(cx, |host_threads, cx| host_threads.set_keep_alive(true, cx))
+    });
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &[path!("/project")],
+            &[path!("/project")],
+            None,
+        )],
+        cx,
+    );
+    threads_host.host.update(cx, |host, cx| {
+        host.threads().update(cx, |threads, _| {
+            threads.set_agent_servers(Rc::new(|agent, cx| {
+                let fs = AppState::global(cx).fs.clone();
+                Ok(agent.server(fs, agent::ThreadStore::global(cx)))
+            }));
+        });
+    });
+    let OpenResult {
+        window, workspace, ..
+    } = cx
+        .update(|cx| {
+            workspace::open_paths(
+                &[PathBuf::from(path!("/project"))],
+                threads_host.app_state.clone(),
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .expect("the Project should open");
+    drop(workspace);
+    let device = threads_host.connect_device(cx).await;
+    let response = device
+        .request(new_session_request(
+            path!("/project"),
+            Some(&local_project_id(&[path!("/project")])),
+            None,
+        ))
+        .await
+        .expect("the Host should start a Thread with Zed's agent");
+    let thread_id = threads_host
+        .host
+        .read_with(cx, |host, cx| {
+            host.threads().read(cx).thread_id(&response.session_id, cx)
+        })
+        .expect("the new Thread should have an ID");
+    let thread = threads_host
+        .held_thread(thread_id, cx)
+        .expect("the Host should hold the Thread the device has open");
+
+    cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
+        .expect("the window should be open");
+    cx.run_until_parked();
+
+    let sibling_threads = cx
+        .update(|cx| {
+            thread
+                .read(cx)
+                .connection()
+                .clone()
+                .downcast::<agent::NativeAgentConnection>()
+                .and_then(|native| native.0.read(cx).sibling_thread_host())
+        })
+        .expect("Zed's agent should have someone to start its sibling Threads");
+    let in_worktree = cx
+        .update(|cx| {
+            let mut async_cx = cx.to_async();
+            sibling_threads.create_sibling_thread(sibling_request(true), &mut async_cx)
+        })
+        .await
+        .expect_err("a new git worktree needs a window");
+    assert_eq!(in_worktree.to_string(), NEW_WORKTREE_NEEDS_A_WINDOW);
+}
+
+#[gpui::test]
+async fn test_subagent_permission_request_reaches_the_devices_of_its_parent(
+    cx: &mut TestAppContext,
+) {
+    let threads_host = ThreadsHost::new(
+        "test_subagent_permission_request_reaches_the_devices_of_its_parent",
+        cx,
+    )
+    .await;
+    let device = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&device], cx).await;
+    let _turn = start_turn(&thread, cx);
+    let subagent = cx.update(|cx| {
+        let parent = thread.read(cx);
+        let parent_session_id = parent.session_id().clone();
+        let connection = parent.connection().clone();
+        let project = parent.project().clone();
+        let action_log = cx.new(|_| action_log::ActionLog::new(project.clone()));
+        let subagent = cx.new(|cx| {
+            AcpThread::new(
+                Some(parent_session_id),
+                Some("Write the tests".into()),
+                None,
+                connection,
+                project,
+                action_log,
+                acp_v2::SessionId::new("subagent"),
+                watch::Receiver::constant(acp_v2::PromptCapabilities::new()),
+                cx,
+            )
+        });
+        thread.update(cx, |thread, cx| {
+            thread.register_subagent(subagent.clone(), cx)
+        });
+        subagent
+    });
+    cx.run_until_parked();
+
+    let (_, outcome) = request_authorization(&subagent, external_agent_options(), cx);
+
+    let mut prompts = device.take_permission_prompts();
+    assert_eq!(prompts.len(), 1, "the device should be asked");
+    let prompt = prompts.remove(0);
+    assert_eq!(
+        prompt.0.session_id,
+        session_id_of(thread_id),
+        "the request should come as part of the parent's session"
+    );
+    assert_eq!(
+        prompt
+            .0
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("zed"))
+            .map(|zed| zed["subagent"].clone()),
+        Some(json!({ "title": "Write the tests" }))
+    );
+    answer(prompt, "allow-once");
+    cx.run_until_parked();
+    assert_eq!(
+        selected_option(outcome.await),
+        Some((
+            "allow-once".to_string(),
+            acp_v2::PermissionOptionKind::AllowOnce
+        )),
+        "the device's answer should reach the subagent"
+    );
+}
+
+#[gpui::test]
+async fn test_patches_and_plans_reach_the_device(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new("test_patches_and_plans_reach_the_device", cx).await;
+    let device = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&device], cx).await;
+    let diff: acp_v2::Diff = serde_json::from_value(json!({
+        "changes": [{ "operation": "modify", "path": "/project/file.txt" }],
+        "patch": {
+            "format": "git_patch",
+            "text": "--- /project/file.txt\n+++ /project/file.txt\n@@ -1 +1 @@\n-Hello\n+Hi\n"
+        }
+    }))
+    .expect("a valid v2 diff");
+
+    thread.update(cx, |thread, cx| {
+        thread
+            .upsert_wire_tool_call(
+                acp_v2::ToolCallUpdate::new("patch-1")
+                    .title("Edit file.txt")
+                    .content(vec![acp_v2::ToolCallContent::Diff(Box::new(diff))]),
+                cx,
+            )
+            .expect("the tool call should be added");
+        thread
+            .update_plan(
+                acp::Plan::new(vec![acp::PlanEntry::new(
+                    "Greet politely",
+                    acp::PlanEntryPriority::High,
+                    acp::PlanEntryStatus::InProgress,
+                )]),
+                cx,
+            )
+            .expect("the plan should be set");
+    });
+    cx.run_until_parked();
+
+    let updates = device.take_session_updates(&session_id_of(thread_id));
+    let tool_call = updates
+        .iter()
+        .find_map(|update| match update {
+            acp::SessionUpdate::ToolCall(call) if call.tool_call_id.0.as_ref() == "patch-1" => {
+                Some(call.clone())
+            }
+            _ => None,
+        })
+        .expect("the device should get the tool call");
+    assert_eq!(
+        tool_call.content,
+        [acp::ToolCallContent::Diff(
+            acp::Diff::new("/project/file.txt", "Hi\n").old_text("Hello\n".to_string())
+        )]
+    );
+    assert!(
+        updates.contains(&acp::SessionUpdate::Plan(acp::Plan::new(vec![
+            acp::PlanEntry::new(
+                "Greet politely",
+                acp::PlanEntryPriority::High,
+                acp::PlanEntryStatus::InProgress,
+            )
+        ]))),
+        "the device should get the plan: {updates:?}"
+    );
 }

@@ -9,11 +9,11 @@ use agent_client_protocol::{
     v1::{self, schema as acp},
     v2::schema as acp_v2,
 };
-use agent_ui::{Agent, HostThreads, ThreadId};
+use agent_ui::{HostThreads, ThreadId};
 use collections::HashMap;
 use futures::channel::oneshot;
-use gpui::{App, Context, Entity, Subscription, TaskExt as _};
-use project::{AgentId, File, ProjectPath};
+use gpui::{App, AsyncApp, Context, Entity, EntityId, Subscription, TaskExt as _, WeakEntity};
+use project::{File, ProjectPath};
 use serde_json::json;
 use util::{ResultExt as _, path_list::PathList};
 
@@ -24,7 +24,7 @@ use crate::{
         QueuedMessage, ThreadStatusNotification,
     },
     permissions,
-    projects::available_agents,
+    projects::{agent_by_id, available_agents},
     session_config,
     thread_mirror::ThreadMirror,
     threads::{
@@ -46,12 +46,18 @@ struct OpenSession {
     mirror: ThreadMirror,
     /// The device's prompts whose turn hasn't ended yet.
     pending_prompts: Vec<PendingPrompt>,
-    /// The permission requests the device was asked and hasn't answered.
+    /// The permission requests the device was asked and hasn't answered, from the Thread and
+    /// from its subagents.
     permission_prompts: HashMap<PermissionRequestId, PermissionPrompt>,
-    _subscription: Subscription,
+    /// The Thread's subagents, at any depth, whose permission requests the device is asked as
+    /// part of this session, so that the Thread doesn't stall waiting for them.
+    subagents: HashMap<EntityId, Subscription>,
+    _subscriptions: [Subscription; 2],
 }
 
 struct PermissionPrompt {
+    /// The Thread or subagent Thread that asked.
+    thread: WeakEntity<AcpThread>,
     tool_call_id: acp::ToolCallId,
     /// Dropping it stops waiting for the device's answer, which also cancels the request on
     /// the device.
@@ -123,19 +129,11 @@ impl DeviceSessions {
                             return;
                         }
                     };
-                    let thread = opened.thread.clone();
-                    if this
-                        .update(cx, |this, cx| this.attach(thread_id, opened, cx))
-                        .is_err()
-                    {
+                    let Some(config_options) = attach(this, thread_id, opened, cx).await else {
                         return;
-                    }
-                    let config_options =
-                        cx.update(|cx| session_config::config_options(&thread, cx));
+                    };
                     responder
-                        .respond(
-                            acp::LoadSessionResponse::new().config_options(config_options.await),
-                        )
+                        .respond(acp::LoadSessionResponse::new().config_options(config_options))
                         .log_err();
                 })
                 .detach();
@@ -204,17 +202,14 @@ impl DeviceSessions {
                 .map(str::to_owned)
         };
         let project_id = meta_string("projectId");
-        let agent = match meta_string("agent") {
-            None => Agent::NativeAgent,
-            Some(id) if available_agents(cx).iter().any(|agent| agent.id == id) => {
-                Agent::from(AgentId(id.into()))
-            }
-            Some(id) => {
-                responder
-                    .respond_with_error(OpenThreadError::UnknownAgent(id).to_rpc_error())
-                    .log_err();
-                return;
-            }
+        let agent_id = meta_string("agent");
+        let Some(agent) = agent_by_id(agent_id.as_deref(), cx) else {
+            responder
+                .respond_with_error(
+                    OpenThreadError::UnknownAgent(agent_id.unwrap_or_default()).to_rpc_error(),
+                )
+                .log_err();
+            return;
         };
         let requested_paths = PathList::new(
             &std::iter::once(request.cwd)
@@ -252,18 +247,13 @@ impl DeviceSessions {
                     return;
                 }
             };
-            let thread = opened.thread.clone();
-            if this
-                .update(cx, |this, cx| this.attach(thread_id, opened, cx))
-                .is_err()
-            {
+            let Some(config_options) = attach(this, thread_id, opened, cx).await else {
                 return;
-            }
-            let config_options = cx.update(|cx| session_config::config_options(&thread, cx));
+            };
             responder
                 .respond(
                     acp::NewSessionResponse::new(session_id(thread_id))
-                        .config_options(config_options.await),
+                        .config_options(config_options),
                 )
                 .log_err();
         })
@@ -363,21 +353,7 @@ impl DeviceSessions {
         let submission = thread.update(cx, |thread, cx| {
             // Sending is engaging with the Thread again, so a queue paused by a stop resumes.
             thread.update_message_queue(cx, MessageQueue::resume);
-            let is_native_command = match content.first() {
-                Some(acp_v2::ContentBlock::Text(text)) => {
-                    acp_thread::commands::leading_native_command(
-                        &text.text,
-                        thread.available_commands(),
-                    )
-                    .is_some()
-                }
-                _ => false,
-            };
-            if is_native_command {
-                thread.send_command(content, cx)
-            } else {
-                thread.send(content, cx)
-            }
+            thread.send_message(content, cx)
         });
         open_session.pending_prompts.push(PendingPrompt {
             id: prompt_id,
@@ -461,9 +437,15 @@ impl DeviceSessions {
             self.send_title(&session_id, title.to_string());
         }
 
-        let subscription = cx.subscribe(&thread, move |this, thread, event, cx| {
-            this.thread_event(thread_id, &thread, event, cx);
-        });
+        let subscriptions = [
+            cx.subscribe(&thread, move |this, thread, event, cx| {
+                this.thread_event(thread_id, &thread, event, cx);
+            }),
+            // Plan changes notify without an event.
+            cx.observe(&thread, move |this, thread, cx| {
+                this.plan_changed(thread_id, &thread, cx);
+            }),
+        ];
         let pending_requests = thread
             .read(cx)
             .pending_permission_requests()
@@ -472,17 +454,81 @@ impl DeviceSessions {
         self.open_sessions.insert(
             thread_id,
             OpenSession {
-                thread,
+                thread: thread.clone(),
                 mirror,
                 pending_prompts: Vec::new(),
                 permission_prompts: HashMap::default(),
-                _subscription: subscription,
+                subagents: HashMap::default(),
+                _subscriptions: subscriptions,
             },
         );
         self.send_message_queue(thread_id, cx);
         for request_id in pending_requests {
-            self.ask_for_permission(thread_id, request_id, cx);
+            self.ask_for_permission(thread_id, &thread, request_id, cx);
         }
+        self.watch_subagents(thread_id, &thread, cx);
+    }
+
+    fn plan_changed(&mut self, thread_id: ThreadId, thread: &Entity<AcpThread>, cx: &App) {
+        let Some(open_session) = self.open_sessions.get_mut(&thread_id) else {
+            return;
+        };
+        if let Some(update) = open_session.mirror.plan_updated(thread.read(cx)) {
+            self.send_updates(&session_id(thread_id), vec![update]);
+        }
+    }
+
+    fn watch_subagents(
+        &mut self,
+        thread_id: ThreadId,
+        thread: &Entity<AcpThread>,
+        cx: &mut Context<Self>,
+    ) {
+        let subagents = thread.read(cx).subagents().cloned().collect::<Vec<_>>();
+        for subagent in subagents {
+            self.watch_subagent(thread_id, subagent, cx);
+        }
+    }
+
+    /// Asks the device the permission requests of a subagent of the Thread, now and as they come.
+    fn watch_subagent(
+        &mut self,
+        thread_id: ThreadId,
+        subagent: Entity<AcpThread>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open_session) = self.open_sessions.get_mut(&thread_id) else {
+            return;
+        };
+        if open_session.subagents.contains_key(&subagent.entity_id()) {
+            return;
+        }
+        let subscription = cx.subscribe(&subagent, move |this, subagent, event, cx| match event {
+            AcpThreadEvent::ToolAuthorizationRequested(request_id) => {
+                this.ask_for_permission(thread_id, &subagent, *request_id, cx)
+            }
+            AcpThreadEvent::ToolAuthorizationReceived(request_id) => {
+                this.withdraw_permission(thread_id, *request_id)
+            }
+            AcpThreadEvent::SubagentSpawned(session_id) => {
+                if let Some(child) = subagent.read(cx).subagent(session_id).cloned() {
+                    this.watch_subagent(thread_id, child, cx);
+                }
+            }
+            _ => {}
+        });
+        open_session
+            .subagents
+            .insert(subagent.entity_id(), subscription);
+        let pending_requests = subagent
+            .read(cx)
+            .pending_permission_requests()
+            .map(|request| request.id)
+            .collect::<Vec<_>>();
+        for request_id in pending_requests {
+            self.ask_for_permission(thread_id, &subagent, request_id, cx);
+        }
+        self.watch_subagents(thread_id, &subagent, cx);
     }
 
     fn send_message_queue(&self, thread_id: ThreadId, cx: &App) {
@@ -511,10 +557,12 @@ impl DeviceSessions {
             .log_err();
     }
 
-    /// Sends the device one of the Thread's permission requests and applies its answer.
+    /// Sends the device a permission request of the Thread, or of one of its subagents, and
+    /// applies its answer.
     fn ask_for_permission(
         &mut self,
         thread_id: ThreadId,
+        asking_thread: &Entity<AcpThread>,
         request_id: PermissionRequestId,
         cx: &mut Context<Self>,
     ) {
@@ -524,18 +572,25 @@ impl DeviceSessions {
         if open_session.permission_prompts.contains_key(&request_id) {
             return;
         }
-        let thread = open_session.thread.read(cx);
-        let Some(request) = thread.permission_request(request_id).and_then(|request| {
-            permissions::device_request(session_id(thread_id), thread, request, cx)
+        let asking = asking_thread.read(cx);
+        let Some(mut request) = asking.permission_request(request_id).and_then(|request| {
+            permissions::device_request(session_id(thread_id), asking, request, cx)
         }) else {
             return;
         };
+        if *asking_thread != open_session.thread
+            && let Some(zed) = request.meta.as_mut().and_then(|meta| meta.get_mut("zed"))
+        {
+            let title = asking.title().map(|title| title.to_string());
+            zed["subagent"] = json!({ "title": title });
+        }
         let tool_call_id = request.tool_call.tool_call_id.clone();
         let response = self.connection.send_request(request).block_task();
         let (withdraw_tx, withdraw_rx) = oneshot::channel();
         open_session.permission_prompts.insert(
             request_id,
             PermissionPrompt {
+                thread: asking_thread.downgrade(),
                 tool_call_id,
                 _withdraw: withdraw_tx,
             },
@@ -564,19 +619,18 @@ impl DeviceSessions {
         let Some(open_session) = self.open_sessions.get_mut(&thread_id) else {
             return;
         };
-        if open_session
-            .permission_prompts
-            .remove(&request_id)
-            .is_none()
-        {
+        let Some(prompt) = open_session.permission_prompts.remove(&request_id) else {
             return;
-        }
+        };
         match response {
             Ok(response) => match response.outcome {
                 acp::RequestPermissionOutcome::Selected(selected) => {
-                    open_session.thread.update(cx, |thread, cx| {
-                        permissions::answer(thread, request_id, &selected.option_id, cx)
-                    });
+                    prompt
+                        .thread
+                        .update(cx, |thread, cx| {
+                            permissions::answer(thread, request_id, &selected.option_id, cx)
+                        })
+                        .log_err();
                 }
                 // The device dismissed the prompt without answering, so it stays open for the
                 // other screens.
@@ -666,7 +720,13 @@ impl DeviceSessions {
                 return;
             }
             AcpThreadEvent::ToolAuthorizationRequested(request_id) => {
-                self.ask_for_permission(thread_id, *request_id, cx);
+                self.ask_for_permission(thread_id, thread, *request_id, cx);
+                return;
+            }
+            AcpThreadEvent::SubagentSpawned(subagent_session_id) => {
+                if let Some(subagent) = thread.read(cx).subagent(subagent_session_id).cloned() {
+                    self.watch_subagent(thread_id, subagent, cx);
+                }
                 return;
             }
             // Every screen sees the same requests. Whichever answered, or if the agent took the
@@ -747,6 +807,23 @@ impl DeviceSessions {
         files.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(files)
     }
+}
+
+/// Opens a loaded or started Thread on the device, and returns the Thread's configuration
+/// options for the response. `None` when the device disconnected meanwhile.
+async fn attach(
+    this: WeakEntity<DeviceSessions>,
+    thread_id: ThreadId,
+    opened: OpenedThread,
+    cx: &mut AsyncApp,
+) -> Option<Vec<acp::SessionConfigOption>> {
+    let thread = opened.thread.clone();
+    this.update(cx, |this, cx| this.attach(thread_id, opened, cx))
+        .ok()?;
+    Some(
+        cx.update(|cx| session_config::config_options(&thread, cx))
+            .await,
+    )
 }
 
 fn not_open_error() -> RpcError {

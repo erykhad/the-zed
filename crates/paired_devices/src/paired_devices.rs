@@ -28,7 +28,8 @@ use workspace::Workspace;
 pub use acp_endpoint::{
     AgentsRequest, AgentsResponse, AvailableAgent, ChangedFile, ChangedFilesRequest,
     ChangedFilesResponse, KnownProject, MessageQueueNotification, PermissionWithdrawnNotification,
-    ProjectsRequest, ProjectsResponse, QueuedMessage, RemoteHost, ThreadStatusNotification,
+    ProjectsRequest, ProjectsResponse, QueuedMessage, RemoteHost, RemoteKind,
+    ThreadStatusNotification, UnavailableProject, UnavailableReason,
 };
 pub use host::{
     ConnectionRejected, DeviceId, Event, Host, ListenerState, PairedDevice, TailscaleSetup,
@@ -42,7 +43,7 @@ pub use pairing::{
 pub use persistence::PairedDevicesDb;
 #[cfg(any(test, feature = "test-support"))]
 pub use tailscale::FakeTailscale;
-pub use tailscale::{SystemTailscale, TailnetIdentity, Tailscale, TailscaleStatus};
+pub use tailscale::{SystemTailscale, TailnetDevice, TailnetIdentity, Tailscale, TailscaleStatus};
 pub use tailscale_admin::{
     ACCESS_CONTROLS_URL, AuthKey, OAUTH_CLIENT_SCOPES, OAuthClient, PAIRED_DEVICE_TAG,
     TRUST_CREDENTIALS_URL, tailnet_policy_snippet,

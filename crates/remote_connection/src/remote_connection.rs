@@ -717,7 +717,9 @@ impl remote::RemoteClientDelegate for BackgroundRemoteClientDelegate {
             .ok()
             .and_then(|mut known_password| known_password.take());
         if let Some(password) = known_password {
-            tx.send(password).ok();
+            if tx.send(password).is_err() {
+                log::debug!("The remote connection stopped waiting for its password");
+            }
             return;
         }
         // Dropping `tx` fails the connection attempt instead of waiting for an answer.

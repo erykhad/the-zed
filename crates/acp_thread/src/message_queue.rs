@@ -6,7 +6,7 @@ use gpui::{Context, Entity, Subscription, TaskExt as _};
 use language::Buffer;
 use util::ResultExt as _;
 
-use crate::{AcpThread, AcpThreadEvent, ForegroundActivity, commands::leading_native_command};
+use crate::{AcpThread, AcpThreadEvent, ForegroundActivity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QueueEntryId(usize);
@@ -132,6 +132,29 @@ impl MessageQueue {
         });
         self.processing_state = ProcessingState::AutoProcess;
         self.can_fast_track = true;
+        self.revision += 1;
+        id
+    }
+
+    /// Puts a message at the front of the queue, such as the rest of a message whose built-in
+    /// command runs now, so that it goes out when the current turn ends.
+    pub(crate) fn enqueue_next(
+        &mut self,
+        content: Vec<acp_v2::ContentBlock>,
+        tracked_buffers: Vec<Entity<Buffer>>,
+    ) -> QueueEntryId {
+        let id = QueueEntryId(self.next_id);
+        self.next_id += 1;
+        self.entries.push_front(QueueEntry {
+            id,
+            content,
+            tracked_buffers,
+            steer: false,
+        });
+        // Leaves a cancellation being absorbed alone, or the absorbed Stopped would send it.
+        if self.processing_state == ProcessingState::Paused {
+            self.processing_state = ProcessingState::AutoProcess;
+        }
         self.revision += 1;
         id
     }
@@ -359,15 +382,6 @@ impl AcpThread {
     }
 
     fn send_queued_message(&mut self, entry: QueueEntry, cx: &mut Context<Self>) {
-        let is_native_command = entry
-            .content
-            .first()
-            .and_then(|block| match block {
-                acp_v2::ContentBlock::Text(text) => Some(text.text.as_str()),
-                _ => None,
-            })
-            .and_then(|text| leading_native_command(text, self.available_commands()))
-            .is_some();
         let cancelled = self.cancel(cx);
         // Nothing may hold this Thread while it looks idle until the message is submitted.
         let thread = cx.entity();
@@ -384,11 +398,7 @@ impl AcpThread {
                         action_log.buffer_read(buffer, cx);
                     }
                 });
-                if is_native_command {
-                    thread.send_command(entry.content, cx)
-                } else {
-                    thread.send(entry.content, cx)
-                }
+                thread.send_message(entry.content, cx)
             });
             drop(thread);
             submission.await?;
@@ -519,6 +529,39 @@ mod tests {
             assert_eq!(thread.status(), ThreadStatus::Idle);
             assert!(thread.is_idle_for_retention());
         });
+    }
+
+    #[gpui::test]
+    async fn test_a_queued_built_in_command_runs_bare_and_its_rest_goes_next(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (thread, connection) = start_thread(cx).await;
+        thread.update(cx, |thread, cx| {
+            thread.update_available_commands(
+                vec![acp_v2::AvailableCommand::Command(
+                    acp_v2::Command::new("compact", "").meta(crate::meta_with_command_category(
+                        crate::CommandCategory::Native,
+                    )),
+                )],
+                cx,
+            )
+        });
+        send(&thread, "first", cx);
+        enqueue(&thread, "/compact then add tests", cx);
+        enqueue(&thread, "third", cx);
+
+        end_turn(&thread, &connection, cx);
+        assert_eq!(
+            sent_messages(&thread, cx),
+            ["first"],
+            "the command shouldn't show as a message"
+        );
+        assert_eq!(queued_messages(&thread, cx), ["then add tests", "third"]);
+
+        end_turn(&thread, &connection, cx);
+        assert_eq!(sent_messages(&thread, cx), ["first", "then add tests"]);
+        assert_eq!(queued_messages(&thread, cx), ["third"]);
     }
 
     #[gpui::test]

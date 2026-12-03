@@ -104,14 +104,46 @@ pub struct KnownProject {
     /// The Project's folders. On a remote host, they're paths on that host.
     pub paths: Vec<PathBuf>,
     pub remote: Option<RemoteHost>,
+    /// Set when the Project is on a remote computer that Zed can't reach now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<UnavailableProject>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteHost {
-    /// `ssh`, `wsl` or `docker`.
-    pub kind: String,
+    pub kind: RemoteKind,
     pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteKind {
+    Ssh,
+    Wsl,
+    Docker,
+    /// A kind of remote computer this version of the API doesn't name.
+    Other,
+}
+
+/// Why a remote Project can't be reached now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnavailableProject {
+    pub reason: UnavailableReason,
+    /// Written for the user.
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableReason {
+    /// Reconnecting needs a password or passphrase, which only the computer can give.
+    NeedsAuthentication,
+    /// A window lost its connection to the remote computer and stopped reconnecting.
+    Disconnected,
+    /// A window is reconnecting to the remote computer.
+    Reconnecting,
 }
 
 /// `_zed/agents`: the agents a device can start a Thread with.
@@ -328,7 +360,9 @@ pub(crate) async fn serve(
             agent_client_protocol::on_receive_notification!(),
         )
         .connect_with(transport, async move |device: DeviceConnectionTo| {
-            connection.send(device.clone()).ok();
+            if connection.send(device.clone()).is_err() {
+                log::debug!("The Host stopped serving a Paired Device before it connected");
+            }
             device.into_raw().incoming_closed().await;
             Ok(())
         })
