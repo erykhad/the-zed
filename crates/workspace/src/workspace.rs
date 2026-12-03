@@ -156,7 +156,7 @@ use uuid::Uuid;
 pub use workspace_settings::{
     AccessibleMode, AutosaveSetting, BottomDockLayout, EncodingDisplayOptions, FocusFollowsMouse,
     RestoreOnStartupBehavior, StatusBarSettings, TabBarSettings, WorkspaceSettings,
-    closing_last_window_quits_app, observe_accessible_mode,
+    closing_last_window_quits_app, observe_accessible_mode, set_keep_running_without_windows,
 };
 use zed_actions::{Spawn, auto_update::Check, feedback::FileBugReport, theme::ToggleMode};
 
