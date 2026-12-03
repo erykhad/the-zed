@@ -40,6 +40,10 @@ pub struct DiffPatchFile {
 pub struct DiffPatchHunk {
     pub header: SharedString,
     pub buffer: Entity<MultiBuffer>,
+    /// The lines the hunk replaces and the lines it puts in their place, for screens that
+    /// show the hunk outside Zed.
+    pub old_text: SharedString,
+    pub new_text: SharedString,
     _update_diff: Task<()>,
 }
 
@@ -221,6 +225,8 @@ impl DiffPatchHunk {
             range_label(hunk.new_start, hunk.new_count),
         )
         .into();
+        let old_text = SharedString::from(hunk.old_text.clone());
+        let new_text = SharedString::from(hunk.new_text.clone());
         let new_buffer = cx.new(|cx| {
             let mut buffer = Buffer::local(hunk.new_text, cx);
             buffer.set_capability(Capability::ReadOnly, cx);
@@ -264,6 +270,8 @@ impl DiffPatchHunk {
         Self {
             header,
             buffer: multibuffer,
+            old_text,
+            new_text,
             _update_diff: task,
         }
     }

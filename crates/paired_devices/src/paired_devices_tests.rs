@@ -3639,3 +3639,136 @@ async fn test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes(
         .expect_err("a new git worktree needs a window");
     assert_eq!(in_worktree.to_string(), NEW_WORKTREE_NEEDS_A_WINDOW);
 }
+
+#[gpui::test]
+async fn test_subagent_permission_request_reaches_the_devices_of_its_parent(
+    cx: &mut TestAppContext,
+) {
+    let threads_host = ThreadsHost::new(
+        "test_subagent_permission_request_reaches_the_devices_of_its_parent",
+        cx,
+    )
+    .await;
+    let device = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&device], cx).await;
+    let _turn = start_turn(&thread, cx);
+    let subagent = cx.update(|cx| {
+        let parent = thread.read(cx);
+        let parent_session_id = parent.session_id().clone();
+        let connection = parent.connection().clone();
+        let project = parent.project().clone();
+        let action_log = cx.new(|_| action_log::ActionLog::new(project.clone()));
+        let subagent = cx.new(|cx| {
+            AcpThread::new(
+                Some(parent_session_id),
+                Some("Write the tests".into()),
+                None,
+                connection,
+                project,
+                action_log,
+                acp_v2::SessionId::new("subagent"),
+                watch::Receiver::constant(acp_v2::PromptCapabilities::new()),
+                cx,
+            )
+        });
+        thread.update(cx, |thread, cx| {
+            thread.register_subagent(subagent.clone(), cx)
+        });
+        subagent
+    });
+    cx.run_until_parked();
+
+    let (_, outcome) = request_authorization(&subagent, external_agent_options(), cx);
+
+    let mut prompts = device.take_permission_prompts();
+    assert_eq!(prompts.len(), 1, "the device should be asked");
+    let prompt = prompts.remove(0);
+    assert_eq!(
+        prompt.0.session_id,
+        session_id_of(thread_id),
+        "the request should come as part of the parent's session"
+    );
+    assert_eq!(
+        prompt
+            .0
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("zed"))
+            .map(|zed| zed["subagent"].clone()),
+        Some(json!({ "title": "Write the tests" }))
+    );
+    answer(prompt, "allow-once");
+    cx.run_until_parked();
+    assert_eq!(
+        selected_option(outcome.await),
+        Some((
+            "allow-once".to_string(),
+            acp_v2::PermissionOptionKind::AllowOnce
+        )),
+        "the device's answer should reach the subagent"
+    );
+}
+
+#[gpui::test]
+async fn test_patches_and_plans_reach_the_device(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new("test_patches_and_plans_reach_the_device", cx).await;
+    let device = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&device], cx).await;
+    let diff: acp_v2::Diff = serde_json::from_value(json!({
+        "changes": [{ "operation": "modify", "path": "/project/file.txt" }],
+        "patch": {
+            "format": "git_patch",
+            "text": "--- /project/file.txt\n+++ /project/file.txt\n@@ -1 +1 @@\n-Hello\n+Hi\n"
+        }
+    }))
+    .expect("a valid v2 diff");
+
+    thread.update(cx, |thread, cx| {
+        thread
+            .upsert_wire_tool_call(
+                acp_v2::ToolCallUpdate::new("patch-1")
+                    .title("Edit file.txt")
+                    .content(vec![acp_v2::ToolCallContent::Diff(Box::new(diff))]),
+                cx,
+            )
+            .expect("the tool call should be added");
+        thread
+            .update_plan(
+                acp::Plan::new(vec![acp::PlanEntry::new(
+                    "Greet politely",
+                    acp::PlanEntryPriority::High,
+                    acp::PlanEntryStatus::InProgress,
+                )]),
+                cx,
+            )
+            .expect("the plan should be set");
+    });
+    cx.run_until_parked();
+
+    let updates = device.take_session_updates(&session_id_of(thread_id));
+    let tool_call = updates
+        .iter()
+        .find_map(|update| match update {
+            acp::SessionUpdate::ToolCall(call) if call.tool_call_id.0.as_ref() == "patch-1" => {
+                Some(call.clone())
+            }
+            _ => None,
+        })
+        .expect("the device should get the tool call");
+    assert_eq!(
+        tool_call.content,
+        [acp::ToolCallContent::Diff(
+            acp::Diff::new("/project/file.txt", "Hi\n").old_text("Hello\n".to_string())
+        )]
+    );
+    assert!(
+        updates.contains(&acp::SessionUpdate::Plan(acp::Plan::new(vec![
+            acp::PlanEntry::new(
+                "Greet politely",
+                acp::PlanEntryPriority::High,
+                acp::PlanEntryStatus::InProgress,
+            )
+        ]))),
+        "the device should get the plan: {updates:?}"
+    );
+}
