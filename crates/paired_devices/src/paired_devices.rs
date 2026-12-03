@@ -1,0 +1,64 @@
+//! Lets Paired Devices, such as a phone running the mobile app, control this
+//! Host's agent Threads over the user's tailnet.
+
+mod acp_endpoint;
+mod host;
+mod listener;
+mod pair_device_modal;
+mod pairing;
+mod persistence;
+mod tailscale;
+
+#[cfg(test)]
+mod paired_devices_tests;
+
+use gpui::{App, AppContext as _, actions};
+use settings::{RegisterSetting, Settings, SettingsContent};
+use std::sync::Arc;
+use workspace::Workspace;
+
+pub use host::{ConnectionRejected, DeviceId, Event, Host, ListenerState, PairedDevice};
+pub use listener::{CONNECT_PATH, PAIR_PATH};
+pub use pair_device_modal::PairDeviceModal;
+pub use pairing::{
+    PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairingError, PairingEvent, PairingPayload,
+    PairingRequest, PairingResponse, PairingSession, PairingState,
+};
+pub use persistence::PairedDevicesDb;
+#[cfg(any(test, feature = "test-support"))]
+pub use tailscale::FakeTailscale;
+pub use tailscale::{TailnetIdentity, Tailscale, TailscaleCli, TailscaleStatus};
+
+actions!(
+    paired_devices,
+    [
+        /// Shows a QR code that the mobile app scans to pair a phone with this computer.
+        PairDevice
+    ]
+);
+
+#[derive(Clone, Copy, Debug, RegisterSetting)]
+pub struct PairedDevicesSettings {
+    pub port: u16,
+}
+
+impl Settings for PairedDevicesSettings {
+    fn from_settings(content: &SettingsContent) -> Self {
+        let paired_devices = content.paired_devices.as_ref().unwrap();
+        Self {
+            port: paired_devices.port.unwrap(),
+        }
+    }
+}
+
+pub fn init(cx: &mut App) {
+    let host = cx.new(|cx| Host::new(Arc::new(TailscaleCli), PairedDevicesDb::global(cx), cx));
+    Host::set_global(host, cx);
+
+    cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
+        workspace.register_action(|workspace, _: &PairDevice, window, cx| {
+            PairDeviceModal::toggle(workspace, window, cx);
+        });
+    })
+    .detach();
+}

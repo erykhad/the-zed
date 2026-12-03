@@ -10716,6 +10716,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "paired_devices"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "async-tungstenite",
+ "base64 0.22.1",
+ "db",
+ "futures 0.3.34",
+ "gpui",
+ "httparse",
+ "log",
+ "menu",
+ "parking_lot",
+ "qrcode",
+ "rand 0.9.4",
+ "release_channel",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2 0.10.9",
+ "smol",
+ "time",
+ "ui",
+ "util",
+ "uuid",
+ "workspace",
+]
+
+[[package]]
 name = "palette"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12459,6 +12489,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14184,6 +14220,7 @@ dependencies = [
  "language_models",
  "log",
  "menu",
+ "paired_devices",
  "paths",
  "picker",
  "platform_title_bar",
@@ -14200,6 +14237,8 @@ dependencies = [
  "strum",
  "theme",
  "theme_settings",
+ "time",
+ "time_format",
  "ui",
  "ui_input",
  "url",
@@ -19406,6 +19445,7 @@ dependencies = [
  "onboarding",
  "outline",
  "outline_panel",
+ "paired_devices",
  "parking_lot",
  "paths",
  "picker",
