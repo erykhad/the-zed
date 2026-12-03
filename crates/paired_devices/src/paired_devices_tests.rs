@@ -38,8 +38,9 @@ use workspace::AppState;
 
 use crate::{
     ChangedFile, ChangedFilesRequest, ConnectionRejected, Event, FakeTailscale, Host,
-    PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb, PairingError, PairingRequest,
-    PairingResponse, PairingSession, PairingState, REMOTE_PROJECT_UNAVAILABLE, TailnetIdentity,
+    MessageQueueNotification, PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb,
+    PairingError, PairingRequest, PairingResponse, PairingSession, PairingState,
+    PermissionWithdrawnNotification, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE, TailnetIdentity,
     TailscaleStatus, ThreadStatus, ThreadStatusNotification,
 };
 
@@ -104,13 +105,21 @@ fn pair(
 enum DeviceNotification {
     Session(acp::SessionNotification),
     ThreadStatus(ThreadStatusNotification),
+    MessageQueue(MessageQueueNotification),
+    PermissionWithdrawn(PermissionWithdrawnNotification),
 }
+
+type PermissionPrompt = (
+    acp::RequestPermissionRequest,
+    agent_client_protocol::v1::Responder<acp::RequestPermissionResponse>,
+);
 
 /// The phone's end of a device connection.
 struct TestDevice {
     connection: agent_client_protocol::v1::ConnectionTo<Agent>,
     closed: Arc<AtomicBool>,
     notifications: Arc<parking_lot::Mutex<Vec<DeviceNotification>>>,
+    permission_prompts: Arc<parking_lot::Mutex<Vec<PermissionPrompt>>>,
     _task: Task<Result<(), agent_client_protocol::Error>>,
 }
 
@@ -127,6 +136,7 @@ impl TestDevice {
 
         let closed = Arc::new(AtomicBool::new(false));
         let notifications = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let permission_prompts = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let (connection_tx, connection_rx) = oneshot::channel();
         let task = cx.background_spawn({
             let closed = closed.clone();
@@ -156,6 +166,42 @@ impl TestDevice {
                     },
                     agent_client_protocol::on_receive_notification!(),
                 )
+                .on_receive_notification(
+                    {
+                        let notifications = notifications.clone();
+                        async move |notification: MessageQueueNotification, _connection| {
+                            notifications
+                                .lock()
+                                .push(DeviceNotification::MessageQueue(notification));
+                            Ok(())
+                        }
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .on_receive_notification(
+                    {
+                        let notifications = notifications.clone();
+                        async move |notification: PermissionWithdrawnNotification, _connection| {
+                            notifications
+                                .lock()
+                                .push(DeviceNotification::PermissionWithdrawn(notification));
+                            Ok(())
+                        }
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .on_receive_request(
+                    {
+                        let permission_prompts = permission_prompts.clone();
+                        async move |request: acp::RequestPermissionRequest,
+                                    responder,
+                                    _connection| {
+                            permission_prompts.lock().push((request, responder));
+                            Ok(())
+                        }
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
                 .connect_with(device_transport, async move |connection| {
                     let raw_connection = connection.clone().into_raw();
                     connection_tx.send(connection).ok();
@@ -171,6 +217,7 @@ impl TestDevice {
             connection,
             closed,
             notifications,
+            permission_prompts,
             _task: task,
         })
     }
@@ -185,6 +232,52 @@ impl TestDevice {
         request: Request,
     ) -> Result<Request::Response, agent_client_protocol::Error> {
         self.connection.send_request(request).block_task().await
+    }
+
+    /// Sends a request whose response comes later, such as a prompt that runs a turn.
+    fn start_request<Request: JsonRpcRequest>(
+        &self,
+        request: Request,
+        cx: &mut TestAppContext,
+    ) -> Task<Result<Request::Response, agent_client_protocol::Error>>
+    where
+        Request::Response: Send + 'static,
+    {
+        let response = self.connection.send_request(request).block_task();
+        let task = cx.background_spawn(response);
+        cx.run_until_parked();
+        task
+    }
+
+    fn take_permission_prompts(&self) -> Vec<PermissionPrompt> {
+        std::mem::take(&mut *self.permission_prompts.lock())
+    }
+
+    /// The `_zed/message_queue` notifications received for `session_id`, taking them.
+    fn take_queue_updates(&self, session_id: &acp::SessionId) -> Vec<MessageQueueNotification> {
+        let mut notifications = self.notifications.lock();
+        let mut updates = Vec::new();
+        notifications.retain(|notification| match notification {
+            DeviceNotification::MessageQueue(update) if &update.session_id == session_id => {
+                updates.push(update.clone());
+                false
+            }
+            _ => true,
+        });
+        updates
+    }
+
+    fn take_withdrawals(&self) -> Vec<PermissionWithdrawnNotification> {
+        let mut notifications = self.notifications.lock();
+        let mut withdrawals = Vec::new();
+        notifications.retain(|notification| match notification {
+            DeviceNotification::PermissionWithdrawn(withdrawal) => {
+                withdrawals.push(withdrawal.clone());
+                false
+            }
+            _ => true,
+        });
+        withdrawals
     }
 
     fn take_notifications(&self) -> Vec<DeviceNotification> {
@@ -1293,4 +1386,596 @@ async fn test_disconnecting_releases_the_threads_a_device_had_open(cx: &mut Test
         !project.is_upgradable(),
         "the windowless Project should be released"
     );
+}
+
+// Steering and approving.
+
+/// Saves a Thread and has each device load it, clearing what loading sent them.
+async fn load_thread_on(
+    threads_host: &ThreadsHost,
+    devices: &[&TestDevice],
+    cx: &mut TestAppContext,
+) -> (ThreadId, Entity<AcpThread>) {
+    let thread_id = threads_host.save_thread(Some("saved"), &[path!("/project")], None, false, cx);
+    for device in devices {
+        device
+            .request(load_request(thread_id))
+            .await
+            .expect("the Host should load the Thread");
+        device.take_notifications();
+    }
+    let thread = threads_host
+        .held_thread(thread_id, cx)
+        .expect("the Host should hold the Thread");
+    (thread_id, thread)
+}
+
+fn prompt_request(thread_id: ThreadId, text: &str) -> acp::PromptRequest {
+    acp::PromptRequest::new(session_id_of(thread_id), vec![text.into()])
+}
+
+fn answer(prompt: PermissionPrompt, option_id: &str) {
+    prompt
+        .1
+        .respond(acp::RequestPermissionResponse::new(
+            acp::RequestPermissionOutcome::Selected(acp::SelectedPermissionOutcome::new(
+                option_id.to_string(),
+            )),
+        ))
+        .expect("the device should send its answer");
+}
+
+fn run_tool_call() -> acp::ToolCallUpdate {
+    acp::ToolCallUpdate::new(
+        "run-1",
+        acp::ToolCallUpdateFields::new()
+            .title("Run cargo test".to_string())
+            .kind(acp::ToolKind::Execute),
+    )
+}
+
+/// The options an external agent such as Claude Code offers.
+fn external_agent_options() -> acp_thread::PermissionOptions {
+    acp_thread::PermissionOptions::Flat(vec![
+        acp_v2::PermissionOption::new(
+            "allow-once",
+            "Allow",
+            acp_v2::PermissionOptionKind::AllowOnce,
+        ),
+        acp_v2::PermissionOption::new(
+            "allow-always",
+            "Always allow",
+            acp_v2::PermissionOptionKind::AllowAlways,
+        ),
+        acp_v2::PermissionOption::new(
+            "reject-once",
+            "Reject",
+            acp_v2::PermissionOptionKind::RejectOnce,
+        ),
+    ])
+}
+
+fn request_authorization(
+    thread: &Entity<AcpThread>,
+    options: acp_thread::PermissionOptions,
+    cx: &mut TestAppContext,
+) -> (
+    acp_thread::PermissionRequestId,
+    Task<acp_thread::RequestPermissionOutcome>,
+) {
+    let request = thread.update(cx, |thread, cx| {
+        thread.request_tool_call_authorization_with_id(
+            run_tool_call(),
+            options,
+            acp_thread::AuthorizationKind::PermissionGrant,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    request.expect("the Thread should ask for permission")
+}
+
+fn selected_option(
+    outcome: acp_thread::RequestPermissionOutcome,
+) -> Option<(String, acp_v2::PermissionOptionKind)> {
+    match outcome {
+        acp_thread::RequestPermissionOutcome::Selected(outcome) => {
+            Some((outcome.option_id.0.to_string(), outcome.option_kind))
+        }
+        _ => None,
+    }
+}
+
+fn run_tool_status(
+    thread: &Entity<AcpThread>,
+    cx: &mut TestAppContext,
+) -> Option<acp_thread::ToolCallStatus> {
+    thread.read_with(cx, |thread, _| {
+        thread
+            .tool_call(&acp_v2::ToolCallId::new("run-1"))
+            .map(|(_, call)| call.status())
+    })
+}
+
+fn option_summary(
+    request: &acp::RequestPermissionRequest,
+) -> Vec<(String, String, acp::PermissionOptionKind)> {
+    request
+        .options
+        .iter()
+        .map(|option| {
+            (
+                option.option_id.0.to_string(),
+                option.name.clone(),
+                option.kind,
+            )
+        })
+        .collect()
+}
+
+fn zed_request_id(request: &acp::RequestPermissionRequest) -> String {
+    request
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("zed"))
+        .and_then(|zed| zed.get("requestId"))
+        .and_then(|request_id| request_id.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[gpui::test]
+async fn test_follow_up_to_an_idle_thread_starts_a_turn(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new("test_follow_up_to_an_idle_thread_starts_a_turn", cx).await;
+    let device = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&device], cx).await;
+
+    let prompt = device.start_request(prompt_request(thread_id, "Fix the greeting"), cx);
+
+    assert_eq!(
+        thread.read_with(cx, |thread, _| thread.status()),
+        acp_thread::ThreadStatus::Generating
+    );
+    assert_eq!(
+        device.take_session_updates(&session_id_of(thread_id)),
+        [user_text("Fix the greeting")],
+        "the device's message should show like anyone else's"
+    );
+    assert!(thread.read_with(cx, |thread, _| thread.message_queue().is_empty()));
+
+    end_turn(&threads_host.agent, &thread, cx);
+    assert_eq!(
+        prompt.await.map(|response| response.stop_reason),
+        Ok(acp::StopReason::EndTurn),
+        "the prompt should be answered when its turn ends"
+    );
+}
+
+#[gpui::test]
+async fn test_follow_up_to_a_running_thread_is_queued_and_shown_everywhere(
+    cx: &mut TestAppContext,
+) {
+    let threads_host = ThreadsHost::new(
+        "test_follow_up_to_a_running_thread_is_queued_and_shown_everywhere",
+        cx,
+    )
+    .await;
+    let phone = threads_host.connect_device(cx).await;
+    let tablet = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&phone, &tablet], cx).await;
+    let _turn = start_turn(&thread, cx);
+    phone.take_notifications();
+    tablet.take_notifications();
+
+    let response = phone
+        .request(prompt_request(thread_id, "Then add tests"))
+        .await
+        .expect("the Host should queue the message");
+    cx.run_until_parked();
+
+    assert_eq!(response.stop_reason, acp::StopReason::EndTurn);
+    assert_eq!(
+        response.meta.and_then(|meta| meta.get("zed").cloned()),
+        Some(json!({ "queuedMessageId": 0 }))
+    );
+    // The agent panel shows the Thread's queue.
+    assert_eq!(
+        thread.read_with(cx, |thread, _| {
+            thread
+                .message_queue()
+                .iter()
+                .map(|entry| entry.content.clone())
+                .collect::<Vec<_>>()
+        }),
+        [vec![acp_v2::ContentBlock::from("Then add tests")]]
+    );
+    for device in [&phone, &tablet] {
+        assert_eq!(
+            device.take_queue_updates(&session_id_of(thread_id)),
+            [MessageQueueNotification {
+                session_id: session_id_of(thread_id),
+                messages: vec![QueuedMessage {
+                    id: 0,
+                    content: vec!["Then add tests".into()],
+                }],
+                paused: false,
+            }]
+        );
+        device.take_session_updates(&session_id_of(thread_id));
+    }
+
+    end_turn(&threads_host.agent, &thread, cx);
+
+    assert_eq!(
+        thread.read_with(cx, |thread, _| thread.status()),
+        acp_thread::ThreadStatus::Generating,
+        "the queued message should start the next turn"
+    );
+    for device in [&phone, &tablet] {
+        assert_eq!(
+            device.take_queue_updates(&session_id_of(thread_id)),
+            [MessageQueueNotification {
+                session_id: session_id_of(thread_id),
+                messages: Vec::new(),
+                paused: false,
+            }]
+        );
+        assert_eq!(
+            device.take_session_updates(&session_id_of(thread_id)),
+            [user_text("Then add tests")]
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_stopping_from_a_device_stops_the_thread(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new("test_stopping_from_a_device_stops_the_thread", cx).await;
+    let device = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&device], cx).await;
+    let prompt = device.start_request(prompt_request(thread_id, "Fix the greeting"), cx);
+    assert_eq!(
+        thread.read_with(cx, |thread, _| thread.status()),
+        acp_thread::ThreadStatus::Generating
+    );
+
+    device
+        .connection
+        .send_notification(acp::CancelNotification::new(session_id_of(thread_id)))
+        .expect("the device should send the cancellation");
+    cx.run_until_parked();
+
+    assert_eq!(
+        thread.read_with(cx, |thread, _| thread.status()),
+        acp_thread::ThreadStatus::Idle
+    );
+    assert!(
+        thread.read_with(cx, |thread, _| thread.message_queue().is_paused()),
+        "like the agent panel's Stop, stopping should hold back the queue"
+    );
+    assert_eq!(
+        prompt.await.map(|response| response.stop_reason),
+        Ok(acp::StopReason::Cancelled)
+    );
+}
+
+#[gpui::test]
+async fn test_permission_request_reaches_every_device_and_the_first_answer_wins(
+    cx: &mut TestAppContext,
+) {
+    let threads_host = ThreadsHost::new(
+        "test_permission_request_reaches_every_device_and_the_first_answer_wins",
+        cx,
+    )
+    .await;
+    let phone = threads_host.connect_device(cx).await;
+    let tablet = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&phone, &tablet], cx).await;
+    let _turn = start_turn(&thread, cx);
+
+    let (request_id, outcome) = request_authorization(&thread, external_agent_options(), cx);
+
+    let mut phone_prompts = phone.take_permission_prompts();
+    let tablet_prompts = tablet.take_permission_prompts();
+    for prompts in [&phone_prompts, &tablet_prompts] {
+        let [(request, _)] = prompts.as_slice() else {
+            panic!(
+                "every device should get the request once, got {}",
+                prompts.len()
+            );
+        };
+        assert_eq!(request.session_id, session_id_of(thread_id));
+        assert_eq!(
+            request.tool_call.tool_call_id,
+            acp::ToolCallId::new("run-1")
+        );
+        assert_eq!(
+            request.tool_call.fields.title.as_deref(),
+            Some("Run cargo test")
+        );
+        assert_eq!(
+            option_summary(request),
+            [
+                (
+                    "allow-once".into(),
+                    "Allow".into(),
+                    acp::PermissionOptionKind::AllowOnce
+                ),
+                (
+                    "allow-always".into(),
+                    "Always allow".into(),
+                    acp::PermissionOptionKind::AllowAlways
+                ),
+                (
+                    "reject-once".into(),
+                    "Reject".into(),
+                    acp::PermissionOptionKind::RejectOnce
+                ),
+            ]
+        );
+    }
+    let request_id_string = zed_request_id(&tablet_prompts[0].0);
+    assert!(!request_id_string.is_empty());
+
+    answer(phone_prompts.remove(0), "allow-always");
+    cx.run_until_parked();
+
+    assert_eq!(
+        selected_option(outcome.await),
+        Some((
+            "allow-always".into(),
+            acp_v2::PermissionOptionKind::AllowAlways
+        )),
+        "the agent should get the device's answer"
+    );
+    assert!(
+        thread.read_with(cx, |thread, _| thread
+            .permission_request(request_id)
+            .is_none()),
+        "the prompt should be resolved for the agent panel too"
+    );
+    assert_eq!(
+        tablet.take_withdrawals(),
+        [PermissionWithdrawnNotification {
+            session_id: session_id_of(thread_id),
+            tool_call_id: acp::ToolCallId::new("run-1"),
+            request_id: request_id_string,
+        }]
+    );
+    assert_eq!(
+        phone.take_withdrawals(),
+        [],
+        "the device that answered knows"
+    );
+
+    let status = run_tool_status(&thread, cx);
+    for prompt in tablet_prompts {
+        answer(prompt, "reject-once");
+    }
+    cx.run_until_parked();
+    assert_eq!(
+        run_tool_status(&thread, cx),
+        status,
+        "a second answer should be ignored"
+    );
+    assert_ne!(status, Some(acp_thread::ToolCallStatus::Rejected));
+}
+
+#[gpui::test]
+async fn test_answer_in_the_agent_panel_withdraws_the_devices_prompts(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new(
+        "test_answer_in_the_agent_panel_withdraws_the_devices_prompts",
+        cx,
+    )
+    .await;
+    let phone = threads_host.connect_device(cx).await;
+    let (thread_id, thread) = load_thread_on(&threads_host, &[&phone], cx).await;
+    let _turn = start_turn(&thread, cx);
+    let (request_id, outcome) = request_authorization(&thread, external_agent_options(), cx);
+
+    // A device that loads the Thread while the prompt is open gets it too.
+    let tablet = threads_host.connect_device(cx).await;
+    tablet
+        .request(load_request(thread_id))
+        .await
+        .expect("the Host should load the Thread");
+    cx.run_until_parked();
+    let phone_prompts = phone.take_permission_prompts();
+    let tablet_prompts = tablet.take_permission_prompts();
+    assert_eq!(phone_prompts.len(), 1);
+    assert_eq!(tablet_prompts.len(), 1);
+
+    // What the agent panel does when the user clicks Allow.
+    thread.update(cx, |thread, cx| {
+        thread.authorize_permission_request(
+            request_id,
+            acp_thread::SelectedPermissionOutcome::new(
+                acp_v2::PermissionOptionId::new("allow-once"),
+                acp_v2::PermissionOptionKind::AllowOnce,
+            ),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    for device in [&phone, &tablet] {
+        assert_eq!(
+            device
+                .take_withdrawals()
+                .into_iter()
+                .map(|withdrawal| withdrawal.tool_call_id)
+                .collect::<Vec<_>>(),
+            [acp::ToolCallId::new("run-1")]
+        );
+    }
+
+    let status = run_tool_status(&thread, cx);
+    for prompt in phone_prompts {
+        answer(prompt, "reject-once");
+    }
+    cx.run_until_parked();
+    assert_eq!(
+        selected_option(outcome.await),
+        Some(("allow-once".into(), acp_v2::PermissionOptionKind::AllowOnce))
+    );
+    assert_eq!(
+        run_tool_status(&thread, cx),
+        status,
+        "a device's late answer should be ignored"
+    );
+}
+
+#[gpui::test]
+async fn test_always_allow_from_a_device_answers_like_the_agent_panel(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new(
+        "test_always_allow_from_a_device_answers_like_the_agent_panel",
+        cx,
+    )
+    .await;
+    let device = threads_host.connect_device(cx).await;
+    let (_, thread) = load_thread_on(&threads_host, &[&device], cx).await;
+    let _turn = start_turn(&thread, cx);
+    let choice = |allow: (&str, acp_v2::PermissionOptionKind),
+                  deny: (&str, acp_v2::PermissionOptionKind),
+                  label: &str| acp_thread::PermissionOptionChoice {
+        allow: acp_v2::PermissionOption::new(allow.0.to_string(), label, allow.1),
+        deny: acp_v2::PermissionOption::new(deny.0.to_string(), label, deny.1),
+        sub_patterns: Vec::new(),
+    };
+    // The choices Zed's agent offers for a terminal command. Its "always" answers are saved to
+    // the user's settings by the agent, from the outcome it receives.
+    let options = acp_thread::PermissionOptions::Dropdown(vec![
+        choice(
+            (
+                "always_allow:terminal",
+                acp_v2::PermissionOptionKind::AllowAlways,
+            ),
+            (
+                "always_deny:terminal",
+                acp_v2::PermissionOptionKind::RejectAlways,
+            ),
+            "Always for terminal",
+        ),
+        choice(
+            ("allow", acp_v2::PermissionOptionKind::AllowOnce),
+            ("deny", acp_v2::PermissionOptionKind::RejectOnce),
+            "Only this time",
+        ),
+    ]);
+    let panel_always_allow = options
+        .first_option_of_kind(acp_v2::PermissionOptionKind::AllowAlways)
+        .map(|option| (option.option_id.0.to_string(), option.kind.clone()))
+        .expect("the panel offers always allow");
+    let (_, outcome) = request_authorization(&thread, options, cx);
+
+    let mut prompts = device.take_permission_prompts();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(
+        option_summary(&prompts[0].0),
+        [
+            (
+                "allow".into(),
+                "Allow once".into(),
+                acp::PermissionOptionKind::AllowOnce
+            ),
+            (
+                "always_allow:terminal".into(),
+                "Always for terminal".into(),
+                acp::PermissionOptionKind::AllowAlways
+            ),
+            (
+                "deny".into(),
+                "Deny".into(),
+                acp::PermissionOptionKind::RejectOnce
+            ),
+        ]
+    );
+
+    answer(prompts.remove(0), "always_allow:terminal");
+    cx.run_until_parked();
+
+    match outcome.await {
+        acp_thread::RequestPermissionOutcome::Selected(selected) => {
+            assert_eq!(
+                (selected.option_id.0.to_string(), selected.option_kind),
+                panel_always_allow
+            );
+            assert!(
+                selected.params.is_none(),
+                "the panel's always allow carries no command patterns"
+            );
+        }
+        other => panic!("expected the device's answer, got {other:?}"),
+    }
+}
+
+#[gpui::test]
+async fn test_device_answers_a_v2_agents_permission_request(cx: &mut TestAppContext) {
+    let threads_host =
+        ThreadsHost::new("test_device_answers_a_v2_agents_permission_request", cx).await;
+    let device = threads_host.connect_device(cx).await;
+    let (_, thread) = load_thread_on(&threads_host, &[&device], cx).await;
+    let _turn = start_turn(&thread, cx);
+    let agent_session_id = thread.read_with(cx, |thread, _| thread.session_id().clone());
+
+    let (_, outcome) = thread
+        .update(cx, |thread, cx| {
+            thread.request_permission(
+                acp_v2::RequestPermissionRequest::new(
+                    agent_session_id,
+                    "Read your SSH keys?",
+                    vec![
+                        acp_v2::PermissionOption::new(
+                            "yes",
+                            "Yes",
+                            acp_v2::PermissionOptionKind::AllowOnce,
+                        ),
+                        acp_v2::PermissionOption::new(
+                            "no",
+                            "No",
+                            acp_v2::PermissionOptionKind::RejectOnce,
+                        ),
+                    ],
+                ),
+                cx,
+            )
+        })
+        .expect("the Thread should ask for permission");
+    cx.run_until_parked();
+
+    let mut prompts = device.take_permission_prompts();
+    assert_eq!(prompts.len(), 1);
+    let request = &prompts[0].0;
+    assert_eq!(
+        request.tool_call.tool_call_id,
+        acp::ToolCallId::new(format!("permission-{}", zed_request_id(request)))
+    );
+    assert_eq!(
+        request.tool_call.fields.title.as_deref(),
+        Some("Read your SSH keys?")
+    );
+    assert_eq!(
+        option_summary(request),
+        [
+            (
+                "yes".into(),
+                "Yes".into(),
+                acp::PermissionOptionKind::AllowOnce
+            ),
+            (
+                "no".into(),
+                "No".into(),
+                acp::PermissionOptionKind::RejectOnce
+            ),
+        ]
+    );
+
+    answer(prompts.remove(0), "yes");
+    cx.run_until_parked();
+
+    match outcome.await {
+        acp_v2::RequestPermissionOutcome::Selected(selected) => {
+            assert_eq!(selected.option_id, acp_v2::PermissionOptionId::new("yes"));
+        }
+        other => panic!("expected the device's answer, got {other:?}"),
+    }
 }

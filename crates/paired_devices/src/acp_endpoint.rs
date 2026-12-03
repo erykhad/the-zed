@@ -50,6 +50,39 @@ pub struct ChangedFile {
     pub lines_removed: u32,
 }
 
+/// `_zed/message_queue`: the messages waiting in a Thread's queue, sent to each device that
+/// loaded the Thread when it loads and whenever the queue changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonRpcNotification)]
+#[notification(method = "_zed/message_queue")]
+#[serde(rename_all = "camelCase")]
+pub struct MessageQueueNotification {
+    pub session_id: acp::SessionId,
+    pub messages: Vec<QueuedMessage>,
+    /// Whether the queue waits for the user instead of sending when the turn ends, for example
+    /// after the Thread was stopped.
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedMessage {
+    /// Unique within the Thread's queue.
+    pub id: u64,
+    pub content: Vec<acp::ContentBlock>,
+}
+
+/// `_zed/permission_withdrawn`: a permission request the Host sent this device was answered
+/// elsewhere, or no longer needs an answer. The device should stop showing it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcNotification)]
+#[notification(method = "_zed/permission_withdrawn")]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionWithdrawnNotification {
+    pub session_id: acp::SessionId,
+    pub tool_call_id: acp::ToolCallId,
+    /// Matches `_meta.zed.requestId` of the withdrawn `session/request_permission`.
+    pub request_id: String,
+}
+
 /// A device's request, handed to the foreground, where the Host's entities live.
 pub(crate) enum DeviceRequest {
     ListSessions(
@@ -65,6 +98,8 @@ pub(crate) enum DeviceRequest {
         v1::Responder<acp::CloseSessionResponse>,
     ),
     ChangedFiles(ChangedFilesRequest, v1::Responder<ChangedFilesResponse>),
+    Prompt(acp::PromptRequest, v1::Responder<acp::PromptResponse>),
+    Cancel(acp::CancelNotification),
 }
 
 impl DeviceRequest {
@@ -76,6 +111,8 @@ impl DeviceRequest {
             Self::LoadSession(_, responder) => responder.respond_with_error(error),
             Self::CloseSession(_, responder) => responder.respond_with_error(error),
             Self::ChangedFiles(_, responder) => responder.respond_with_error(error),
+            Self::Prompt(_, responder) => responder.respond_with_error(error),
+            Self::Cancel(_) => Ok(()),
         };
         if let Err(error) = result {
             log::debug!("Couldn't reject a Paired Device request: {error:?}");
@@ -156,11 +193,31 @@ pub(crate) async fn serve(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: ChangedFilesRequest, responder, _connection| {
-                forward(&requests, DeviceRequest::ChangedFiles(request, responder));
-                Ok(())
+            {
+                let requests = requests.clone();
+                async move |request: ChangedFilesRequest, responder, _connection| {
+                    forward(&requests, DeviceRequest::ChangedFiles(request, responder));
+                    Ok(())
+                }
             },
             agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: acp::PromptRequest, responder, _connection| {
+                    forward(&requests, DeviceRequest::Prompt(request, responder));
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_notification(
+            async move |notification: acp::CancelNotification, _connection| {
+                forward(&requests, DeviceRequest::Cancel(notification));
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
         )
         .connect_with(transport, async move |device: DeviceConnectionTo| {
             connection.send(device.clone()).ok();
