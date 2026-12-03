@@ -298,3 +298,36 @@ pub fn active_thread_id(
 ) -> crate::thread_metadata_store::ThreadId {
     panel.read_with(cx, |panel, cx| panel.active_thread_id(cx).unwrap())
 }
+
+/// Sets up the Host's hold on running Threads, as `agent_ui::init` does, so that a window opened
+/// on a Project the Host holds reuses it.
+pub fn init_host_threads(cx: &mut App) {
+    crate::host_threads::init(cx);
+}
+
+/// Adds an agent panel to `workspace`, as Zed does when it opens a window.
+pub fn add_agent_panel(
+    workspace: &Entity<workspace::Workspace>,
+    cx: &mut VisualTestContext,
+) -> Entity<AgentPanel> {
+    let panel = workspace.update_in(cx, |workspace, window, cx| {
+        let panel = cx.new(|cx| AgentPanel::new(workspace, window, cx));
+        workspace.add_panel(panel.clone(), window, cx);
+        panel
+    });
+    cx.run_until_parked();
+    panel
+}
+
+/// The Thread the panel shows for `thread_id`.
+pub fn shown_thread(
+    panel: &Entity<AgentPanel>,
+    thread_id: crate::thread_metadata_store::ThreadId,
+    cx: &App,
+) -> Option<Entity<acp_thread::AcpThread>> {
+    panel
+        .read(cx)
+        .conversation_view_for_id(&thread_id, cx)?
+        .read(cx)
+        .root_thread(cx)
+}

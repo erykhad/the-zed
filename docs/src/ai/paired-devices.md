@@ -7,7 +7,7 @@ description: Pair a phone with Zed over your Tailscale tailnet, so that it can r
 
 A Paired Device is a phone, running the mobile app, that you've paired with Zed on this computer. Zed is then the phone's Host: the phone connects to it over your own [Tailscale](https://tailscale.com) tailnet, with no hosted relay or account in between.
 
-> **Note:** Pairing, connecting, revoking, watching Threads, sending messages and answering permission prompts work today. Starting Threads from the phone is still being built.
+> **Note:** Pairing, connecting, revoking, watching, starting and steering Threads, and answering permission prompts work today.
 
 ## Before you start
 
@@ -63,6 +63,18 @@ From a Thread open on the phone, you can:
 - **Answer permission prompts** with allow once, always allow, or deny. "Always allow" from the phone has the same effect as in Zed. For terminal commands, choosing which command patterns to always allow needs the computer.
 
 A permission prompt shows in the agent panel and on every phone with the Thread open. The first answer, from any of them, wins, and the prompt disappears from the others. Several phones and the agent panel can show the same Thread at once.
+
+## Start Threads from the phone
+
+The phone lists every Project Zed knows: the Projects in **Open Recent**, local and remote, grouped the same way, plus the Projects of your Threads. It also lists the agents you can use: Zed's agent and the external agents configured in your settings.
+
+Pick a Project and an agent to start a Thread, then send it its first message. Where the agent offers a choice of model or mode, the phone can change it, as the agent panel can.
+
+If the Project has no window, Zed opens it in the background without showing a window. The new Thread shows up in the threads sidebar and on your other phones once it has its first message. Open the Project in Zed later to see the Thread in the agent panel, while it's still running or open on a phone.
+
+In a Thread whose Project has no window, Zed's agent can't start a Thread in a new git worktree, because that opens a new workspace in the window. The agent gets an error asking you to open the Project in Zed. It can still start other Threads in the same Project.
+
+Starting a Thread in a remote Project needs the same connection as opening one of its Threads: if reconnecting needs a password or passphrase, connect from Zed on this computer first.
 
 ## Zed keeps running while a device is paired
 

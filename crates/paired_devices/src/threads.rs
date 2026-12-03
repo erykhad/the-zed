@@ -22,8 +22,14 @@ use remote::{RemoteClient, RemoteConnectionOptions};
 use remote_connection::InteractiveAuthRequired;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use util::path_list::PathList;
+use util::{ResultExt as _, path_list::PathList};
 use workspace::AppState;
+
+use crate::{
+    acp_endpoint::KnownProject,
+    projects::{ProjectLocation, RecentProjectsSource, known_projects, recent_projects_from_db},
+    sibling_threads,
+};
 
 /// The JSON-RPC error code for requests about a remote Project that the Host can't reach without
 /// the user.
@@ -70,6 +76,8 @@ pub(crate) enum ThreadDirectoryEvent {
 #[derive(Clone, Debug)]
 pub(crate) enum OpenThreadError {
     NotFound,
+    UnknownProject,
+    UnknownAgent(String),
     RemoteProjectUnavailable { host: String },
     Failed(SharedString),
 }
@@ -84,6 +92,14 @@ impl OpenThreadError {
             Self::NotFound => RpcError::new(
                 ErrorCode::RESOURCE_NOT_FOUND,
                 "There's no Thread with this session ID on this computer.",
+            ),
+            Self::UnknownProject => RpcError::new(
+                ErrorCode::RESOURCE_NOT_FOUND,
+                "There's no such Project on this computer. Pick one from _zed/projects.",
+            ),
+            Self::UnknownAgent(agent) => RpcError::new(
+                ErrorCode::INVALID_PARAMS,
+                format!("There's no agent {agent:?} on this computer. Pick one from _zed/agents."),
             ),
             Self::RemoteProjectUnavailable { host } => RpcError::new(
                 REMOTE_PROJECT_UNAVAILABLE,
@@ -108,12 +124,20 @@ pub(crate) struct OpenedThread {
 
 type OpenThreadTask = Shared<Task<Result<OpenedThread, OpenThreadError>>>;
 
+/// A Thread a Paired Device started.
+#[derive(Clone)]
+pub(crate) struct StartedThread {
+    pub thread_id: ThreadId,
+    pub opened: OpenedThread,
+}
+
 /// Knows every Thread a Paired Device can list, and the status of the ones loaded on the Host.
 pub(crate) struct ThreadDirectory {
     live_threads: Vec<LiveThread>,
     opening: HashMap<ThreadId, OpenThreadTask>,
     agent_servers: AgentServerFactory,
     remote_connector: RemoteConnector,
+    recent_projects: RecentProjectsSource,
     _new_threads: Subscription,
 }
 
@@ -121,6 +145,8 @@ struct LiveThread {
     entity_id: EntityId,
     thread: WeakEntity<AcpThread>,
     status: ThreadStatus,
+    /// Set for Threads the Host started. No agent panel saves their metadata, so the Host does.
+    started_as: Option<ThreadId>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -146,6 +172,7 @@ impl ThreadDirectory {
         remote_connector: RemoteConnector,
         cx: &mut Context<Self>,
     ) -> Self {
+        let recent_projects = recent_projects_from_db();
         let this = cx.weak_entity();
         let new_threads = cx.observe_new(move |_: &mut AcpThread, _, cx| {
             let thread = cx.entity();
@@ -161,6 +188,7 @@ impl ThreadDirectory {
             opening: HashMap::default(),
             agent_servers,
             remote_connector,
+            recent_projects,
             _new_threads: new_threads,
         }
     }
@@ -175,15 +203,30 @@ impl ThreadDirectory {
         self.remote_connector = remote_connector;
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_recent_projects(&mut self, recent_projects: RecentProjectsSource) {
+        self.recent_projects = recent_projects;
+    }
+
     fn track(&mut self, thread: Entity<AcpThread>, cx: &mut Context<Self>) {
         // Subagents' Threads are part of their parent's.
         if thread.read(cx).parent_session_id().is_some() {
             return;
         }
         let entity_id = thread.entity_id();
+        if self
+            .live_threads
+            .iter()
+            .any(|live| live.entity_id == entity_id)
+        {
+            return;
+        }
         let status = ThreadStatus::of(thread.read(cx));
         let subscriptions = [
-            cx.subscribe(&thread, move |this, thread, _: &AcpThreadEvent, cx| {
+            cx.subscribe(&thread, move |this, thread, event: &AcpThreadEvent, cx| {
+                if affects_metadata(event) {
+                    this.save_started_thread(entity_id, &thread, cx);
+                }
                 this.update_status(entity_id, &thread, cx);
             }),
             cx.observe_release(&thread, move |this, thread, cx| {
@@ -194,11 +237,31 @@ impl ThreadDirectory {
             entity_id,
             thread: thread.downgrade(),
             status,
+            started_as: None,
             _subscriptions: subscriptions,
         });
         if status != ThreadStatus::Idle {
             let thread_id = thread_id_of(thread.read(cx), cx);
             emit_status(thread_id, status, cx);
+        }
+    }
+
+    fn save_started_thread(
+        &self,
+        entity_id: EntityId,
+        thread: &Entity<AcpThread>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread_id) = self
+            .live_threads
+            .iter()
+            .find(|live| live.entity_id == entity_id)
+            .and_then(|live| live.started_as)
+        else {
+            return;
+        };
+        if let Some(store) = metadata_store(cx) {
+            store.update(cx, |store, cx| store.save_thread(thread_id, thread, cx));
         }
     }
 
@@ -218,7 +281,9 @@ impl ThreadDirectory {
         };
         if live.status != status {
             live.status = status;
-            let thread_id = thread_id_of(thread.read(cx), cx);
+            let thread_id = live
+                .started_as
+                .or_else(|| thread_id_of(thread.read(cx), cx));
             emit_status(thread_id, status, cx);
         }
     }
@@ -383,17 +448,111 @@ impl ThreadDirectory {
             }));
         }
 
+        let location = ProjectLocation::of_thread(&metadata);
+        let connect = self.connect(&location, agent.clone(), cx);
+        cx.spawn(async move |_, cx| {
+            let Connected {
+                project,
+                connection_store,
+                connection,
+            } = connect.await?;
+            let load = cx.update(|cx| load_session(connection, &metadata, project, cx));
+            let thread = load.await.map_err(|error| {
+                OpenThreadError::failed(format!("Couldn't load the Thread: {error:#}"))
+            })?;
+            Ok(OpenedThread {
+                agent,
+                thread,
+                connection_store,
+            })
+        })
+    }
+
+    /// Every Project a device can start a Thread in, as `_zed/projects` lists them.
+    pub(crate) fn known_projects(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<(ProjectLocation, KnownProject)>> {
+        let recent = (self.recent_projects)(cx);
+        cx.spawn(async move |_, cx| {
+            let recent = recent.await.log_err().unwrap_or_default();
+            cx.update(|cx| {
+                let Some(store) = metadata_store(cx) else {
+                    return known_projects(recent, &[]);
+                };
+                let store = store.read(cx);
+                let threads = store
+                    .entries()
+                    .filter(|metadata| !metadata.archived && !metadata.is_draft())
+                    .collect::<Vec<_>>();
+                known_projects(recent, &threads)
+            })
+        })
+    }
+
+    /// Starts a Thread with `agent` in the Project at `location`, opening the Project without a
+    /// window if no window shows it.
+    pub(crate) fn start_thread(
+        &mut self,
+        location: ProjectLocation,
+        agent: Agent,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<StartedThread, OpenThreadError>> {
+        let connect = self.connect(&location, agent.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let Connected {
+                project,
+                connection_store,
+                connection,
+            } = connect.await?;
+            let new_session =
+                cx.update(|cx| connection.new_session(project, location.paths.clone(), cx));
+            let thread = new_session.await.map_err(|error| {
+                OpenThreadError::failed(format!("The agent couldn't start a Thread: {error:#}"))
+            })?;
+            let thread_id = ThreadId::new();
+            this.update(cx, |this, cx| {
+                this.track(thread.clone(), cx);
+                if let Some(live) = this
+                    .live_threads
+                    .iter_mut()
+                    .find(|live| live.entity_id == thread.entity_id())
+                {
+                    live.started_as = Some(thread_id);
+                }
+                this.save_started_thread(thread.entity_id(), &thread, cx);
+            })
+            .map_err(OpenThreadError::failed)?;
+            Ok(StartedThread {
+                thread_id,
+                opened: OpenedThread {
+                    agent,
+                    thread,
+                    connection_store,
+                },
+            })
+        })
+    }
+
+    /// Connects to `agent` in the Project at `location`, through the store the Project's agent
+    /// panel uses too.
+    fn connect(
+        &mut self,
+        location: &ProjectLocation,
+        agent: Agent,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Connected, OpenThreadError>> {
         let server = match (self.agent_servers)(&agent, cx) {
             Ok(server) => server,
             Err(error) => return Task::ready(Err(OpenThreadError::failed(error))),
         };
-        let project = match find_project(&metadata, cx) {
-            Some(Ok(project)) => Task::ready(Ok(project)),
+        let (project, has_window) = match find_project(location, cx) {
+            Some(Ok((project, has_window))) => (Task::ready(Ok(project)), has_window),
             Some(Err(error)) => return Task::ready(Err(error)),
-            None => self.open_project_without_window(&metadata, cx),
+            None => (self.open_project_without_window(location, cx), false),
         };
 
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let project = project.await?;
             let connection_store = cx.update(|cx| {
                 HostThreads::global(cx).update(cx, |host_threads, cx| {
@@ -412,21 +571,22 @@ impl ThreadDirectory {
                 .await
                 .map_err(|error| OpenThreadError::failed(format!("{error:?}")))?
                 .connection;
-            let load = cx.update(|cx| load_session(connection, &metadata, project, cx));
-            let thread = load.await.map_err(|error| {
-                OpenThreadError::failed(format!("Couldn't load the Thread: {error:#}"))
-            })?;
-            Ok(OpenedThread {
-                agent,
-                thread,
+            if !has_window {
+                cx.update(|cx| {
+                    sibling_threads::install(&connection, this.clone(), project.downgrade(), cx)
+                });
+            }
+            Ok(Connected {
+                project,
                 connection_store,
+                connection,
             })
         })
     }
 
     fn open_project_without_window(
         &self,
-        metadata: &ThreadMetadata,
+        location: &ProjectLocation,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Project>, OpenThreadError>> {
         let Some(app_state) = AppState::try_global(cx) else {
@@ -434,12 +594,8 @@ impl ThreadDirectory {
                 "Zed hasn't finished starting.",
             )));
         };
-        let paths = metadata
-            .folder_paths()
-            .ordered_paths()
-            .cloned()
-            .collect::<Vec<_>>();
-        let Some(options) = metadata.remote_connection.clone() else {
+        let paths = location.ordered_paths();
+        let Some(options) = location.remote.clone() else {
             let project = Project::local(
                 app_state.client.clone(),
                 app_state.node_runtime.clone(),
@@ -523,30 +679,22 @@ fn thread_id_of(thread: &AcpThread, cx: &App) -> Option<ThreadId> {
         .map(|metadata| metadata.thread_id)
 }
 
+/// The Thread's Project, as `_meta.zed.project` of a listed session.
 fn project_json(metadata: &ThreadMetadata) -> serde_json::Value {
-    let paths = metadata
-        .folder_paths()
-        .ordered_paths()
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    let remote = metadata.remote_connection.as_ref().map(|options| {
-        #[allow(unreachable_patterns)]
-        let kind = match options {
-            RemoteConnectionOptions::Ssh(_) => "ssh",
-            RemoteConnectionOptions::Wsl(_) => "wsl",
-            RemoteConnectionOptions::Docker(_) => "docker",
-            _ => "other",
-        };
-        json!({ "kind": kind, "name": options.display_name() })
-    });
-    json!({ "paths": paths, "remote": remote })
+    let location = ProjectLocation::of_thread(metadata);
+    json!({
+        "id": location.id(),
+        "paths": location.ordered_paths(),
+        "remote": location.remote_host(),
+    })
 }
 
-/// A Project that a window shows, or the Host holds, with exactly the Thread's folders.
+/// A Project that a window shows, or the Host holds, with exactly the folders at `location`,
+/// and whether a window shows it.
 fn find_project(
-    metadata: &ThreadMetadata,
+    location: &ProjectLocation,
     cx: &App,
-) -> Option<Result<Entity<Project>, OpenThreadError>> {
+) -> Option<Result<(Entity<Project>, bool), OpenThreadError>> {
     let window_projects = AppState::try_global(cx)
         .map(|app_state| {
             app_state
@@ -554,7 +702,7 @@ fn find_project(
                 .read(cx)
                 .workspaces()
                 .filter_map(|workspace| workspace.upgrade())
-                .map(|workspace| workspace.read(cx).project().clone())
+                .map(|workspace| (workspace.read(cx).project().clone(), true))
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -563,26 +711,26 @@ fn find_project(
             host_threads
                 .read(cx)
                 .held_projects()
-                .cloned()
+                .map(|project| (project.clone(), false))
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let project = window_projects
+    let (project, has_window) = window_projects
         .into_iter()
         .chain(held_projects)
-        .find(|project| project_matches(project, metadata, cx))?;
+        .find(|(project, _)| project_matches(project, location, cx))?;
     if project.read(cx).is_disconnected(cx) {
-        let host = metadata
-            .remote_connection
+        let host = location
+            .remote
             .as_ref()
             .map(|options| options.display_name())
             .unwrap_or_default();
         return Some(Err(OpenThreadError::RemoteProjectUnavailable { host }));
     }
-    Some(Ok(project))
+    Some(Ok((project, has_window)))
 }
 
-fn project_matches(project: &Entity<Project>, metadata: &ThreadMetadata, cx: &App) -> bool {
+fn project_matches(project: &Entity<Project>, location: &ProjectLocation, cx: &App) -> bool {
     let project = project.read(cx);
     let paths = PathList::new(
         &project
@@ -590,8 +738,36 @@ fn project_matches(project: &Entity<Project>, metadata: &ThreadMetadata, cx: &Ap
             .map(|worktree| worktree.read(cx).abs_path())
             .collect::<Vec<_>>(),
     );
-    paths == *metadata.folder_paths()
-        && metadata.matches_remote_connection(project.remote_connection_options(cx))
+    paths == location.paths
+        && location.remote.as_ref().map(|options| options.identity())
+            == project
+                .remote_connection_options(cx)
+                .map(|options| options.identity())
+}
+
+/// The events after which the agent panel saves a Thread's metadata.
+fn affects_metadata(event: &AcpThreadEvent) -> bool {
+    matches!(
+        event,
+        AcpThreadEvent::NewEntry
+            | AcpThreadEvent::TitleUpdated
+            | AcpThreadEvent::ToolAuthorizationRequested(_)
+            | AcpThreadEvent::ToolAuthorizationReceived(_)
+            | AcpThreadEvent::ElicitationRequested(_)
+            | AcpThreadEvent::ElicitationResponded(_)
+            | AcpThreadEvent::Stopped { .. }
+            | AcpThreadEvent::Error
+            | AcpThreadEvent::ConnectionLost
+            | AcpThreadEvent::LoadError(_)
+            | AcpThreadEvent::Refusal
+            | AcpThreadEvent::WorkingDirectoriesUpdated
+    )
+}
+
+struct Connected {
+    project: Entity<Project>,
+    connection_store: Entity<AgentConnectionStore>,
+    connection: Rc<dyn acp_thread::AgentConnection>,
 }
 
 async fn add_worktrees(

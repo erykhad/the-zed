@@ -83,6 +83,57 @@ pub struct PermissionWithdrawnNotification {
     pub request_id: String,
 }
 
+/// `_zed/projects`: every Project Zed knows, where a device can start a Thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/projects", response = ProjectsResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectsRequest {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectsResponse {
+    pub projects: Vec<KnownProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownProject {
+    /// Pass it as `_meta.zed.projectId` to `session/new` to start a Thread in this Project.
+    pub id: String,
+    pub name: String,
+    /// The Project's folders. On a remote host, they're paths on that host.
+    pub paths: Vec<PathBuf>,
+    pub remote: Option<RemoteHost>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHost {
+    /// `ssh`, `wsl` or `docker`.
+    pub kind: String,
+    pub name: String,
+}
+
+/// `_zed/agents`: the agents a device can start a Thread with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/agents", response = AgentsResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsRequest {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsResponse {
+    pub agents: Vec<AvailableAgent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableAgent {
+    /// Pass it as `_meta.zed.agent` to `session/new` to start a Thread with this agent.
+    pub id: String,
+    pub name: String,
+}
+
 /// A device's request, handed to the foreground, where the Host's entities live.
 pub(crate) enum DeviceRequest {
     ListSessions(
@@ -100,6 +151,16 @@ pub(crate) enum DeviceRequest {
     ChangedFiles(ChangedFilesRequest, v1::Responder<ChangedFilesResponse>),
     Prompt(acp::PromptRequest, v1::Responder<acp::PromptResponse>),
     Cancel(acp::CancelNotification),
+    Projects(v1::Responder<ProjectsResponse>),
+    Agents(v1::Responder<AgentsResponse>),
+    NewSession(
+        acp::NewSessionRequest,
+        v1::Responder<acp::NewSessionResponse>,
+    ),
+    SetConfigOption(
+        acp::SetSessionConfigOptionRequest,
+        v1::Responder<acp::SetSessionConfigOptionResponse>,
+    ),
 }
 
 impl DeviceRequest {
@@ -113,6 +174,10 @@ impl DeviceRequest {
             Self::ChangedFiles(_, responder) => responder.respond_with_error(error),
             Self::Prompt(_, responder) => responder.respond_with_error(error),
             Self::Cancel(_) => Ok(()),
+            Self::Projects(responder) => responder.respond_with_error(error),
+            Self::Agents(responder) => responder.respond_with_error(error),
+            Self::NewSession(_, responder) => responder.respond_with_error(error),
+            Self::SetConfigOption(_, responder) => responder.respond_with_error(error),
         };
         if let Err(error) = result {
             log::debug!("Couldn't reject a Paired Device request: {error:?}");
@@ -207,6 +272,49 @@ pub(crate) async fn serve(
                 let requests = requests.clone();
                 async move |request: acp::PromptRequest, responder, _connection| {
                     forward(&requests, DeviceRequest::Prompt(request, responder));
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |_request: ProjectsRequest, responder, _connection| {
+                    forward(&requests, DeviceRequest::Projects(responder));
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |_request: AgentsRequest, responder, _connection| {
+                    forward(&requests, DeviceRequest::Agents(responder));
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: acp::NewSessionRequest, responder, _connection| {
+                    forward(&requests, DeviceRequest::NewSession(request, responder));
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: acp::SetSessionConfigOptionRequest, responder, _connection| {
+                    forward(
+                        &requests,
+                        DeviceRequest::SetConfigOption(request, responder),
+                    );
                     Ok(())
                 }
             },

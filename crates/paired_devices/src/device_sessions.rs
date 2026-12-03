@@ -9,23 +9,28 @@ use agent_client_protocol::{
     v1::{self, schema as acp},
     v2::schema as acp_v2,
 };
-use agent_ui::{HostThreads, ThreadId};
+use agent_ui::{Agent, HostThreads, ThreadId};
 use collections::HashMap;
 use futures::channel::oneshot;
 use gpui::{App, Context, Entity, Subscription, TaskExt as _};
-use project::{File, ProjectPath};
+use project::{AgentId, File, ProjectPath};
 use serde_json::json;
-use util::ResultExt as _;
+use util::{ResultExt as _, path_list::PathList};
 
 use crate::{
     acp_endpoint::{
-        ChangedFile, ChangedFilesRequest, ChangedFilesResponse, DeviceConnectionTo, DeviceRequest,
-        MessageQueueNotification, PermissionWithdrawnNotification, QueuedMessage,
-        ThreadStatusNotification,
+        AgentsResponse, ChangedFile, ChangedFilesRequest, ChangedFilesResponse, DeviceConnectionTo,
+        DeviceRequest, MessageQueueNotification, PermissionWithdrawnNotification, ProjectsResponse,
+        QueuedMessage, ThreadStatusNotification,
     },
     permissions,
+    projects::available_agents,
+    session_config,
     thread_mirror::ThreadMirror,
-    threads::{OpenThreadError, OpenedThread, ThreadDirectory, ThreadDirectoryEvent, session_id},
+    threads::{
+        OpenThreadError, OpenedThread, StartedThread, ThreadDirectory, ThreadDirectoryEvent,
+        session_id,
+    },
 };
 
 pub(crate) struct DeviceSessions {
@@ -111,17 +116,27 @@ impl DeviceSessions {
                     .directory
                     .update(cx, |directory, cx| directory.open_thread(thread_id, cx));
                 cx.spawn(async move |this, cx| {
-                    let result = open.await;
-                    this.update(cx, |this, cx| match result {
-                        Ok(opened) => {
-                            this.attach(thread_id, opened, cx);
-                            responder.respond(acp::LoadSessionResponse::new()).log_err();
-                        }
+                    let opened = match open.await {
+                        Ok(opened) => opened,
                         Err(error) => {
                             responder.respond_with_error(error.to_rpc_error()).log_err();
+                            return;
                         }
-                    })
-                    .ok();
+                    };
+                    let thread = opened.thread.clone();
+                    if this
+                        .update(cx, |this, cx| this.attach(thread_id, opened, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let config_options =
+                        cx.update(|cx| session_config::config_options(&thread, cx));
+                    responder
+                        .respond(
+                            acp::LoadSessionResponse::new().config_options(config_options.await),
+                        )
+                        .log_err();
                 })
                 .detach();
             }
@@ -143,7 +158,145 @@ impl DeviceSessions {
             }
             DeviceRequest::Prompt(request, responder) => self.prompt(request, responder, cx),
             DeviceRequest::Cancel(notification) => self.cancel(&notification.session_id, cx),
+            DeviceRequest::Projects(responder) => {
+                let projects = self
+                    .directory
+                    .update(cx, |directory, cx| directory.known_projects(cx));
+                cx.spawn(async move |_, _| {
+                    let projects = projects
+                        .await
+                        .into_iter()
+                        .map(|(_, project)| project)
+                        .collect();
+                    responder.respond(ProjectsResponse { projects }).log_err();
+                })
+                .detach();
+            }
+            DeviceRequest::Agents(responder) => {
+                responder
+                    .respond(AgentsResponse {
+                        agents: available_agents(cx),
+                    })
+                    .log_err();
+            }
+            DeviceRequest::NewSession(request, responder) => {
+                self.new_session(request, responder, cx)
+            }
+            DeviceRequest::SetConfigOption(request, responder) => {
+                self.set_config_option(request, responder, cx)
+            }
         }
+    }
+
+    /// Starts a Thread in a known Project with the agent the device chose in `_meta.zed`, and
+    /// opens it on the device.
+    fn new_session(
+        &mut self,
+        request: acp::NewSessionRequest,
+        responder: v1::Responder<acp::NewSessionResponse>,
+        cx: &mut Context<Self>,
+    ) {
+        let zed_meta = request.meta.as_ref().and_then(|meta| meta.get("zed"));
+        let meta_string = |key: &str| {
+            zed_meta
+                .and_then(|zed| zed.get(key))
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+        };
+        let project_id = meta_string("projectId");
+        let agent = match meta_string("agent") {
+            None => Agent::NativeAgent,
+            Some(id) if available_agents(cx).iter().any(|agent| agent.id == id) => {
+                Agent::from(AgentId(id.into()))
+            }
+            Some(id) => {
+                responder
+                    .respond_with_error(OpenThreadError::UnknownAgent(id).to_rpc_error())
+                    .log_err();
+                return;
+            }
+        };
+        let requested_paths = PathList::new(
+            &std::iter::once(request.cwd)
+                .chain(request.additional_directories)
+                .collect::<Vec<_>>(),
+        );
+        let known_projects = self
+            .directory
+            .update(cx, |directory, cx| directory.known_projects(cx));
+        let directory = self.directory.clone();
+        cx.spawn(async move |this, cx| {
+            // Without a Project ID, a plain ACP client can still start a Thread in a local
+            // Project by its folders.
+            let location = known_projects
+                .await
+                .into_iter()
+                .map(|(location, _)| location)
+                .find(|location| match &project_id {
+                    Some(project_id) => location.id() == *project_id,
+                    None => location.remote.is_none() && location.paths == requested_paths,
+                });
+            let Some(location) = location else {
+                responder
+                    .respond_with_error(OpenThreadError::UnknownProject.to_rpc_error())
+                    .log_err();
+                return;
+            };
+            let start = directory.update(cx, |directory, cx| {
+                directory.start_thread(location, agent, cx)
+            });
+            let StartedThread { thread_id, opened } = match start.await {
+                Ok(started) => started,
+                Err(error) => {
+                    responder.respond_with_error(error.to_rpc_error()).log_err();
+                    return;
+                }
+            };
+            let thread = opened.thread.clone();
+            if this
+                .update(cx, |this, cx| this.attach(thread_id, opened, cx))
+                .is_err()
+            {
+                return;
+            }
+            let config_options = cx.update(|cx| session_config::config_options(&thread, cx));
+            responder
+                .respond(
+                    acp::NewSessionResponse::new(session_id(thread_id))
+                        .config_options(config_options.await),
+                )
+                .log_err();
+        })
+        .detach();
+    }
+
+    fn set_config_option(
+        &mut self,
+        request: acp::SetSessionConfigOptionRequest,
+        responder: v1::Responder<acp::SetSessionConfigOptionResponse>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open_session) = self
+            .open_session_id(&request.session_id, cx)
+            .and_then(|thread_id| self.open_sessions.get(&thread_id))
+        else {
+            responder.respond_with_error(not_open_error()).log_err();
+            return;
+        };
+        let set = session_config::set_config_option(
+            &open_session.thread,
+            &request.config_id,
+            request.value,
+            cx,
+        );
+        cx.spawn(async move |_, _| {
+            let result = match set.await {
+                Ok(options) => responder.respond(acp::SetSessionConfigOptionResponse::new(options)),
+                Err(error) => responder.respond_with_error(error),
+            };
+            result.log_err();
+        })
+        .detach();
     }
 
     fn open_session_id(&self, session_id: &acp::SessionId, cx: &App) -> Option<ThreadId> {
