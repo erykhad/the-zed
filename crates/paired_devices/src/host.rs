@@ -1,5 +1,9 @@
 use agent_client_protocol::ConnectTo;
 use anyhow::{Result, anyhow};
+use futures::{
+    StreamExt as _,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Subscription, Task,
     WeakEntity,
@@ -11,7 +15,9 @@ use util::ResultExt as _;
 use uuid::Uuid;
 
 use crate::{
-    PairedDevicesSettings, acp_endpoint, listener,
+    PairedDevicesSettings, acp_endpoint,
+    device_sessions::DeviceSessions,
+    listener,
     pairing::{
         DeviceToken, PAIRING_PAYLOAD_VERSION, PairingError, PairingPayload, PairingRequest,
         PairingResponse, PairingSession, PairingState, TokenHash, generate_pairing_code,
@@ -19,6 +25,7 @@ use crate::{
     },
     persistence::{PairedDevicesDb, StoredDevice},
     tailscale::{Tailscale, TailscaleStatus},
+    threads::ThreadDirectory,
 };
 
 /// How often the Host checks Tailscale while it listens, so that it follows
@@ -114,6 +121,7 @@ impl Global for GlobalHost {}
 pub struct Host {
     tailscale: Arc<dyn Tailscale>,
     db: PairedDevicesDb,
+    threads: Entity<ThreadDirectory>,
     devices: Vec<StoredDevice>,
     connections: Vec<DeviceConnection>,
     next_connection_id: usize,
@@ -134,7 +142,8 @@ impl EventEmitter<Event> for Host {}
 
 impl Host {
     pub fn new(tailscale: Arc<dyn Tailscale>, db: PairedDevicesDb, cx: &mut Context<Self>) -> Self {
-        Self::build(tailscale, db, true, cx)
+        let threads = cx.new(ThreadDirectory::new);
+        Self::build(tailscale, db, threads, true, cx)
     }
 
     /// A Host that never opens a socket. Tests connect devices to it over
@@ -145,12 +154,19 @@ impl Host {
         db: PairedDevicesDb,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(tailscale, db, false, cx)
+        let threads = cx.new(ThreadDirectory::new);
+        Self::build(tailscale, db, threads, false, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn threads(&self) -> &Entity<ThreadDirectory> {
+        &self.threads
     }
 
     fn build(
         tailscale: Arc<dyn Tailscale>,
         db: PairedDevicesDb,
+        threads: Entity<ThreadDirectory>,
         listener_enabled: bool,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -165,6 +181,7 @@ impl Host {
         let mut this = Self {
             tailscale,
             db,
+            threads,
             devices,
             connections: Vec::new(),
             next_connection_id: 0,
@@ -423,14 +440,33 @@ impl Host {
 
         let connection_id = self.next_connection_id;
         self.next_connection_id += 1;
+        let (requests_tx, mut requests_rx) = mpsc::unbounded();
+        let (connection_tx, connection_rx) = oneshot::channel();
         let io_task = cx.background_spawn(acp_endpoint::serve(
             transport,
             acp_endpoint::host_info(self.host_name(), cx),
+            requests_tx,
+            connection_tx,
         ));
+        let threads = self.threads.clone();
         let task = cx.spawn(async move |this, cx| {
-            if let Err(error) = io_task.await {
-                log::info!("Paired Device connection ended: {error}");
-            }
+            let serve = async {
+                if let Err(error) = io_task.await {
+                    log::info!("Paired Device connection ended: {error}");
+                }
+            };
+            let dispatch = async {
+                let Ok(connection) = connection_rx.await else {
+                    return;
+                };
+                // Dropping the sessions when the connection ends releases the Threads the
+                // device had open.
+                let sessions = cx.new(|cx| DeviceSessions::new(connection, threads, cx));
+                while let Some(request) = requests_rx.next().await {
+                    sessions.update(cx, |sessions, cx| sessions.handle_request(request, cx));
+                }
+            };
+            futures::join!(serve, dispatch);
             this.update(cx, |this, cx| this.connection_closed(connection_id, cx))
                 .ok();
         });
