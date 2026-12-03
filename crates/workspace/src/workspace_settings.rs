@@ -2,7 +2,7 @@ use std::{num::NonZeroUsize, time::Duration};
 
 use crate::DockPosition;
 use collections::HashMap;
-use gpui::{App, Subscription};
+use gpui::{App, Global, Subscription};
 use serde::Deserialize;
 pub use settings::{
     AutosaveSetting, BottomDockLayout, EncodingDisplayOptions, InactiveOpacity,
@@ -48,16 +48,32 @@ pub struct WorkspaceSettings {
     pub focus_follows_mouse: FocusFollowsMouse,
 }
 
-#[cfg(target_os = "macos")]
-pub fn closing_last_window_quits_app(cx: &App) -> bool {
-    WorkspaceSettings::get_global(cx)
-        .on_last_window_closed
-        .is_quit_app()
+#[derive(Default)]
+struct KeepRunningWithoutWindows(bool);
+
+impl Global for KeepRunningWithoutWindows {}
+
+/// Keeps Zed running after its last window closes, on every platform, while
+/// something outside the windows still needs it, such as a Paired Device.
+pub fn set_keep_running_without_windows(keep_running: bool, cx: &mut App) {
+    cx.set_global(KeepRunningWithoutWindows(keep_running));
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn closing_last_window_quits_app(_cx: &App) -> bool {
-    true
+pub fn closing_last_window_quits_app(cx: &App) -> bool {
+    let keep_running = cx
+        .try_global::<KeepRunningWithoutWindows>()
+        .is_some_and(|keep_running| keep_running.0);
+    #[cfg(target_os = "macos")]
+    {
+        !keep_running
+            && WorkspaceSettings::get_global(cx)
+                .on_last_window_closed
+                .is_quit_app()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        !keep_running
+    }
 }
 
 #[derive(Copy, Clone, Deserialize)]
