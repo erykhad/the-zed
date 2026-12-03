@@ -11,8 +11,8 @@ use crate::{
     SettingsPage, SettingsPageItem, SubPageLink, USER, active_language, all_language_names,
     pages::{
         render_edit_prediction_setup_page, render_external_agents_page, render_llm_providers_page,
-        render_mcp_servers_page, render_sandbox_settings_page, render_skills_setup_page,
-        render_tool_permissions_setup_page,
+        render_mcp_servers_page, render_paired_devices_page, render_sandbox_settings_page,
+        render_skills_setup_page, render_tool_permissions_setup_page,
     },
 };
 
@@ -8450,7 +8450,7 @@ fn version_control_page() -> SettingsPage {
 }
 
 fn ai_page(cx: &App) -> SettingsPage {
-    fn general_section() -> [SettingsPageItem; 9] {
+    fn general_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("General"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -8638,6 +8638,25 @@ fn ai_page(cx: &App) -> SettingsPage {
                 in_json: false,
                 files: USER,
                 render: render_mcp_servers_page,
+            }),
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Paired Devices".into(),
+                r#type: Default::default(),
+                json_path: Some(zed_actions::PAIRED_DEVICES_SETTINGS_PATH),
+                description: Some(
+                    "Pair a phone to control this computer's agent Threads over Tailscale.".into(),
+                ),
+                search_aliases: &[
+                    "mobile",
+                    "pair",
+                    "pair a device",
+                    "phone",
+                    "remote control",
+                    "tailscale",
+                ],
+                in_json: false,
+                files: USER,
+                render: render_paired_devices_page,
             }),
         ]
     }

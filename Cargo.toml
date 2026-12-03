@@ -150,6 +150,7 @@ members = [
     "crates/opencode",
     "crates/outline",
     "crates/outline_panel",
+    "crates/paired_devices",
     "crates/path",
     "crates/paths",
     "crates/picker",
@@ -408,6 +409,7 @@ openai_subscribed = { path = "crates/openai_subscribed" }
 opencode = { path = "crates/opencode" }
 outline = { path = "crates/outline" }
 outline_panel = { path = "crates/outline_panel" }
+paired_devices = { path = "crates/paired_devices" }
 path = { path = "crates/path" }
 paths = { path = "crates/paths" }
 perf = { path = "tooling/perf", default-features = false }
@@ -815,6 +817,7 @@ prost-build = { version = "0.14", default-features = false }
 protox = "0.9"
 proxyvars = "0.2"
 pulldown-cmark = { version = "0.13.0", default-features = false }
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 quick-xml = "0.41"
 quote = "1.0.9"
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }

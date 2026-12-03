@@ -1,0 +1,260 @@
+use anyhow::{Context as _, Result};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use gpui::{Context, EventEmitter, SharedString, Task};
+use rand::{TryRngCore as _, rngs::OsRng};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use std::{fmt, net::Ipv4Addr, time::Duration, time::Instant};
+
+use crate::host::PairedDevice;
+
+/// The version of [`PairingPayload`]. The mobile app refuses payloads with a
+/// version it doesn't know.
+pub const PAIRING_PAYLOAD_VERSION: u32 = 1;
+
+/// How long a pairing code works after the Pair a Device dialog shows it.
+pub const PAIRING_CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
+
+const MAX_DEVICE_NAME_CHARS: usize = 64;
+const MAX_PUSH_TOKEN_BYTES: usize = 4096;
+
+/// What the Pair a Device dialog's QR code holds, as JSON. It tells the
+/// mobile app where to find this Host and how to pair with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingPayload {
+    pub version: u32,
+    pub host_name: String,
+    pub tailnet_ipv4: Ipv4Addr,
+    pub magic_dns_name: Option<String>,
+    pub port: u16,
+    pub pairing_code: String,
+}
+
+/// The body of a Pairing request.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PairingRequest {
+    pub pairing_code: String,
+    pub device_name: String,
+    /// Stored for push notifications, which a later version will send.
+    #[serde(default)]
+    pub push_token: Option<String>,
+}
+
+/// The answer to a successful Pairing request. The device token is shown
+/// only here; the Host keeps just its hash.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PairingResponse {
+    pub device_id: String,
+    pub device_token: String,
+}
+
+impl fmt::Debug for PairingResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PairingResponse")
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub enum PairingError {
+    /// The code is unknown, was already used, has expired, or its dialog was
+    /// closed.
+    InvalidCode,
+    InvalidRequest(String),
+    Internal(anyhow::Error),
+}
+
+impl PairingError {
+    /// A stable identifier the mobile app can match on.
+    pub fn code(&self) -> &'static str {
+        match self {
+            PairingError::InvalidCode => "invalid_pairing_code",
+            PairingError::InvalidRequest(_) => "invalid_request",
+            PairingError::Internal(_) => "internal_error",
+        }
+    }
+}
+
+impl fmt::Display for PairingError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PairingError::InvalidCode => write!(
+                formatter,
+                "This pairing code is invalid or has expired. Show a new code in Zed and scan it again."
+            ),
+            PairingError::InvalidRequest(message) => write!(formatter, "{message}"),
+            PairingError::Internal(error) => write!(formatter, "Pairing failed: {error:#}"),
+        }
+    }
+}
+
+impl std::error::Error for PairingError {}
+
+pub(crate) fn validate_pairing_request(
+    request: PairingRequest,
+) -> Result<(String, SharedString, Option<String>), PairingError> {
+    let device_name = request.device_name.trim();
+    if device_name.is_empty() {
+        return Err(PairingError::InvalidRequest(
+            "The device name is empty.".into(),
+        ));
+    }
+    if device_name.chars().count() > MAX_DEVICE_NAME_CHARS {
+        return Err(PairingError::InvalidRequest(format!(
+            "The device name is longer than {MAX_DEVICE_NAME_CHARS} characters."
+        )));
+    }
+    if request
+        .push_token
+        .as_ref()
+        .is_some_and(|push_token| push_token.len() > MAX_PUSH_TOKEN_BYTES)
+    {
+        return Err(PairingError::InvalidRequest(format!(
+            "The push token is longer than {MAX_PUSH_TOKEN_BYTES} bytes."
+        )));
+    }
+    Ok((
+        request.pairing_code,
+        SharedString::from(device_name.to_string()),
+        request.push_token,
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PairingState {
+    Waiting,
+    Expired,
+    /// A device sent the code and the Host is saving it.
+    Pairing,
+    Paired(PairedDevice),
+    Failed(SharedString),
+}
+
+#[derive(Clone, Debug)]
+pub enum PairingEvent {
+    Paired(PairedDevice),
+}
+
+/// One opening of the Pair a Device dialog. Its pairing code works only
+/// while this entity is alive, so closing the dialog, which releases it,
+/// invalidates the code.
+pub struct PairingSession {
+    code: String,
+    expires_at: Instant,
+    state: PairingState,
+    _expiry: Task<()>,
+}
+
+impl EventEmitter<PairingEvent> for PairingSession {}
+
+impl PairingSession {
+    pub(crate) fn new(code: String, cx: &mut Context<Self>) -> Self {
+        let (expires_at, expiry) = Self::start_expiry(cx);
+        Self {
+            code,
+            expires_at,
+            state: PairingState::Waiting,
+            _expiry: expiry,
+        }
+    }
+
+    fn start_expiry(cx: &mut Context<Self>) -> (Instant, Task<()>) {
+        let expires_at = cx.background_executor().now() + PAIRING_CODE_LIFETIME;
+        let expiry = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAIRING_CODE_LIFETIME).await;
+            this.update(cx, |this, cx| {
+                if this.state == PairingState::Waiting {
+                    this.state = PairingState::Expired;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        (expires_at, expiry)
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn state(&self) -> &PairingState {
+        &self.state
+    }
+
+    /// Replaces an expired or failed code with a new one.
+    pub fn renew(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        let code = generate_pairing_code()?;
+        let (expires_at, expiry) = Self::start_expiry(cx);
+        self.code = code;
+        self.expires_at = expires_at;
+        self._expiry = expiry;
+        self.state = PairingState::Waiting;
+        cx.notify();
+        Ok(())
+    }
+
+    pub(crate) fn accepts(&self, code: &str, now: Instant) -> bool {
+        self.state == PairingState::Waiting && now < self.expires_at && code == self.code
+    }
+
+    pub(crate) fn set_state(&mut self, state: PairingState, cx: &mut Context<Self>) {
+        if let PairingState::Paired(device) = &state {
+            cx.emit(PairingEvent::Paired(device.clone()));
+        }
+        self.state = state;
+        cx.notify();
+    }
+}
+
+pub(crate) fn generate_pairing_code() -> Result<String> {
+    Ok(URL_SAFE_NO_PAD.encode(random_bytes::<16>()?))
+}
+
+/// A Paired Device's secret. Devices present it in the `Authorization`
+/// header of every connection.
+pub(crate) struct DeviceToken(String);
+
+impl DeviceToken {
+    pub fn generate() -> Result<Self> {
+        Ok(Self(URL_SAFE_NO_PAD.encode(random_bytes::<32>()?)))
+    }
+
+    pub fn hash(&self) -> TokenHash {
+        TokenHash::of(&self.0)
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TokenHash([u8; 32]);
+
+impl TokenHash {
+    pub fn of(token: &str) -> Self {
+        Self(Sha256::digest(token.as_bytes()).into())
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Ok(Self(
+            bytes
+                .try_into()
+                .context("a stored token hash has the wrong length")?,
+        ))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+fn random_bytes<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .context("reading random bytes from the operating system")?;
+    Ok(bytes)
+}

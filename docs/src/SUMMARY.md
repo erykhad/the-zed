@@ -54,6 +54,7 @@
   - [Skills](./ai/skills.md)
   - [Instructions](./ai/instructions.md)
 - [Parallel Agents](./ai/parallel-agents.md)
+- [Paired Devices](./ai/paired-devices.md)
 - [Inline Assistant](./ai/inline-assistant.md)
 - [LLM Providers](./ai/llm-providers.md)
   - [Use API Access](./ai/use-api-access.md)
@@ -202,6 +203,7 @@
 
 - [Developing Zed](./development.md)
   - [How This Fork Differs](./development/fork.md)
+  - [Paired Devices API](./development/paired-devices-api.md)
   - [macOS](./development/macos.md)
   - [Linux](./development/linux.md)
   - [Windows](./development/windows.md)

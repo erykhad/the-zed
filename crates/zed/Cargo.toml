@@ -166,6 +166,7 @@ notifications.workspace = true
 onboarding.workspace = true
 outline.workspace = true
 outline_panel.workspace = true
+paired_devices.workspace = true
 parking_lot.workspace = true
 paths.workspace = true
 picker.workspace = true

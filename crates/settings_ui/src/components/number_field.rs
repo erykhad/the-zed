@@ -241,6 +241,7 @@ macro_rules! impl_numeric_stepper_float {
 
 impl_numeric_stepper_float!(f32);
 impl_numeric_stepper_float!(f64);
+impl_numeric_stepper_int!(u16);
 impl_numeric_stepper_int!(isize);
 impl_numeric_stepper_int!(usize);
 impl_numeric_stepper_int!(i32);
