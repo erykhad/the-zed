@@ -69,7 +69,8 @@ pub(crate) enum DeviceRequest {
 
 impl DeviceRequest {
     fn reject(self) {
-        let error = agent_client_protocol::Error::internal_error().data("the Host is shutting down");
+        let error =
+            agent_client_protocol::Error::internal_error().data("the Host is shutting down");
         let result = match self {
             Self::ListSessions(_, responder) => responder.respond_with_error(error),
             Self::LoadSession(_, responder) => responder.respond_with_error(error),

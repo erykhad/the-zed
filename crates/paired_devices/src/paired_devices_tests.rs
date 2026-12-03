@@ -196,9 +196,7 @@ impl TestDevice {
         let mut notifications = self.notifications.lock();
         let mut updates = Vec::new();
         notifications.retain(|notification| match notification {
-            DeviceNotification::Session(notification)
-                if &notification.session_id == session_id =>
-            {
+            DeviceNotification::Session(notification) if &notification.session_id == session_id => {
                 updates.push(notification.update.clone());
                 false
             }
@@ -616,7 +614,9 @@ impl HistoryAgent {
     }
 
     fn save_history(&self, session_id: &str, history: Vec<acp::SessionUpdate>) {
-        self.histories.lock().insert(session_id.to_string(), history);
+        self.histories
+            .lock()
+            .insert(session_id.to_string(), history);
     }
 }
 
@@ -660,7 +660,8 @@ impl AgentConnection for HistoryAgent {
             .get(session_id.0.as_ref())
             .cloned()
             .unwrap_or_default();
-        let load = Rc::new(self.stub.clone()).load_session(session_id, project, work_dirs, title, cx);
+        let load =
+            Rc::new(self.stub.clone()).load_session(session_id, project, work_dirs, title, cx);
         cx.spawn(async move |cx| {
             let thread = load.await?;
             thread.update(cx, |thread, cx| {
@@ -769,8 +770,8 @@ impl ThreadsHost {
     ) -> ThreadId {
         let thread_id = ThreadId::new();
         let folder_paths = PathList::new(folders);
-        let worktree_paths =
-            WorktreePaths::from_path_lists(folder_paths.clone(), folder_paths).expect("same lengths");
+        let worktree_paths = WorktreePaths::from_path_lists(folder_paths.clone(), folder_paths)
+            .expect("same lengths");
         cx.update(|cx| {
             ThreadMetadataStore::global(cx).update(cx, |store, cx| {
                 store.save(
@@ -795,7 +796,11 @@ impl ThreadsHost {
         thread_id
     }
 
-    fn held_thread(&self, thread_id: ThreadId, cx: &mut TestAppContext) -> Option<Entity<AcpThread>> {
+    fn held_thread(
+        &self,
+        thread_id: ThreadId,
+        cx: &mut TestAppContext,
+    ) -> Option<Entity<AcpThread>> {
         cx.update(|cx| {
             HostThreads::global(cx)
                 .read(cx)
@@ -848,8 +853,11 @@ fn end_turn(agent: &HistoryAgent, thread: &Entity<AcpThread>, cx: &mut TestAppCo
 
 #[gpui::test]
 async fn test_device_lists_threads_with_their_project_and_status(cx: &mut TestAppContext) {
-    let threads_host =
-        ThreadsHost::new("test_device_lists_threads_with_their_project_and_status", cx).await;
+    let threads_host = ThreadsHost::new(
+        "test_device_lists_threads_with_their_project_and_status",
+        cx,
+    )
+    .await;
     let device = threads_host.connect_device(cx).await;
 
     let saved = threads_host.save_thread(Some("saved"), &[path!("/project")], None, false, cx);
@@ -866,7 +874,12 @@ async fn test_device_lists_threads_with_their_project_and_status(cx: &mut TestAp
         cx,
     );
     // A running Thread whose Project is open, here without a window.
-    let project = Project::test(threads_host.app_state.fs.clone(), [path!("/other").as_ref()], cx).await;
+    let project = Project::test(
+        threads_host.app_state.fs.clone(),
+        [path!("/other").as_ref()],
+        cx,
+    )
+    .await;
     let thread = cx
         .update(|cx| {
             Rc::new(threads_host.agent.stub.clone()).new_session(
@@ -946,7 +959,12 @@ async fn test_device_lists_threads_with_their_project_and_status(cx: &mut TestAp
 async fn test_status_changes_reach_connected_devices(cx: &mut TestAppContext) {
     let threads_host = ThreadsHost::new("test_status_changes_reach_connected_devices", cx).await;
     let device = threads_host.connect_device(cx).await;
-    let project = Project::test(threads_host.app_state.fs.clone(), [path!("/other").as_ref()], cx).await;
+    let project = Project::test(
+        threads_host.app_state.fs.clone(),
+        [path!("/other").as_ref()],
+        cx,
+    )
+    .await;
     let thread = cx
         .update(|cx| {
             Rc::new(threads_host.agent.stub.clone()).new_session(
@@ -958,7 +976,8 @@ async fn test_status_changes_reach_connected_devices(cx: &mut TestAppContext) {
         .await
         .expect("the stub agent should start a session");
     let session_id = thread.read_with(cx, |thread, _| thread.session_id().0.to_string());
-    let thread_id = threads_host.save_thread(Some(&session_id), &[path!("/other")], None, false, cx);
+    let thread_id =
+        threads_host.save_thread(Some(&session_id), &[path!("/other")], None, false, cx);
     device.take_notifications();
 
     let _turn = start_turn(&thread, cx);
@@ -980,9 +999,7 @@ async fn test_status_changes_reach_connected_devices(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_loading_a_saved_thread_replays_it_without_opening_a_window(
-    cx: &mut TestAppContext,
-) {
+async fn test_loading_a_saved_thread_replays_it_without_opening_a_window(cx: &mut TestAppContext) {
     let threads_host = ThreadsHost::new(
         "test_loading_a_saved_thread_replays_it_without_opening_a_window",
         cx,
@@ -1070,7 +1087,12 @@ async fn test_live_updates_reach_every_device_that_loaded_the_thread(cx: &mut Te
             acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Completed),
         )),
     ] {
-        cx.update(|cx| threads_host.agent.stub.send_update(session_id.clone(), update, cx));
+        cx.update(|cx| {
+            threads_host
+                .agent
+                .stub
+                .send_update(session_id.clone(), update, cx)
+        });
         cx.run_until_parked();
     }
 
@@ -1100,7 +1122,10 @@ async fn test_changed_files_lists_the_files_a_thread_changed(cx: &mut TestAppCon
         session_id: session_id_of(thread_id),
     };
     assert_eq!(
-        device.request(request.clone()).await.map(|response| response.files),
+        device
+            .request(request.clone())
+            .await
+            .map(|response| response.files),
         Ok(Vec::new()),
         "a Thread that isn't loaded has no unreviewed changes"
     );
@@ -1124,9 +1149,13 @@ async fn test_changed_files_lists_the_files_a_thread_changed(cx: &mut TestAppCon
     // The agent's edit happens in one update, as agents make it, so that the action log
     // doesn't take it for the user's.
     cx.update(|cx| {
-        action_log.update(cx, |action_log, cx| action_log.buffer_read(buffer.clone(), cx));
+        action_log.update(cx, |action_log, cx| {
+            action_log.buffer_read(buffer.clone(), cx)
+        });
         buffer.update(cx, |buffer, cx| buffer.set_text("Hi\n", cx));
-        action_log.update(cx, |action_log, cx| action_log.buffer_edited(buffer.clone(), cx));
+        action_log.update(cx, |action_log, cx| {
+            action_log.buffer_edited(buffer.clone(), cx)
+        });
     });
     cx.run_until_parked();
 
@@ -1172,7 +1201,10 @@ async fn test_remote_project_that_needs_a_password_asks_to_connect_from_the_comp
     );
 
     let error = device
-        .request(acp::LoadSessionRequest::new(session_id_of(thread_id), "/home/me/app"))
+        .request(acp::LoadSessionRequest::new(
+            session_id_of(thread_id),
+            "/home/me/app",
+        ))
         .await
         .expect_err("the Host can't reach the remote Project");
 
