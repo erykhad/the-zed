@@ -60,21 +60,19 @@ pub fn set_keep_running_without_windows(keep_running: bool, cx: &mut App) {
 }
 
 pub fn closing_last_window_quits_app(cx: &App) -> bool {
-    if cx
+    let keep_running = cx
         .try_global::<KeepRunningWithoutWindows>()
-        .is_some_and(|keep_running| keep_running.0)
-    {
-        return false;
-    }
+        .is_some_and(|keep_running| keep_running.0);
     #[cfg(target_os = "macos")]
     {
-        WorkspaceSettings::get_global(cx)
-            .on_last_window_closed
-            .is_quit_app()
+        !keep_running
+            && WorkspaceSettings::get_global(cx)
+                .on_last_window_closed
+                .is_quit_app()
     }
     #[cfg(not(target_os = "macos"))]
     {
-        true
+        !keep_running
     }
 }
 
