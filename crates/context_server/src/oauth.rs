@@ -1753,10 +1753,7 @@ mod tests {
 
         let pairs: std::collections::HashMap<_, _> = url.query_pairs().collect();
         assert_eq!(pairs.get("response_type").unwrap(), "code");
-        assert_eq!(
-            pairs.get("client_id").unwrap(),
-            "client_123"
-        );
+        assert_eq!(pairs.get("client_id").unwrap(), "client_123");
         assert_eq!(
             pairs.get("redirect_uri").unwrap(),
             "http://127.0.0.1:12345/callback"

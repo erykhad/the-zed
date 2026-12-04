@@ -4281,7 +4281,10 @@ fn checkpoint_author_envs() -> HashMap<String, String> {
         ("GIT_AUTHOR_NAME".to_string(), "Zed".to_string()),
         ("GIT_AUTHOR_EMAIL".to_string(), "zed@localhost".to_string()),
         ("GIT_COMMITTER_NAME".to_string(), "Zed".to_string()),
-        ("GIT_COMMITTER_EMAIL".to_string(), "zed@localhost".to_string()),
+        (
+            "GIT_COMMITTER_EMAIL".to_string(),
+            "zed@localhost".to_string(),
+        ),
     ])
 }
 
