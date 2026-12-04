@@ -1,35 +1,22 @@
 ---
 title: Agent Settings - Zed
-description: Map the AI settings pages to Zed AI setup for LLM providers, External Agents, MCP servers, and related settings.
+description: Map the AI settings pages to Zed AI setup for External Agents, MCP servers, and related settings.
 ---
 
 # Agent Settings
 
-Agent Settings live in the **AI** section of the Settings Editor, which configures model providers, External Agents, and MCP servers.
+Agent Settings live in the **AI** section of the Settings Editor, which configures External Agents and MCP servers.
 Open it with {#action agent::OpenSettings} (also available from the top-right menu in the [Agent Panel](./agent-panel.md)), which takes you straight to the AI page.
 You can also reach the same page with {#action zed::OpenSettings} and selecting **AI** in the sidebar.
 
-Within the AI page, LLM Providers, External Agents, and MCP Servers each open as their own sub-page under the **General** section.
+Within the AI page, External Agents and MCP Servers each open as their own sub-page under the **General** section.
 
 | Surface         | Opens with                      | Use it for                                                                  |
 | --------------- | ------------------------------- | --------------------------------------------------------------------------- |
-| Settings Editor | {#action agent::OpenSettings}   | AI settings: LLM providers, External Agents, MCP servers, and related pages |
+| Settings Editor | {#action agent::OpenSettings}   | AI settings: External Agents, MCP servers, and related pages                |
 | Settings file   | {#action zed::OpenSettingsFile} | Direct JSON edits and settings not exposed in UI                            |
 
 For general settings mechanics, see [Configuring Zed](../configuring-zed.md).
-
-## LLM Providers {#llm-providers}
-
-The `LLM Providers` section configures model providers for Zed AI features, including Zed Agent, Inline Assistant, Git commit generation, thread summaries, and similar model-backed features.
-
-Use this section to:
-
-- sign in to supported subscription-backed providers
-- enter provider API keys
-- add OpenAI-compatible providers
-- remove providers
-
-For the model-access paths and provider-specific setup, see [LLM Providers](./llm-providers.md).
 
 ## Feature-Specific Settings {#feature-specific-settings}
 
@@ -154,7 +141,7 @@ Some AI settings are not configured on the AI settings pages:
 
 Zed supports feature-specific model settings for Inline Assistant, Git commit generation, thread summaries, and subagents. Configure these in settings when you need a different model for a specific workflow.
 
-See [LLM Providers](./llm-providers.md) for model access, and [All Settings](../reference/all-settings.md) for the complete settings reference.
+See [All Settings](../reference/all-settings.md) for the complete settings reference.
 
 ### Subagent Models {#subagent-models}
 
@@ -221,9 +208,7 @@ a model, or a specific provider/model pair.
 ```
 
 Zed checks matching entries from last to first. An entry can omit `provider` or
-`model` to apply more broadly. For provider-specific model configuration such as
-custom model entries, context windows, or gateway routing, see
-[LLM Providers](./llm-providers.md) and the provider setup pages.
+`model` to apply more broadly.
 
 ## Rules, Skills, and Instructions {#rules-skills-instructions}
 

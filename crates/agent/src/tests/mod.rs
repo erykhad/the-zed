@@ -7,7 +7,6 @@ use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_settings::{AgentProfileId, AgentSettings, AutoCompactThreshold, COMPACTION_PROMPT};
 use anyhow::Result;
-use client::Client;
 use collections::IndexMap;
 use context_server::{ContextServer, ContextServerCommand, ContextServerId};
 use fs::{FakeFs, Fs};
@@ -19,10 +18,7 @@ use futures::{
     },
     future::{Fuse, Shared},
 };
-use gpui::{
-    App, AppContext, AsyncApp, Entity, Task, TestAppContext, UpdateGlobal,
-    http_client::FakeHttpClient,
-};
+use gpui::{App, AppContext, AsyncApp, Entity, Task, TestAppContext, UpdateGlobal};
 use indoc::indoc;
 use language_model::{
     CompletionIntent, LanguageModelCompletionError, LanguageModelCompletionEvent, LanguageModelId,
@@ -4516,11 +4512,7 @@ async fn test_agent_connection(cx: &mut TestAppContext) {
     cx.update(|cx| {
         <dyn fs::Fs>::set_global(fake_fs.clone(), cx);
         gpui_tokio::init(cx);
-
-        let http_client = FakeHttpClient::with_404_response();
-        let client = Client::new(http_client, cx);
         language_model::init(cx);
-        language_models::init(client, cx);
     });
     let fake = cx.update(LanguageModelRegistry::test);
     cx.executor().forbid_parking();
@@ -5299,9 +5291,7 @@ async fn setup(cx: &mut TestAppContext, model: TestModel) -> ThreadTest {
                 gpui_tokio::init(cx);
                 let http_client = ReqwestClient::user_agent("agent tests").unwrap();
                 cx.set_http_client(Arc::new(http_client));
-                let client = Client::production(cx);
                 language_model::init(cx);
-                language_models::init(client, cx);
                 Arc::new(FakeLanguageModelProvider::default())
             }
         };
