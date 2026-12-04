@@ -578,12 +578,11 @@ async fn test_remote_unix_absolute_path_outside_project(
     });
     let remote = RemoteClient::connect_mock(options, cx).await;
     let project = cx.update(|cx| {
-        Project::init(&app_state.client, cx);
+        Project::init(cx);
         Project::remote(
             remote,
             app_state.client.clone(),
             app_state.node_runtime.clone(),
-            app_state.user_store.clone(),
             app_state.languages.clone(),
             app_state.fs.clone(),
             false,
