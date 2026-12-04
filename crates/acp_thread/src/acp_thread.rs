@@ -9,6 +9,7 @@ pub mod elicitation;
 mod mention;
 mod message_queue;
 pub mod notices;
+pub mod outline;
 pub mod prompt_capabilities;
 pub mod subagents;
 mod submission;

@@ -2082,7 +2082,7 @@ mod tests {
             thread_id: ThreadId::new(),
             archived: false,
             session_id: Some(acp::SessionId::new(session_id)),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: crate::Agent::Stub.id(),
             title: if title.is_empty() {
                 None
             } else {
@@ -2426,7 +2426,7 @@ mod tests {
         let moved_metadata = ThreadMetadata {
             thread_id: session1_thread_id,
             session_id: Some(acp::SessionId::new("session-1")),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: crate::Agent::Stub.id(),
             title: Some("First Thread".into()),
             title_override: None,
             updated_at: updated_time,
@@ -3382,7 +3382,7 @@ mod tests {
             thread_id: ThreadId::new(),
             archived: false,
             session_id: Some(acp::SessionId::new("local-linked")),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: crate::Agent::Stub.id(),
             title: Some("Local Linked".into()),
             title_override: None,
             updated_at: now,
@@ -3396,7 +3396,7 @@ mod tests {
             thread_id: ThreadId::new(),
             archived: false,
             session_id: Some(acp::SessionId::new("remote-linked")),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: crate::Agent::Stub.id(),
             title: Some("Remote Linked".into()),
             title_override: None,
             updated_at: now - chrono::Duration::seconds(1),

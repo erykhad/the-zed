@@ -6174,7 +6174,14 @@ async fn test_create_and_trash_remote_global_skills(
 
     let create = |name: &str, cx: &mut TestAppContext| {
         cx.update(|cx| {
-            agent::create_remote_global_skill(&test.project, name, "test skill", "body", false, cx)
+            agent_skills::create_remote_global_skill(
+                &test.project,
+                name,
+                "test skill",
+                "body",
+                false,
+                cx,
+            )
         })
     };
     let skill_file_path = create("new-skill", cx).await.unwrap();
@@ -6218,7 +6225,11 @@ async fn test_create_and_trash_remote_global_skills(
     assert!(test.server_fs.is_file(&skill_file_path).await);
 
     cx.update(|cx| {
-        agent::trash_remote_global_skill(&test.project, &test.skills_dir.join("new-skill"), cx)
+        agent_skills::trash_remote_global_skill(
+            &test.project,
+            &test.skills_dir.join("new-skill"),
+            cx,
+        )
     })
     .await
     .unwrap();

@@ -243,15 +243,9 @@ impl AcpTools {
             };
 
             let fs = workspace.app_state().fs.clone();
-            let (thread_store, connection_store) = {
-                let panel = panel.read(cx);
-                (
-                    panel.thread_store().clone(),
-                    panel.connection_store().clone(),
-                )
-            };
+            let connection_store = panel.read(cx).connection_store().clone();
             let agent = Agent::from(agent_id);
-            let server = agent.server(fs, thread_store);
+            let server = agent.server(fs, cx);
             connection_store.update(cx, |store, cx| {
                 store.restart_connection(agent, server, cx);
             });

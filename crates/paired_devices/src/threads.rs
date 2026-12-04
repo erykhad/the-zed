@@ -164,9 +164,7 @@ impl ThreadDirectory {
                 .ok_or_else(|| anyhow!("Zed hasn't finished starting"))?
                 .fs
                 .clone();
-            let thread_store = agent::ThreadStore::try_global(cx)
-                .ok_or_else(|| anyhow!("Zed's agent isn't ready"))?;
-            Ok(agent.server(fs, thread_store))
+            Ok(agent.server(fs, cx))
         });
         let remote_connector: RemoteConnector = Rc::new(remote_connection::connect_without_prompts);
         Self::with_dependencies(agent_servers, remote_connector, cx)

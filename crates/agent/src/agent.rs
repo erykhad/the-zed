@@ -2,7 +2,6 @@ mod db;
 mod global_skills;
 mod legacy_thread;
 mod native_agent_server;
-pub mod outline;
 mod pattern_extraction;
 mod sandboxing;
 mod templates;
@@ -40,8 +39,9 @@ use agent_client_protocol::v2::schema as acp_v2;
 use agent_skills::{
     AGENTS_DIR_NAME, MAX_SKILL_DESCRIPTIONS_SIZE, MAX_SKILL_FILE_SIZE, ProjectSkillGroup,
     SKILL_FILE_NAME, Skill, SkillIndex, SkillLoadError, SkillLoadWarning, SkillScopeId,
-    SkillSource, SkillSummary, builtin_skills, global_skills_dir, load_skills_from_directory,
-    parse_skill_frontmatter, project_skills_relative_path, read_skill_body_from_content,
+    SkillSource, SkillSummary, builtin_skills, global_skills_are_remote, global_skills_dir,
+    load_skills_from_directory, parse_skill_frontmatter, project_skills_relative_path,
+    read_skill_body_from_content,
 };
 use anyhow::{Context as _, Result, anyhow};
 use chrono::{DateTime, Utc};

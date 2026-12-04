@@ -1,6 +1,6 @@
 use crate::diagnostics::{DiagnosticsOptions, codeblock_fence_for_path, collect_diagnostics};
-use acp_thread::{MentionUri, selection_name};
-use agent::{ThreadStore, outline};
+use acp_thread::{MentionUri, outline, selection_name};
+use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use agent_servers::{AgentServer, AgentServerDelegate};
 use anyhow::{Context as _, Result, anyhow};
@@ -517,7 +517,7 @@ impl MentionSet {
         if let Some(project) = self.project.upgrade()
             && let Some(buffer) = project.update(cx, |project, cx| {
                 if source == agent_skills::SkillSource::Global.display_label()
-                    && agent::global_skills_are_remote(project)
+                    && agent_skills::global_skills_are_remote(project)
                 {
                     return Some(project.open_local_buffer(&skill_file_path, cx));
                 }

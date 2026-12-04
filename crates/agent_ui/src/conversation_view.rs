@@ -8210,7 +8210,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -8227,7 +8226,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project,
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -8372,7 +8371,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -8391,7 +8389,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project,
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -8559,7 +8557,6 @@ pub(crate) mod tests {
                 ),
                 load_response: load_response.clone(),
             };
-            let thread_store = cx.update(|_, cx| cx.new(|cx| ThreadStore::new(cx)));
             let connection_store =
                 cx.update(|_, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
             let conversation_view = cx.update(|window, cx| {
@@ -8575,7 +8572,7 @@ pub(crate) mod tests {
                         None,
                         workspace.downgrade(),
                         project,
-                        Some(thread_store),
+                        None,
                         window,
                         cx,
                     )
@@ -8644,7 +8641,6 @@ pub(crate) mod tests {
         let connection = CwdCapturingConnection::new();
         let captured_cwd = connection.captured_work_dirs.clone();
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -8661,7 +8657,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project,
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -9038,7 +9034,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -9082,7 +9077,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -9895,7 +9890,6 @@ pub(crate) mod tests {
             assert!(panel.active_conversation_view().is_some());
         });
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -9912,7 +9906,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -9989,7 +9983,6 @@ pub(crate) mod tests {
         );
 
         // Create a conversation view that is NOT the active one in the panel.
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -10006,7 +9999,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -10060,7 +10053,6 @@ pub(crate) mod tests {
             .unwrap();
         cx.run_until_parked();
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -10077,7 +10069,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -10123,7 +10115,6 @@ pub(crate) mod tests {
         let cx = &mut VisualTestContext::from_window(multi_workspace_handle.into(), cx);
         register_test_sidebar(true, cx);
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -10140,7 +10131,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -10239,7 +10230,6 @@ pub(crate) mod tests {
         });
 
         // Set up thread view in workspace 1
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project1.clone(), cx)));
 
@@ -10258,7 +10248,7 @@ pub(crate) mod tests {
                     None,
                     workspace1.downgrade(),
                     project1.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -10954,7 +10944,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -10973,7 +10962,7 @@ pub(crate) mod tests {
                     initial_content,
                     workspace.downgrade(),
                     project,
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -12056,7 +12045,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -12074,7 +12062,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store.clone()),
+                    None,
                     window,
                     cx,
                 )
@@ -12230,7 +12218,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -12248,7 +12235,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store.clone()),
+                    None,
                     window,
                     cx,
                 )
@@ -21667,7 +21654,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -21685,7 +21671,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project,
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
