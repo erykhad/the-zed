@@ -48,8 +48,8 @@ use command_palette_hooks::CommandPaletteFilter;
 use editor::{Editor, scroll::Autoscroll};
 use fs::Fs;
 use gpui::{
-    Action, App, Context, Entity, ImageSource, ReadGlobal as _, Resource, SharedString, SharedUri,
-    TaskExt, Window, actions,
+    Action, App, Context, ImageSource, ReadGlobal as _, Resource, SharedString, SharedUri, TaskExt,
+    Window, actions,
 };
 use language::{
     LanguageRegistry,
@@ -541,13 +541,12 @@ impl Agent {
         }
     }
 
-    pub fn server(
-        &self,
-        fs: Arc<dyn fs::Fs>,
-        thread_store: Entity<agent::ThreadStore>,
-    ) -> Rc<dyn agent_servers::AgentServer> {
+    pub fn server(&self, fs: Arc<dyn fs::Fs>, cx: &App) -> Rc<dyn agent_servers::AgentServer> {
         match self {
-            Self::NativeAgent => Rc::new(agent::NativeAgentServer::new(fs, thread_store)),
+            Self::NativeAgent => Rc::new(agent::NativeAgentServer::new(
+                fs,
+                agent::ThreadStore::global(cx),
+            )),
             Self::Custom { id: name } => {
                 Rc::new(agent_servers::CustomAgentServer::new(name.clone()))
             }

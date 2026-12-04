@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use acp_thread::AgentSessionListRequest;
-use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use chrono::Utc;
 use collections::{HashMap, HashSet};
@@ -702,7 +701,7 @@ fn fetch_sessions_for_agent(
             .remote_connection_options(cx)
             .cloned();
         let agent = Agent::from(agent_id.clone());
-        let server = agent.server(<dyn Fs>::global(cx), ThreadStore::global(cx));
+        let server = agent.server(<dyn Fs>::global(cx), cx);
         let entry = store.update(cx, |store, cx| store.request_connection(agent, server, cx));
 
         wait_for_connection_tasks.push(entry.read(cx).wait_for_connection().map({

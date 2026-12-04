@@ -2856,14 +2856,9 @@ impl AgentPanel {
             return;
         }
 
-        let fs = self.fs.clone();
-        let thread_store = self.thread_store.clone();
+        let server = Agent::NativeAgent.server(self.fs.clone(), cx);
         self.connection_store.update(cx, |store, cx| {
-            store.request_connection(
-                Agent::NativeAgent,
-                Agent::NativeAgent.server(fs, thread_store),
-                cx,
-            );
+            store.request_connection(Agent::NativeAgent, server, cx);
         });
     }
 
@@ -4577,8 +4572,7 @@ impl AgentPanel {
 
         self.set_selected_agent_and_persist(agent.clone(), cx);
 
-        let server = server_override
-            .unwrap_or_else(|| agent.server(self.fs.clone(), self.thread_store.clone()));
+        let server = server_override.unwrap_or_else(|| agent.server(self.fs.clone(), cx));
         let thread_store = server
             .clone()
             .downcast::<agent::NativeAgentServer>()
