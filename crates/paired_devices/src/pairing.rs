@@ -20,7 +20,7 @@ const MAX_PUSH_TOKEN_BYTES: usize = 4096;
 
 /// What the Pair a Device dialog's QR code holds, as JSON. It tells the
 /// mobile app where to find this Host and how to pair with it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingPayload {
     pub version: u32,
     pub host_name: String,
@@ -33,14 +33,37 @@ pub struct PairingPayload {
     pub tailscale_auth_key: String,
 }
 
+// Leaves out the pairing code and auth key, so that logging a payload can't leak them.
+impl fmt::Debug for PairingPayload {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PairingPayload")
+            .field("version", &self.version)
+            .field("host_name", &self.host_name)
+            .field("tailnet_ipv4", &self.tailnet_ipv4)
+            .field("magic_dns_name", &self.magic_dns_name)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The body of a Pairing request.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PairingRequest {
     pub pairing_code: String,
     pub device_name: String,
     /// Stored for push notifications, which a later version will send.
     #[serde(default)]
     pub push_token: Option<String>,
+}
+
+impl fmt::Debug for PairingRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PairingRequest")
+            .field("device_name", &self.device_name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The answer to a successful Pairing request. The device token is shown

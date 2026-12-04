@@ -58,6 +58,12 @@ pub(crate) fn listen(address: SocketAddr, cx: &mut Context<Host>) -> Task<()> {
         loop {
             let (stream, peer_address) = match listener.accept().await {
                 Ok(accepted) => accepted,
+                // A peer that gave up during the handshake doesn't make the socket unusable,
+                // and stopping here would refuse every device until the next Tailscale poll.
+                Err(error) if is_per_connection_error(&error) => {
+                    log::debug!("Paired Devices listener skipped a connection: {error}");
+                    continue;
+                }
                 Err(error) => {
                     host.update(cx, |host, cx| {
                         host.listener_failed(local_address, error.to_string(), cx)
@@ -77,6 +83,15 @@ pub(crate) fn listen(address: SocketAddr, cx: &mut Context<Host>) -> Task<()> {
             .detach();
         }
     })
+}
+
+fn is_per_connection_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+    )
 }
 
 struct RequestHead {
@@ -363,4 +378,23 @@ async fn write_json(stream: &mut TcpStream, status: u16, body: &serde_json::Valu
     stream.write_all(&body).await?;
     stream.flush().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_per_connection_accept_errors_keep_the_listener_running() {
+        for kind in [
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::Interrupted,
+        ] {
+            assert!(is_per_connection_error(&io::Error::from(kind)), "{kind:?}");
+        }
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+            assert!(!is_per_connection_error(&io::Error::from(kind)), "{kind:?}");
+        }
+    }
 }

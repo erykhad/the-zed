@@ -45,7 +45,7 @@ The key:
 
 - works once,
 - is approved in advance, so the phone joins without an admin's approval,
-- tags the phone `tag:zed-paired-device`, which the user's tailnet policy lets reach only the Host's port,
+- tags the phone `tag:zed-paired-device`, which the user's tailnet policy lets reach only the Host's port once its default rule that allows all traffic is removed ([setup](../ai/paired-devices.md)),
 - isn't ephemeral, so the phone stays on the tailnet while it's offline,
 - expires after 10 minutes, like the pairing code. If Tailscale refuses that expiry, it expires after a day instead.
 
