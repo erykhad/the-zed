@@ -1,6 +1,6 @@
 use crate::diagnostics::{DiagnosticsOptions, codeblock_fence_for_path, collect_diagnostics};
-use acp_thread::{MentionUri, selection_name};
-use agent::{ThreadStore, outline};
+use acp_thread::{MentionUri, outline, selection_name};
+use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use agent_servers::{AgentServer, AgentServerDelegate};
 use anyhow::{Context as _, Result, anyhow};

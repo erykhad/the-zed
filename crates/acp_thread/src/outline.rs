@@ -169,9 +169,8 @@ fn render_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fs::FakeFs;
     use gpui::TestAppContext;
-    use project::Project;
+    use project::{FakeFs, Project};
     use settings::SettingsStore;
 
     #[gpui::test]

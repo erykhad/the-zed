@@ -114,6 +114,7 @@ dependencies = [
  "parking_lot",
  "project",
  "rand 0.9.4",
+ "regex",
  "sandbox",
  "serde",
  "serde_json",
