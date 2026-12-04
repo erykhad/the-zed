@@ -209,7 +209,7 @@ struct LastCreatedEntryKind {
 }
 
 struct SourcePanelInitialization {
-    agent: Agent,
+    agent: Option<Agent>,
     initial_content: Option<AgentInitialContent>,
 }
 
@@ -223,11 +223,45 @@ fn read_global_last_used_agent(kvp: &KeyValueStore) -> Option<Agent> {
         .map(|entry| entry.agent)
 }
 
-async fn write_global_last_used_agent(kvp: KeyValueStore, agent: Agent) {
+pub(crate) async fn write_global_last_used_agent(kvp: KeyValueStore, agent: Agent) {
     if let Some(json) = serde_json::to_string(&LastUsedAgent { agent }).log_err() {
         kvp.write_kvp(LAST_USED_AGENT_KEY.to_string(), json)
             .await
             .log_err();
+    }
+}
+
+/// The agent for a Thread that doesn't name one, as for a new Thread in an agent panel with no
+/// agent selected: the agent used last, then the first agent in `agent_servers`, by ID. `None`
+/// when there's neither.
+pub fn default_agent(cx: &App) -> Task<Option<Agent>> {
+    let kvp = KeyValueStore::global(cx);
+    let last_used = cx.background_spawn(async move { read_global_last_used_agent(&kvp) });
+    cx.spawn(async move |cx| {
+        let last_used = last_used.await;
+        cx.update(|cx| {
+            last_used
+                .filter(|agent| is_configured(agent, cx))
+                .or_else(|| first_configured_agent(cx))
+        })
+    })
+}
+
+/// The first agent in `agent_servers`, by ID. The settings don't keep the order the agents were
+/// added in.
+fn first_configured_agent(cx: &App) -> Option<Agent> {
+    AllAgentServersSettings::get_global(cx)
+        .keys()
+        .min()
+        .map(|id| Agent::from(AgentId(id.clone().into())))
+}
+
+/// Whether `agent` is still set up on this computer. Custom agents leave when they're removed
+/// from `agent_servers`.
+fn is_configured(agent: &Agent, cx: &App) -> bool {
+    match agent {
+        Agent::Custom { id } => AllAgentServersSettings::get_global(cx).contains_key(id.0.as_ref()),
+        _ => true,
     }
 }
 
@@ -1146,7 +1180,9 @@ pub struct AgentPanel {
     pending_serialization: Option<Task<Result<()>>>,
     persist_selected_agent_task: Task<()>,
     new_user_onboarding: Entity<AgentPanelOnboarding>,
-    selected_agent: Agent,
+    /// The agent picked last in this panel. Without one, new Threads use
+    /// [`first_configured_agent`].
+    selected_agent: Option<Agent>,
     _thread_view_subscription: Option<Subscription>,
     _active_thread_focus_subscription: Option<Subscription>,
     _base_view_observation: Option<Subscription>,
@@ -1180,20 +1216,20 @@ impl AgentPanel {
             let active_thread_agent = self
                 .active_conversation_view()
                 .map(|cv| cv.read(cx).agent_key().clone())
-                .unwrap_or_else(|| self.selected_agent.clone());
+                .or_else(|| self.selected_agent.clone());
             self.active_agent_thread(cx)
-                .map(|thread| {
+                .and_then(|thread| {
                     let thread = thread.read(cx);
 
                     let title = thread.title();
                     let work_dirs = thread.work_dirs().cloned();
-                    SerializedActiveThread {
+                    Some(SerializedActiveThread {
                         session_id: (!is_draft_active).then(|| thread.session_id().0.to_string()),
                         thread_id: active_thread_id,
-                        agent_type: active_thread_agent.clone(),
+                        agent_type: active_thread_agent.clone()?,
                         title: title.map(|t| t.to_string()),
                         work_dirs: work_dirs.map(|dirs| dirs.serialize()),
-                    }
+                    })
                 })
                 .or_else(|| {
                     // The active view may be in `Loading` or `LoadError` — for
@@ -1211,7 +1247,7 @@ impl AgentPanel {
                     Some(SerializedActiveThread {
                         session_id: Some(session_id.0.to_string()),
                         thread_id: active_thread_id,
-                        agent_type: active_thread_agent.clone(),
+                        agent_type: active_thread_agent.clone()?,
                         title: metadata
                             .as_ref()
                             .and_then(|m| m.title.as_ref())
@@ -1231,7 +1267,7 @@ impl AgentPanel {
             save_serialized_panel(
                 workspace_id,
                 SerializedAgentPanel {
-                    selected_agent: Some(selected_agent),
+                    selected_agent,
                     last_created_entry_kind,
                     last_active_thread,
                     last_active_terminal_id,
@@ -1406,9 +1442,7 @@ impl AgentPanel {
                                     .filter(|agent| panel.should_restore_agent(agent, cx))
                             })
                     });
-                    if let Some(agent) = initial_agent {
-                        panel.selected_agent = agent;
-                    }
+                    panel.selected_agent = initial_agent;
 
                     if let Some(metadata) = terminal_to_restore {
                         panel.restore_terminal_for_panel_load(
@@ -1418,8 +1452,9 @@ impl AgentPanel {
                             window,
                             cx,
                         );
-                    } else if let Some((info, thread_id)) = thread_to_restore {
-                        let agent = panel.selected_agent.clone();
+                    } else if let Some((info, thread_id)) = thread_to_restore
+                        && let Some(agent) = panel.selected_agent(cx)
+                    {
                         panel.load_agent_thread(
                             agent,
                             thread_id,
@@ -1539,7 +1574,7 @@ impl AgentPanel {
             pending_serialization: None,
             new_user_onboarding: onboarding,
             thread_store,
-            selected_agent: Agent::default(),
+            selected_agent: None,
             _thread_view_subscription: None,
             _active_thread_focus_subscription: None,
             _base_view_observation: None,
@@ -1608,27 +1643,29 @@ impl AgentPanel {
         &self.connection_store
     }
 
-    pub fn selected_agent(&self, _cx: &App) -> Agent {
-        self.selected_agent.clone()
+    /// The agent new Threads use. `None` when there's no agent, and the agent registry should
+    /// open instead.
+    pub fn selected_agent(&self, cx: &App) -> Option<Agent> {
+        self.selected_agent
+            .clone()
+            .or_else(|| first_configured_agent(cx))
     }
 
     fn should_restore_agent(&self, agent: &Agent, cx: &App) -> bool {
-        let Agent::Custom { id } = agent else {
-            return true;
-        };
-
         // Local settings do not list remote agents, and the remote list may not have loaded yet.
-        self.project.read(cx).is_via_remote_server()
-            || AllAgentServersSettings::get_global(cx).contains_key(id.0.as_ref())
+        self.project.read(cx).is_via_remote_server() || is_configured(agent, cx)
     }
 
-    fn restorable_agent_selection(&self, cx: &App) -> Agent {
-        let agent = self.selected_agent(cx);
-        if self.should_restore_agent(&agent, cx) {
-            agent
-        } else {
-            Agent::NativeAgent
-        }
+    fn restorable_agent_selection(&self, cx: &App) -> Option<Agent> {
+        self.selected_agent
+            .clone()
+            .filter(|agent| self.should_restore_agent(agent, cx))
+            .or_else(|| first_configured_agent(cx))
+    }
+
+    /// Only Zed Agent's tools start sibling Threads, so its agent is the fallback.
+    fn agent_for_sibling_thread(&self, cx: &App) -> Agent {
+        self.selected_agent(cx).unwrap_or(Agent::NativeAgent)
     }
 
     pub fn open_thread(
@@ -1749,6 +1786,11 @@ impl AgentPanel {
             return;
         }
 
+        let Some(agent) = self.selected_agent(cx) else {
+            window.dispatch_action(Box::new(zed_actions::AcpRegistry), cx);
+            return;
+        };
+
         self.set_last_created_entry_kind_from_user_action(AgentPanelEntryKind::Thread, cx);
 
         if let Some(draft) = self.draft_thread.clone() {
@@ -1764,7 +1806,7 @@ impl AgentPanel {
         if let Some(draft) = self.draft_thread.clone()
             && self.active_thread_is_draft(cx)
             && !self.active_view_is_new_draft(cx)
-            && *draft.read(cx).agent_key() == self.selected_agent
+            && *draft.read(cx).agent_key() == agent
         {
             self.set_base_view(
                 BaseView::AgentThread {
@@ -1783,7 +1825,7 @@ impl AgentPanel {
                 self.draft_thread = None;
                 self._draft_editor_observation = None;
                 self.insert_retained_thread(draft_id, draft, cx);
-            } else if *draft.read(cx).agent_key() != self.selected_agent {
+            } else if *draft.read(cx).agent_key() != agent {
                 let old_draft_id = draft.read(cx).thread_id;
                 ThreadMetadataStore::global(cx).update(cx, |store, cx| {
                     store.delete(old_draft_id, cx);
@@ -1877,8 +1919,10 @@ impl AgentPanel {
         let agent = Agent::from(metadata.agent_id.clone());
         let agent = if self.should_restore_agent(&agent, cx) {
             agent
+        } else if let Some(agent) = self.restorable_agent_selection(cx) {
+            agent
         } else {
-            self.restorable_agent_selection(cx)
+            return;
         };
         let initial_content = crate::draft_prompt_store::read(thread_id, cx).map(|blocks| {
             AgentInitialContent::ContentBlock {
@@ -1911,13 +1955,13 @@ impl AgentPanel {
             return;
         }
 
-        self.selected_agent = action.agent.clone().into();
+        self.selected_agent = Some(action.agent.clone().into());
         self.activate_new_thread(true, window, cx);
     }
 
     fn set_selected_agent_and_persist(&mut self, agent: Agent, cx: &mut Context<Self>) {
-        if self.selected_agent != agent {
-            self.selected_agent = agent.clone();
+        if self.selected_agent.as_ref() != Some(&agent) {
+            self.selected_agent = Some(agent.clone());
             self.serialize(cx);
         }
 
@@ -2872,7 +2916,9 @@ impl AgentPanel {
             return;
         }
 
-        let draft = self.ensure_draft(window, cx);
+        let Some(draft) = self.ensure_draft(window, cx) else {
+            return;
+        };
         if let BaseView::AgentThread { conversation_view } = &self.base_view {
             if conversation_view.entity_id() == draft.entity_id() {
                 if focus {
@@ -2895,11 +2941,13 @@ impl AgentPanel {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<ConversationView> {
+    ) -> Option<Entity<ConversationView>> {
         let desired_agent = self.selected_agent(cx);
         if let Some(draft) = &self.draft_thread {
             let draft_entity = draft.entity_id();
-            let agent_matches = *draft.read(cx).agent_key() == desired_agent;
+            let agent_matches = desired_agent
+                .as_ref()
+                .is_none_or(|agent| draft.read(cx).agent_key() == agent);
             let has_editor_content = draft.read(cx).root_thread_view().is_some_and(|tv| {
                 !tv.read(cx)
                     .message_editor
@@ -2926,7 +2974,7 @@ impl AgentPanel {
                 || draft.read(cx).has_pending_selections()
                 || !draft_is_active
             {
-                return draft.clone();
+                return Some(draft.clone());
             }
 
             // Clean up the old empty draft's metadata so it doesn't
@@ -2941,7 +2989,7 @@ impl AgentPanel {
         }
 
         let thread = self.create_agent_thread_with_server(
-            desired_agent,
+            desired_agent?,
             None,
             None,
             None,
@@ -2954,7 +3002,7 @@ impl AgentPanel {
 
         self.draft_thread = Some(thread.conversation_view.clone());
         self.observe_draft_editor(&thread.conversation_view, cx);
-        thread.conversation_view
+        Some(thread.conversation_view)
     }
 
     fn observe_draft_editor(
@@ -3127,13 +3175,15 @@ impl AgentPanel {
         let (agent, override_used) = if let Some(override_agent) = options.agent {
             (override_agent, true)
         } else {
-            (self.selected_agent.clone(), false)
+            (self.agent_for_sibling_thread(cx), false)
         };
         // If the caller explicitly overrode the agent (e.g., the `create_thread`
         // tool wants to spawn a sibling thread using a specific agent), we
         // shouldn't let that change the panel's selected_agent or the
         // last-used-agent preference. Snapshot and restore both.
-        let saved_selected_agent = override_used.then(|| self.selected_agent.clone());
+        let saved_selected_agent = override_used
+            .then(|| self.selected_agent.clone())
+            .flatten();
         let thread = self.create_agent_thread_with_server(
             agent,
             None,
@@ -3410,7 +3460,10 @@ impl AgentPanel {
             return;
         }
 
-        let agent = agent_choice.unwrap_or_else(|| self.selected_agent(cx));
+        let Some(agent) = agent_choice.or_else(|| self.selected_agent(cx)) else {
+            window.dispatch_action(Box::new(zed_actions::AcpRegistry), cx);
+            return;
+        };
         let thread = self.create_agent_thread_with_server(
             agent,
             None,
@@ -4099,7 +4152,13 @@ impl AgentPanel {
             self.insert_retained_thread(thread_id, thread.conversation_view, cx);
         }
         if self.selected_agent != selected_agent {
-            self.set_selected_agent_and_persist(selected_agent, cx);
+            match selected_agent {
+                Some(selected_agent) => self.set_selected_agent_and_persist(selected_agent, cx),
+                None => {
+                    self.selected_agent = None;
+                    self.serialize(cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -4265,8 +4324,8 @@ impl AgentPanel {
         if let BaseView::AgentThread { conversation_view } = &self.base_view {
             let conversation_view = conversation_view.read(cx);
             let thread_agent = conversation_view.agent_key().clone();
-            if self.selected_agent != thread_agent {
-                self.selected_agent = thread_agent;
+            if self.selected_agent.as_ref() != Some(&thread_agent) {
+                self.selected_agent = Some(thread_agent);
                 self.serialize(cx);
             }
         }
@@ -4887,7 +4946,7 @@ impl agent::SiblingThreadHost for AgentPanelSiblingHost {
                     panel.create_thread_with_options(options, window, cx);
                     let resolved_agent = agent_choice
                         .clone()
-                        .unwrap_or_else(|| panel.selected_agent.clone());
+                        .unwrap_or_else(|| panel.agent_for_sibling_thread(cx));
                     resolved_agent.id()
                 })
             })??;
@@ -5247,15 +5306,19 @@ impl AgentPanel {
         };
 
         let mut initialized = false;
-        if self.selected_agent != initialization.agent {
-            self.selected_agent = initialization.agent.clone();
+        if let Some(agent) = &initialization.agent
+            && self.selected_agent.as_ref() != Some(agent)
+        {
+            self.selected_agent = Some(agent.clone());
             self.serialize(cx);
             initialized = true;
         }
 
-        if let Some(initial_content) = initialization.initial_content {
+        if let Some(initial_content) = initialization.initial_content
+            && let Some(agent) = initialization.agent
+        {
             let thread = self.create_agent_thread_with_server(
-                initialization.agent,
+                agent,
                 None,
                 None,
                 None,
@@ -5783,26 +5846,30 @@ impl AgentPanel {
         let can_create_entries = self.has_open_project(cx);
         let supports_terminal = self.supports_terminal(cx);
         let showing_terminal = matches!(self.visible_surface(), VisibleSurface::Terminal(_));
+        let new_thread_agent = self.selected_agent(cx);
 
         let (selected_agent_custom_icon, selected_agent_label) = if showing_terminal {
             (None, SharedString::from("Terminal"))
-        } else if let Agent::Custom { id, .. } = &self.selected_agent {
+        } else if let Some(Agent::Custom { id, .. }) = &new_thread_agent {
             let store = agent_server_store.read(cx);
             let icon = store.agent_icon(&id);
 
             let label = store
                 .agent_display_name(&id)
-                .unwrap_or_else(|| self.selected_agent.label());
+                .unwrap_or_else(|| id.0.clone());
             (icon, label)
         } else {
-            (None, self.selected_agent.label())
+            let label = new_thread_agent
+                .as_ref()
+                .map_or_else(|| SharedString::from("Agent"), Agent::label);
+            (None, label)
         };
 
         let new_thread_menu_builder: Rc<
             dyn Fn(&mut Window, &mut App) -> Option<Entity<ContextMenu>>,
         > = {
-            let selected_agent = self.selected_agent.clone();
-            let is_agent_selected = move |agent: Agent| selected_agent == agent;
+            let selected_agent = new_thread_agent.clone();
+            let is_agent_selected = move |agent: Agent| selected_agent.as_ref() == Some(&agent);
 
             let workspace = self.workspace.clone();
             let focus_handle = focus_handle.clone();
@@ -5828,7 +5895,7 @@ impl AgentPanel {
                                                     workspace.panel::<AgentPanel>(cx)
                                                 {
                                                     panel.update(cx, |panel, cx| {
-                                                        panel.selected_agent = Agent::NativeAgent;
+                                                        panel.selected_agent = Some(Agent::NativeAgent);
                                                         panel.activate_new_thread(true, window, cx);
                                                     });
                                                 }
@@ -5981,7 +6048,7 @@ impl AgentPanel {
         let selected_agent_builtin_icon = if showing_terminal {
             Some(IconName::Terminal)
         } else {
-            self.selected_agent.icon()
+            new_thread_agent.as_ref().and_then(Agent::icon)
         };
         let selected_agent_label_for_tooltip = selected_agent_label.clone();
 
@@ -6504,6 +6571,11 @@ impl Render for AgentPanel {
 impl AgentPanel {
     pub fn test_new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new(workspace, window, cx)
+    }
+
+    /// Selects the agent new Threads use, as picking it from the new Thread menu does.
+    pub fn test_select_agent(&mut self, agent: Agent) {
+        self.selected_agent = Some(agent);
     }
 
     /// Drops a thread's `ConversationView` from `retained_threads` without
@@ -7237,9 +7309,9 @@ mod tests {
 
         cx.update(|_window, cx| install_custom_agent("claude-acp", cx));
         panel_b.update(cx, |panel, _cx| {
-            panel.selected_agent = Agent::Custom {
+            panel.selected_agent = Some(Agent::Custom {
                 id: "claude-acp".into(),
-            };
+            });
         });
 
         // Serialize both panels.
@@ -7297,9 +7369,9 @@ mod tests {
         loaded_b.read_with(cx, |panel, _cx| {
             assert_eq!(
                 panel.selected_agent,
-                Agent::Custom {
+                Some(Agent::Custom {
                     id: "claude-acp".into()
-                },
+                }),
                 "workspace B agent type should be restored"
             );
             assert!(
@@ -8064,7 +8136,7 @@ mod tests {
         let _stub_connection =
             crate::test_support::set_stub_agent_connection(StubAgentConnection::new());
         panel.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
             panel.activate_draft(true, window, cx);
         });
         cx.run_until_parked();
@@ -8169,7 +8241,7 @@ mod tests {
         let _stub_connection =
             crate::test_support::set_stub_agent_connection(StubAgentConnection::new());
         panel_a.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
             panel.activate_draft(true, window, cx);
         });
         cx.run_until_parked();
@@ -8548,7 +8620,7 @@ mod tests {
             acp::ContentChunk::new("Response".into()),
         )]);
         panel.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
             panel.activate_draft(true, window, cx);
         });
         cx.run_until_parked();
@@ -8738,7 +8810,7 @@ mod tests {
 
         // 1. Create a real thread by sending a message.
         panel.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
             panel.activate_draft(true, window, cx);
         });
         cx.run_until_parked();
@@ -8940,7 +9012,7 @@ mod tests {
         let _stub_connection =
             crate::test_support::set_stub_agent_connection(StubAgentConnection::new());
         panel.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
             panel.activate_draft(true, window, cx);
         });
         cx.run_until_parked();
@@ -8954,7 +9026,7 @@ mod tests {
             id: "other-agent".into(),
         };
         panel.update(cx, |panel, _cx| {
-            panel.selected_agent = other_agent.clone();
+            panel.selected_agent = Some(other_agent.clone());
         });
         panel.update(cx, |panel, cx| panel.serialize(cx));
         cx.run_until_parked();
@@ -9273,8 +9345,10 @@ mod tests {
                     cx,
                 );
             });
-            panel.selected_agent = Agent::Stub;
-            let draft = panel.ensure_draft(window, cx);
+            panel.selected_agent = Some(Agent::Stub);
+            let draft = panel
+                .ensure_draft(window, cx)
+                .expect("the panel should keep its draft");
             assert_eq!(draft.entity_id(), conversation.entity_id());
             assert!(panel.draft_has_content(&conversation, cx));
             AgentSettings::override_global(
@@ -9496,6 +9570,9 @@ mod tests {
         let panel = workspace.update_in(&mut cx, |workspace, window, cx| {
             cx.new(|cx| AgentPanel::new(workspace, window, cx))
         });
+        panel.update(&mut cx, |panel, _cx| {
+            panel.selected_agent = Some(Agent::NativeAgent);
+        });
 
         (panel, cx)
     }
@@ -9541,7 +9618,11 @@ mod tests {
         register_test_sidebar(threads_list_active, &mut cx);
 
         let panel = workspace.update_in(&mut cx, |workspace, window, cx| {
-            let panel = cx.new(|cx| AgentPanel::new(workspace, window, cx));
+            let panel = cx.new(|cx| {
+                let mut panel = AgentPanel::new(workspace, window, cx);
+                panel.selected_agent = Some(Agent::NativeAgent);
+                panel
+            });
             workspace.add_panel(panel.clone(), window, cx);
             workspace.focus_panel::<AgentPanel>(window, cx);
             panel
@@ -11235,7 +11316,9 @@ mod tests {
         // Load thread A back via load_agent_thread — should promote from background.
         panel.update_in(&mut cx, |panel, window, cx| {
             panel.load_agent_thread(
-                panel.selected_agent(cx),
+                panel
+                    .selected_agent(cx)
+                    .expect("opening a Thread selects its agent"),
                 thread_id_a,
                 None,
                 None,
@@ -12116,7 +12199,7 @@ mod tests {
 
         panel.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, custom_agent,
+                panel.selected_agent, Some(custom_agent),
                 "new workspace should inherit the global last-used agent"
             );
         });
@@ -12169,8 +12252,7 @@ mod tests {
 
         panel.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent,
-                Agent::NativeAgent,
+                panel.selected_agent, None,
                 "a workspace should not inherit a last-used agent that is no longer installed"
             );
         });
@@ -12214,9 +12296,9 @@ mod tests {
             cx.new(|cx| AgentPanel::new(workspace, window, cx))
         });
         panel.update(cx, |panel, cx| {
-            panel.selected_agent = Agent::Custom {
+            panel.selected_agent = Some(Agent::Custom {
                 id: "workspace-agent".into(),
-            };
+            });
             panel.serialize(cx);
         });
         cx.run_until_parked();
@@ -12231,10 +12313,141 @@ mod tests {
 
         reloaded_panel.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, global_agent,
+                panel.selected_agent, Some(global_agent),
                 "an installed global agent should be used when the workspace agent was uninstalled"
             );
         });
+    }
+
+    /// Opens a window on `/project` with an agent panel loaded as Zed loads it at startup.
+    async fn load_panel_in_new_window(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, Entity<AgentPanel>, VisualTestContext) {
+        cx.update(|cx| {
+            agent::ThreadStore::init_global(cx);
+            language_model::LanguageModelRegistry::test(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/project", json!({ "file.txt": "" })).await;
+        let project = Project::test(fs, [Path::new("/project")], cx).await;
+        let multi_workspace =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace
+            .read_with(cx, |multi_workspace, _cx| {
+                multi_workspace.workspace().clone()
+            })
+            .unwrap();
+        workspace.update(cx, |workspace, _cx| workspace.set_random_database_id());
+        let mut cx = VisualTestContext::from_window(multi_workspace.into(), cx);
+        let panel = load_panel(&workspace, &mut cx).await;
+        (workspace, panel, cx)
+    }
+
+    async fn load_panel(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<AgentPanel> {
+        let async_cx = cx.update(|window, cx| window.to_async(cx));
+        let panel = AgentPanel::load(workspace.downgrade(), async_cx)
+            .await
+            .expect("panel load should succeed");
+        cx.run_until_parked();
+        panel
+    }
+
+    /// Starts a new Thread, as the New Thread action does, and returns its agent.
+    fn start_new_thread(panel: &Entity<AgentPanel>, cx: &mut VisualTestContext) -> Option<Agent> {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.new_thread(&NewThread, window, cx);
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| {
+            panel
+                .active_conversation_view()
+                .map(|conversation_view| conversation_view.read(cx).agent_key().clone())
+        })
+    }
+
+    #[gpui::test]
+    async fn test_new_thread_uses_the_last_used_agent(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| install_custom_agent("alpha-agent", cx));
+        crate::test_support::set_last_used_agent("stub".into(), cx).await;
+        let (_workspace, panel, mut cx) = load_panel_in_new_window(cx).await;
+
+        assert_eq!(
+            start_new_thread(&panel, &mut cx),
+            Some(Agent::Stub),
+            "the agent used last should start the Thread, ahead of `agent_servers`"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_new_thread_without_a_last_used_agent_uses_the_first_agent_server(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            for id in ["xi-agent", "stub", "zeta-agent", "tau-agent"] {
+                install_custom_agent(id, cx);
+            }
+        });
+        let (_workspace, panel, mut cx) = load_panel_in_new_window(cx).await;
+
+        assert_eq!(
+            start_new_thread(&panel, &mut cx),
+            Some(Agent::Stub),
+            "the first agent in `agent_servers`, by ID, should start the Thread"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_new_thread_without_any_agent_opens_the_agent_registry(cx: &mut TestAppContext) {
+        init_test(cx);
+        let registry_opened = Rc::new(Cell::new(false));
+        cx.update(|cx| {
+            let registry_opened = registry_opened.clone();
+            cx.on_action(move |_: &zed_actions::AcpRegistry, _cx| registry_opened.set(true));
+        });
+        let (_workspace, panel, mut cx) = load_panel_in_new_window(cx).await;
+
+        assert_eq!(
+            start_new_thread(&panel, &mut cx),
+            None,
+            "no Thread should start without an agent"
+        );
+        assert!(registry_opened.get(), "the agent registry should open");
+    }
+
+    #[gpui::test]
+    async fn test_restored_panel_whose_agent_is_gone_uses_the_first_agent_server(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            for id in ["gone-agent", "stub", "zeta-agent"] {
+                install_custom_agent(id, cx);
+            }
+        });
+        let (workspace, panel, mut cx) = load_panel_in_new_window(cx).await;
+        panel.update(&mut cx, |panel, cx| {
+            panel.set_selected_agent_and_persist(
+                Agent::Custom {
+                    id: "gone-agent".into(),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|_window, cx| uninstall_custom_agent("gone-agent", cx));
+
+        let restored_panel = load_panel(&workspace, &mut cx).await;
+
+        assert_eq!(
+            start_new_thread(&restored_panel, &mut cx),
+            Some(Agent::Stub),
+            "a saved agent that's gone should give way to the first agent in `agent_servers`"
+        );
     }
 
     #[gpui::test]
@@ -12274,9 +12487,9 @@ mod tests {
             panel
         });
         panel_a.update(cx, |panel, _cx| {
-            panel.selected_agent = Agent::Custom {
+            panel.selected_agent = Some(Agent::Custom {
                 id: "my-custom-agent".into(),
-            };
+            });
         });
 
         cx.update(|_window, cx| uninstall_custom_agent("my-custom-agent", cx));
@@ -12293,8 +12506,7 @@ mod tests {
 
         panel_b.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent,
-                Agent::NativeAgent,
+                panel.selected_agent, None,
                 "a newly opened project should not inherit an uninstalled agent"
             );
         });
@@ -12373,7 +12585,6 @@ mod tests {
         cx.update(|cx| {
             agent::ThreadStore::init_global(cx);
             language_model::LanguageModelRegistry::test(cx);
-            // Building the native fallback requires a global `Fs`.
             <dyn fs::Fs>::set_global(fs.clone(), cx);
         });
 
@@ -12406,7 +12617,10 @@ mod tests {
         panel.update(cx, |panel, cx| panel.serialize(cx));
         cx.run_until_parked();
 
-        cx.update(|_window, cx| uninstall_custom_agent(external_agent_id.0.as_ref(), cx));
+        cx.update(|_window, cx| {
+            uninstall_custom_agent(external_agent_id.0.as_ref(), cx);
+            install_custom_agent("stub", cx);
+        });
         cx.run_until_parked();
 
         let async_cx = cx.update(|window, cx| window.to_async(cx));
@@ -12427,12 +12641,12 @@ mod tests {
             );
             assert_eq!(
                 *draft.read(cx).agent_key(),
-                Agent::NativeAgent,
-                "a restored draft should drop an uninstalled agent"
+                Agent::Stub,
+                "a restored draft should move from an uninstalled agent to the first agent in `agent_servers`"
             );
             assert_eq!(
                 panel.selected_agent,
-                Agent::NativeAgent,
+                Some(Agent::Stub),
                 "the panel should not stay selected on the uninstalled agent"
             );
         });
@@ -12473,6 +12687,7 @@ mod tests {
         });
 
         panel.update_in(cx, |panel, window, cx| {
+            panel.selected_agent = Some(Agent::NativeAgent);
             panel.activate_draft(false, window, cx);
         });
 
@@ -12487,7 +12702,7 @@ mod tests {
 
         panel.read_with(cx, |panel, cx| {
             let draft = panel.draft_thread.as_ref().expect("draft should exist");
-            assert_eq!(panel.selected_agent, expected_agent);
+            assert_eq!(panel.selected_agent.as_ref(), Some(&expected_agent));
             assert_eq!(*draft.read(cx).agent_key(), expected_agent);
         });
 
@@ -12551,7 +12766,7 @@ mod tests {
             cx.new(|cx| AgentPanel::new(workspace, window, cx))
         });
         panel_a.update(cx, |panel, _cx| {
-            panel.selected_agent = agent_a.clone();
+            panel.selected_agent = Some(agent_a.clone());
         });
 
         // Set up workspace B with agent_b
@@ -12559,7 +12774,7 @@ mod tests {
             cx.new(|cx| AgentPanel::new(workspace, window, cx))
         });
         panel_b.update(cx, |panel, _cx| {
-            panel.selected_agent = agent_b.clone();
+            panel.selected_agent = Some(agent_b.clone());
         });
 
         // Serialize both panels
@@ -12582,14 +12797,14 @@ mod tests {
 
         loaded_a.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, agent_a,
+                panel.selected_agent, Some(agent_a),
                 "workspace A should restore agent-alpha, not agent-beta"
             );
         });
 
         loaded_b.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, agent_b,
+                panel.selected_agent, Some(agent_b),
                 "workspace B should restore agent-beta, not agent-alpha"
             );
         });
@@ -12634,7 +12849,7 @@ mod tests {
 
         // Set selected_agent to a custom agent
         panel.update(cx, |panel, _cx| {
-            panel.selected_agent = custom_agent.clone();
+            panel.selected_agent = Some(custom_agent.clone());
         });
 
         // Call new_thread, which internally calls external_thread(None, ...)
@@ -12645,7 +12860,7 @@ mod tests {
 
         panel.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, custom_agent,
+                panel.selected_agent, Some(custom_agent),
                 "selected_agent should remain the custom agent after new_thread"
             );
             assert!(
@@ -12689,14 +12904,14 @@ mod tests {
             panel
         });
 
-        // Create a draft with the default NativeAgent.
         panel.update_in(cx, |panel, window, cx| {
+            panel.selected_agent = Some(Agent::NativeAgent);
             panel.activate_draft(true, window, cx);
         });
 
         let first_draft_id = panel.read_with(cx, |panel, cx| {
             assert!(panel.draft_thread.is_some());
-            assert_eq!(panel.selected_agent, Agent::NativeAgent);
+            assert_eq!(panel.selected_agent, Some(Agent::NativeAgent));
             let draft = panel.draft_thread.as_ref().unwrap();
             assert_eq!(*draft.read(cx).agent_key(), Agent::NativeAgent);
             draft.entity_id()
@@ -12708,7 +12923,7 @@ mod tests {
             id: "my-custom-agent".into(),
         };
         panel.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = custom_agent.clone();
+            panel.selected_agent = Some(custom_agent.clone());
             panel.activate_draft(true, window, cx);
         });
 
@@ -12781,7 +12996,7 @@ mod tests {
 
         // Create a draft using the Stub agent, which connects synchronously.
         panel.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
             panel.activate_draft(true, window, cx);
         });
         cx.run_until_parked();
@@ -12871,7 +13086,7 @@ mod tests {
         // and create a fresh ephemeral. The fresh ephemeral is what we'll
         // expect to refocus later.
         panel.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
             panel.activate_draft(true, window, cx);
         });
         cx.run_until_parked();
@@ -12971,7 +13186,7 @@ mod tests {
         // Create a draft with Stub agent, type into it, then press `+`
         // to park it — this also creates a fresh ephemeral draft (Stub).
         panel.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
             panel.activate_draft(true, window, cx);
         });
         cx.run_until_parked();
@@ -13007,7 +13222,7 @@ mod tests {
         // Stub ephemeral draft — it should replace it with one bound to
         // NativeAgent.
         panel.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Agent::NativeAgent;
+            panel.selected_agent = Some(Agent::NativeAgent);
             panel.activate_new_thread(true, window, cx);
         });
         cx.run_until_parked();
@@ -13448,7 +13663,7 @@ mod tests {
         cx.run_until_parked();
 
         panel.read_with(&cx, |panel, _cx| {
-            assert_eq!(panel.selected_agent, stub_agent);
+            assert_eq!(panel.selected_agent.as_ref(), Some(&stub_agent));
         });
 
         // Open thread B with a different agent — thread A goes to retained.
@@ -13467,7 +13682,7 @@ mod tests {
 
         panel.read_with(&cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, custom_agent,
+                panel.selected_agent, Some(custom_agent),
                 "selected_agent should have changed to the custom agent"
             );
         });
@@ -13487,7 +13702,7 @@ mod tests {
 
         panel.read_with(&cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, stub_agent,
+                panel.selected_agent, Some(stub_agent),
                 "selected_agent should sync back to thread A's agent"
             );
         });
@@ -14193,7 +14408,7 @@ mod tests {
         });
 
         panel_a.update(cx, |panel, _cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
         });
 
         let panel_b = workspace_b.update_in(cx, |workspace, window, cx| {
@@ -14213,7 +14428,7 @@ mod tests {
         panel_b.read_with(cx, |panel, _cx| {
             assert_eq!(
                 panel.selected_agent,
-                Agent::Stub,
+                Some(Agent::Stub),
                 "destination panel should inherit the source panel's selected agent"
             );
             assert!(
@@ -14264,7 +14479,7 @@ mod tests {
         });
 
         panel_a.update(cx, |panel, _cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
         });
 
         let panel_b = workspace_b.update_in(cx, |workspace, window, cx| {
@@ -14273,6 +14488,7 @@ mod tests {
             panel
         });
         panel_b.update_in(cx, |panel, window, cx| {
+            panel.selected_agent = Some(Agent::NativeAgent);
             panel.activate_new_thread(false, window, cx);
         });
 
@@ -14423,7 +14639,7 @@ mod tests {
 
         // Baseline: panel's selected_agent is the stub.
         panel.update(&mut cx, |panel, _cx| {
-            panel.selected_agent = Agent::Stub;
+            panel.selected_agent = Some(Agent::Stub);
         });
 
         // Case 1: no agent override. The new thread should land in
@@ -14439,7 +14655,7 @@ mod tests {
             );
             assert_eq!(
                 panel.selected_agent,
-                Agent::Stub,
+                Some(Agent::Stub),
                 "selected_agent should be unchanged when no agent override is requested"
             );
         });
@@ -14474,7 +14690,7 @@ mod tests {
             );
             assert_eq!(
                 panel.selected_agent,
-                Agent::Stub,
+                Some(Agent::Stub),
                 "selected_agent should be restored to the original after an agent override"
             );
         });
@@ -14515,7 +14731,7 @@ mod tests {
             panel
         });
         panel.update_in(&mut cx, |panel, window, cx| {
-            panel.selected_agent = Agent::NativeAgent;
+            panel.selected_agent = Some(Agent::NativeAgent);
             panel.activate_draft(true, window, cx);
         });
         cx.run_until_parked();
