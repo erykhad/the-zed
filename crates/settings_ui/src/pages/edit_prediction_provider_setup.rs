@@ -717,7 +717,6 @@ fn render_github_copilot_provider(
                 copilot::GlobalCopilotAuth::try_get_or_init(app_state, cx)
                     .is_some_and(|copilot| copilot.0.read(cx).is_authenticated())
             },
-            copilot_ui::ConfigurationMode::EditPrediction,
             cx,
         )
     });
