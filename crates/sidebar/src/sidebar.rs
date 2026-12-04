@@ -3782,7 +3782,7 @@ impl Sidebar {
             return;
         };
         let connections = panel.read(cx).connection_store().clone();
-        let server = agent.server(<dyn fs::Fs>::global(cx), ThreadStore::global(cx));
+        let server = agent.server(<dyn fs::Fs>::global(cx), cx);
         let entry = connections.update(cx, |connections, cx| {
             connections.request_connection(agent, server, cx)
         });

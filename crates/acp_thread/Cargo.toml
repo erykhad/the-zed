@@ -41,6 +41,7 @@ mime.workspace = true
 parking_lot = { workspace = true, optional = true }
 image.workspace = true
 project.workspace = true
+regex.workspace = true
 sandbox.workspace = true
 serde.workspace = true
 serde_json.workspace = true

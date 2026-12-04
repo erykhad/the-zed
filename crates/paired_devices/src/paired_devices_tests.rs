@@ -3668,7 +3668,7 @@ async fn test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes(
         host.threads().update(cx, |threads, _| {
             threads.set_agent_servers(Rc::new(|agent, cx| {
                 let fs = AppState::global(cx).fs.clone();
-                Ok(agent.server(fs, agent::ThreadStore::global(cx)))
+                Ok(agent.server(fs, cx))
             }));
         });
     });

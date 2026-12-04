@@ -1,4 +1,5 @@
 use super::deserialize_maybe_stringified;
+use acp_thread::outline;
 use action_log::ActionLog;
 use agent_client_protocol::v2::schema as acp;
 use anyhow::{Context as _, Result, anyhow};
@@ -192,7 +193,7 @@ use super::tool_permissions::{
     ResolvedProjectPath, authorize_symlink_access, canonicalize_worktree_roots,
     resolve_project_path,
 };
-use crate::{AgentTool, GlobalSkillFiles, ToolCallEventStream, ToolInput, outline};
+use crate::{AgentTool, GlobalSkillFiles, ToolCallEventStream, ToolInput};
 
 /// Reads the content of the given file in the project.
 ///

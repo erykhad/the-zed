@@ -1,4 +1,5 @@
 mod global_skill_paths;
+mod remote_global_skills;
 
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
@@ -7,6 +8,7 @@ use fs::Fs;
 use futures::StreamExt;
 pub use global_skill_paths::*;
 use gpui::{App, EntityId, Global, SharedString};
+pub use remote_global_skills::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
