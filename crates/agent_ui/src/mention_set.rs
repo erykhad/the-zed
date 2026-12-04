@@ -517,7 +517,7 @@ impl MentionSet {
         if let Some(project) = self.project.upgrade()
             && let Some(buffer) = project.update(cx, |project, cx| {
                 if source == agent_skills::SkillSource::Global.display_label()
-                    && agent::global_skills_are_remote(project)
+                    && agent_skills::global_skills_are_remote(project)
                 {
                     return Some(project.open_local_buffer(&skill_file_path, cx));
                 }
