@@ -1,7 +1,6 @@
 use crate::{AgentTool, Template, Templates, TerminalTool, TerminalToolInput};
 use Role::*;
 use anyhow::{Context as _, Result};
-use client::Client;
 use futures::{FutureExt as _, StreamExt};
 use gpui::{AsyncApp, TestAppContext};
 use language_model::{
@@ -161,9 +160,7 @@ impl TerminalToolTest {
             gpui_tokio::init(cx);
             let http_client = Arc::new(ReqwestClient::user_agent("agent tests").unwrap());
             cx.set_http_client(http_client);
-            let client = Client::production(cx);
             language_model::init(cx);
-            language_models::init(client, cx);
         });
 
         let agent_model = SelectedModel::from_str(

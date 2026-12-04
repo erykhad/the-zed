@@ -6535,7 +6535,6 @@ mod tests {
             );
             image_viewer::init(cx);
             language_model::init(cx);
-            language_models::init(app_state.client.clone(), cx);
             let prompt_builder = PromptBuilder::load(app_state.fs.clone(), false, cx);
             project::AgentRegistryStore::init_global(
                 cx,
