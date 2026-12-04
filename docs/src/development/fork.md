@@ -1,11 +1,20 @@
----
-title: How This Fork Differs
-description: "What erykhad/the-zed removes from and adds to upstream Zed, and how to build, check and release it."
----
-
 # How This Fork Differs
 
-[erykhad/the-zed](https://github.com/erykhad/the-zed) is upstream [Zed](https://github.com/zed-industries/zed) without Zed Industries' hosted services. This page covers what was removed and added, and how to work in the tree. For the general crate tour, see [Developing Zed](../development.md).
+[erykhad/the-zed](https://github.com/erykhad/the-zed) is upstream [Zed](https://github.com/zed-industries/zed) without Zed Industries' hosted services, trimmed to what its owner runs. This page summarizes what was removed and added, and how to work in the tree. For the general crate tour, see [Developing Zed](../development.md).
+
+## Decisions
+
+The reasons behind the fork's scope are recorded as ADRs (architecture decision records) in [`docs/adr`](../../adr):
+
+- [No backward compatibility](../../adr/0004-no-backward-compatibility.md)
+- [Upstream changes arrive by cherry-pick](../../adr/0005-upstream-changes-arrive-by-cherry-pick.md)
+- [Docs are read on GitHub](../../adr/0006-docs-are-read-on-github.md)
+- [AI only through external ACP agents](../../adr/0007-ai-only-through-external-acp-agents.md)
+- [No Vim or Helix, and only the Zed base keymap](../../adr/0008-no-vim-or-helix-and-only-the-zed-base-keymap.md)
+- [Support every Zed extension](../../adr/0009-support-every-zed-extension.md)
+- [Linux, macOS and Windows only](../../adr/0010-linux-macos-and-windows-only.md)
+
+ADRs 0001 to 0003 record how Paired Devices work.
 
 ## Removed
 
@@ -24,7 +33,7 @@ MCP servers that use OAuth register through Dynamic Client Registration, or a `c
 
 ### Still using zed.dev
 
-The extension store browses, installs and updates extensions through Zed's extension API on zed.dev (`extension_host`, with the URL taken from the `server_url` setting), so the fork stays compatible with Zed's extensions and themes. `cloud_api_types` keeps only the extension API types for this.
+The extension store browses, installs and updates extensions through Zed's extension API on zed.dev (`extension_host`, with the URL taken from the `server_url` setting), so the fork stays compatible with Zed's extensions and themes ([ADR 0009](../../adr/0009-support-every-zed-extension.md)). `cloud_api_types` keeps only the extension API types for this.
 
 ## Added
 
@@ -63,7 +72,6 @@ git diff --name-only main... | grep -oE '^crates/[^/]+' | sort -u
 
 When you delete a crate, setting or action, also check these files:
 
-- `corgi.toml`: the sandboxed build config names packages in `[extra-inputs]`, `[env.*].packages` and `[libraries]`.
 - `.config/typos.toml`: excluded paths.
 - `assets/keymaps/*.json` and `assets/settings/default.json`: action names and settings keys.
 - `docs/src`: links and `{#action ...}` references.
@@ -72,8 +80,10 @@ The release asset names are a contract between `script/bundle-*`, `.github/workf
 
 ## Settings and data are shared with Zed
 
-The fork uses the same configuration directory as upstream Zed (`~/.config/zed` on macOS and Linux). Someone switching from Zed keeps their settings, keymaps, threads and databases. That's why settings migrations (`migrator`) and data migrations stay, even though the fork has no users of its own yet.
+The fork uses the same settings and data folders as upstream Zed (`~/.config/zed` on macOS and Linux), so it opens existing settings, keymaps, Threads and databases. Settings and keymap migrations aren't kept: settings, keymaps and saved data are read only in their current format, and keys of removed features, such as `vim_mode`, are ignored. Database migration steps stay and are append-only, so an existing database keeps opening. The app doesn't delete leftover files in these folders. See [ADR 0004](../../adr/0004-no-backward-compatibility.md).
+
+Don't point upstream Zed at the same folders. Its database migration steps can stop the fork's database from opening, and its settings migrations can rename keys to names the fork doesn't know.
 
 ## Taking changes from upstream
 
-Upstream fixes are cherry-picked onto a branch and merged in one pull request, as in [#7](https://github.com/erykhad/the-zed/pull/7). Keep fork changes small and isolated so these picks apply cleanly. If a pick depends on removed code, such as `client::telemetry` or `feature_flags`, drop that part rather than bringing the code back.
+Upstream fixes are cherry-picked onto a branch and merged in one pull request, as in [#7](https://github.com/erykhad/the-zed/pull/7). Picks leave out upstream's migrations, compatibility shims and changes that depend on removed code, such as `client::telemetry` or `feature_flags`. To keep picks applying cleanly, the fork deletes whole files freely and keeps edits to files upstream also changes small. See [ADR 0005](../../adr/0005-upstream-changes-arrive-by-cherry-pick.md).
