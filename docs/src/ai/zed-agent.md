@@ -1,11 +1,11 @@
 ---
 title: Zed Agent
-description: Use Zed's native AI agent with Zed-configured models, tools, profiles, skills, instructions, and MCP servers.
+description: Use Zed's native AI agent with tools, profiles, skills, instructions, and MCP servers.
 ---
 
 # Zed Agent
 
-Zed Agent is Zed's native agent path. It runs in the [Agent Panel](./agent-panel.md) and [Threads Sidebar](./parallel-agents.md#threads-sidebar), uses models configured through [LLM Providers](./llm-providers.md), and integrates with Zed's project, editor, terminal, and review surfaces.
+Zed Agent is Zed's native agent path. It runs in the [Agent Panel](./agent-panel.md) and [Threads Sidebar](./parallel-agents.md#threads-sidebar), and integrates with Zed's project, editor, terminal, and review surfaces.
 
 Use Zed Agent when you want the agent to:
 
@@ -21,7 +21,6 @@ Use Zed Agent when you want the agent to:
 
 | Capability                 | Source of truth                           |
 | -------------------------- | ----------------------------------------- |
-| Model access               | [LLM Providers](./llm-providers.md)       |
 | Panel workflow             | [Agent Panel](./agent-panel.md)           |
 | Tool availability          | [Agent Profiles](./agent-profiles.md)     |
 | Tool approval behavior     | [Tool Permissions](./tool-permissions.md) |

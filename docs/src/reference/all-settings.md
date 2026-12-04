@@ -844,7 +844,7 @@ See [Editor completion settings](../visual-customization.md#editor-lsp).
 
 Set `enterprise_uri` to your enterprise instance URL.
 Prediction-specific settings belong under `edit_predictions.copilot`.
-See [Copilot Enterprise](../ai/use-an-existing-subscription.md#copilot-enterprise).
+See [Using GitHub Copilot Enterprise](../ai/edit-prediction.md#using-github-copilot-enterprise).
 
 ## Diagnostics Max Severity
 
@@ -4037,64 +4037,6 @@ An ordered list of server IDs.
 Prefix a server ID with `!` to disable it, or use `"..."` to include the remaining eligible servers.
 Opt-in servers must be named explicitly.
 See [Choosing Language Servers](../configuring-languages.md#choosing-language-servers).
-
-## Language Models
-
-- Description: Configuration for language model providers
-- Setting: `language_models`
-- Default:
-
-```json [settings]
-{
-  "language_models": {
-    "anthropic": {
-      "api_url": "https://api.anthropic.com"
-    },
-    "anthropic_compatible": {},
-    "bedrock": {},
-    "google": {
-      "api_url": "https://generativelanguage.googleapis.com"
-    },
-    "ollama": {
-      "api_url": "http://localhost:11434"
-    },
-    "llama.cpp": {
-      "api_url": "http://localhost:8080"
-    },
-    "openai": {
-      "api_url": "https://api.openai.com/v1"
-    },
-    "openai_compatible": {},
-    "opencode": {
-      "api_url": "https://opencode.ai/zen"
-    },
-    "open_router": {
-      "api_url": "https://openrouter.ai/api/v1"
-    },
-    "lmstudio": {
-      "api_url": "http://localhost:1234/api/v0"
-    },
-    "deepseek": {
-      "api_url": "https://api.deepseek.com/v1"
-    },
-    "mistral": {
-      "api_url": "https://api.mistral.ai/v1"
-    },
-    "vercel_ai_gateway": {
-      "api_url": "https://ai-gateway.vercel.sh/v1"
-    },
-    "x_ai": {
-      "api_url": "https://api.x.ai/v1"
-    }
-  }
-}
-```
-
-**Options**
-
-Configuration for various AI model providers including API URLs and authentication settings.
-See [LLM Providers](../ai/llm-providers.md#choose-a-model-access-path) for access methods, provider configuration, and custom model catalogs.
-Edit-prediction providers are configured separately under `edit_predictions`.
 
 ## Line Indicator Format
 

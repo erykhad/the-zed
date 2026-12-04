@@ -66,8 +66,6 @@ Profiles are stored under `agent.profiles` in your settings.
 }
 ```
 
-The exact model IDs and provider IDs depend on your configured [LLM Providers](./llm-providers.md).
-
 ## Profiles vs. Tool Permissions {#profiles-vs-tool-permissions}
 
 | Setting          | Controls                                                              | Example                                   |
