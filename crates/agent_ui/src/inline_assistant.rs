@@ -946,8 +946,6 @@ impl InlineAssistant {
                 }
             }
 
-            let active_alternative = assist.codegen.read(cx).active_alternative().clone();
-
             if undo {
                 assist.codegen.update(cx, |codegen, cx| codegen.undo(cx));
             }
