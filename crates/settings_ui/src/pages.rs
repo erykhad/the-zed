@@ -1,7 +1,6 @@
 mod audio_input_output_setup;
 mod edit_prediction_provider_setup;
 mod external_agents_page;
-mod llm_providers_page;
 mod mcp_servers_page;
 mod paired_devices_page;
 mod sandbox_settings;
@@ -13,9 +12,6 @@ pub(crate) use audio_input_output_setup::render_output_audio_device_dropdown;
 pub(crate) use edit_prediction_provider_setup::render_edit_prediction_setup_page;
 pub(crate) use external_agents_page::{
     CustomAgentForm, render_add_agent_popover, render_external_agents_page,
-};
-pub(crate) use llm_providers_page::{
-    LlmProviderForm, render_add_llm_provider_popover, render_llm_providers_page,
 };
 pub(crate) use mcp_servers_page::{
     McpServerForm, render_add_server_popover, render_mcp_servers_page,

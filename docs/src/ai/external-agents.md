@@ -70,25 +70,23 @@ If `GEMINI_API_KEY` or `GOOGLE_AI_API_KEY` is available to the agent process, Ge
 
 Use OpenCode when you want OpenCode running as an ACP-integrated External Agent in Zed.
 
-Install OpenCode from the [ACP Registry](#registry), then start an OpenCode thread from the Agent Panel or Threads Sidebar. OpenCode owns its own auth, model selection, and subscription behavior. To use OpenCode models in Zed Agent instead, configure [OpenCode API access](./use-api-access.md#opencode).
+Install OpenCode from the [ACP Registry](#registry), then start an OpenCode thread from the Agent Panel or Threads Sidebar. OpenCode owns its own auth, model selection, and subscription behavior.
 
 ## Copilot {#copilot}
 
 Use Copilot External Agents where available when you want Copilot running as an ACP-integrated External Agent in Zed.
 
-Copilot agent auth is owned by the Copilot integration. To use Copilot Chat models in Zed Agent or Copilot for edit prediction, see [Use an Existing Subscription](./use-an-existing-subscription.md#github-copilot).
+Copilot agent auth is owned by the Copilot integration. To use Copilot for edit prediction, see [Edit Prediction](./edit-prediction.md).
 
 ## Cursor {#cursor}
 
 Use Cursor External Agents where available when you want Cursor running as an ACP-integrated External Agent in Zed.
 
-Cursor subscriptions do not configure Zed's LLM provider settings. Use Cursor's external-agent or CLI/TUI setup where available.
-
 ## Pi Coding Agent {#pi}
 
 Use Pi Coding Agent when you want Pi running as an ACP-integrated External Agent in Zed.
 
-Pi is an agent harness, not a Zed LLM subscription. Configure any provider auth, subscriptions, tools, or model choices in Pi.
+Pi is an agent harness. Configure any provider auth, subscriptions, tools, or model choices in Pi.
 
 ## Poolside {#poolside}
 
@@ -153,7 +151,6 @@ Examples:
 
 - Claude Agent may use Claude Code auth and Claude-native config.
 - Codex may use ChatGPT login, Codex API keys, OpenAI API keys, or Codex-native config.
-- Cursor subscriptions do not configure Zed's LLM provider settings; use Cursor's agent or CLI setup where available.
 - Pi Coding Agent is an agent harness. Configure provider auth in Pi.
 
 If an External Agent supports subscription-backed behavior, configure that in the agent unless the agent's Zed integration says otherwise.
@@ -161,8 +158,6 @@ If an External Agent supports subscription-backed behavior, configure that in th
 ## Remote Projects {#remote-projects}
 
 External Agents may read credentials locally, remotely, or through their own sign-in flow. Check the specific agent's setup path when using SSH, dev containers, or other remote projects.
-
-Zed LLM provider API keys saved in the local keychain are not automatically the same as an External Agent's credentials.
 
 ## Custom Agents {#custom-agents}
 

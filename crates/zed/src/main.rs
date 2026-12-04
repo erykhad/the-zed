@@ -643,7 +643,10 @@ fn main() {
 
         copilot_ui::init(&app_state, cx);
         language_model::init(cx);
-        language_models::init(app_state.client.clone(), cx);
+        language_model::set_credentials_read_gate::<SettingsStore>(
+            |cx| project::DisableAiSettings::get_global(cx).disable_ai,
+            cx,
+        );
         acp_tools::init(cx);
         zed::remote_debug::init(cx);
         edit_prediction_ui::init(cx);
