@@ -2669,7 +2669,7 @@
       "language_servers": ["zls", "..."],
     },
   },
-  // Settings shared by Copilot Chat and edit predictions.
+  // Copilot settings used by edit predictions.
   "copilot": {
     "enterprise_uri": null,
   },
