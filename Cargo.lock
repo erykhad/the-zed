@@ -749,24 +749,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anthropic"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "collections",
- "futures 0.3.34",
- "http_client",
- "language_model_core",
- "log",
- "schemars 1.0.4",
- "serde",
- "serde_json",
- "strum",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "any_vec"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2605,7 +2587,6 @@ dependencies = [
  "anyhow",
  "collections",
  "command_palette_hooks",
- "copilot_chat",
  "edit_prediction_types",
  "editor",
  "fs",
@@ -2634,30 +2615,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "copilot_chat"
-version = "0.1.0"
-dependencies = [
- "anthropic",
- "anyhow",
- "collections",
- "credentials_provider",
- "futures 0.3.34",
- "gpui",
- "http_client",
- "language_model",
- "log",
- "serde",
- "serde_json",
- "util",
-]
-
-[[package]]
 name = "copilot_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "copilot",
- "copilot_chat",
  "gpui",
  "language",
  "log",
@@ -18613,7 +18575,6 @@ dependencies = [
  "command_palette",
  "component_preview",
  "copilot",
- "copilot_chat",
  "copilot_ui",
  "crashes",
  "dap_adapters",
@@ -18742,7 +18703,6 @@ dependencies = [
  "windows_resources",
  "workspace",
  "zed_actions",
- "zed_credentials_provider",
  "zed_env_vars",
  "zlog",
  "zlog_settings",

@@ -830,7 +830,7 @@ See [Editor completion settings](../visual-customization.md#editor-lsp).
 
 ## Copilot {#copilot}
 
-- Description: Shared Copilot Chat and edit-prediction settings.
+- Description: Copilot settings used by edit predictions.
 - Setting: `copilot`
 - Default:
 
