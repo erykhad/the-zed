@@ -6854,7 +6854,7 @@ mod tests {
 
     impl AgentConnection for SessionTrackingConnection {
         fn agent_id(&self) -> AgentId {
-            agent::ZED_AGENT_ID.clone()
+            Agent::Stub.id()
         }
 
         fn telemetry_id(&self) -> SharedString {
@@ -11266,7 +11266,7 @@ mod tests {
         panel.update(&mut cx, |panel, cx| {
             panel.connection_store.update(cx, |store, cx| {
                 store.restart_connection(
-                    Agent::NativeAgent,
+                    Agent::Stub,
                     Rc::new(StubAgentServer::new(SessionTrackingConnection::new())),
                     cx,
                 );
@@ -11275,16 +11275,7 @@ mod tests {
         cx.run_until_parked();
 
         panel.update_in(&mut cx, |panel, window, cx| {
-            panel.external_thread(
-                Some(Agent::NativeAgent),
-                None,
-                None,
-                None,
-                None,
-                true,
-                window,
-                cx,
-            );
+            panel.external_thread(Some(Agent::Stub), None, None, None, None, true, window, cx);
         });
         cx.run_until_parked();
         send_message(&panel, &mut cx);
@@ -12996,12 +12987,15 @@ mod tests {
             parked_thread_id,
         );
 
-        // Now switch to NativeAgent (simulates selecting a different
+        // Now switch to a custom agent (simulates selecting a different
         // agent from the toolbar dropdown). This should NOT reuse the
         // Stub ephemeral draft — it should replace it with one bound to
-        // NativeAgent.
+        // the custom agent.
+        let custom_agent = Agent::Custom {
+            id: "my-custom-agent".into(),
+        };
         panel.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Agent::NativeAgent;
+            panel.selected_agent = custom_agent.clone();
             panel.activate_new_thread(true, window, cx);
         });
         cx.run_until_parked();
@@ -13010,8 +13004,8 @@ mod tests {
             let draft = panel.draft_thread.as_ref().expect("draft should exist");
             assert_eq!(
                 draft.read(cx).agent_key(),
-                &Agent::NativeAgent,
-                "ephemeral draft should be bound to NativeAgent, not Stub"
+                &custom_agent,
+                "ephemeral draft should be bound to the custom agent, not Stub"
             );
             let active_id = panel.active_thread_id(cx).unwrap();
             assert_ne!(
@@ -13732,7 +13726,7 @@ mod tests {
 
     impl AgentConnection for DisassociationTrackingConnection {
         fn agent_id(&self) -> AgentId {
-            agent::ZED_AGENT_ID.clone()
+            Agent::Stub.id()
         }
 
         fn telemetry_id(&self) -> SharedString {

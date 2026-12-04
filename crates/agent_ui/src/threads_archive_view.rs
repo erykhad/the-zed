@@ -2038,7 +2038,7 @@ mod tests {
         let metadata = ThreadMetadata {
             thread_id: ThreadId::new(),
             session_id: Some(acp::SessionId::new("session")),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: crate::Agent::Stub.id(),
             title: Some("Generated".into()),
             title_override: Some("Renamed".into()),
             updated_at: Utc::now(),
