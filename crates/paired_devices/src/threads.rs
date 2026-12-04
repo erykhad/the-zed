@@ -78,6 +78,7 @@ pub(crate) enum OpenThreadError {
     NotFound,
     UnknownProject,
     UnknownAgent(String),
+    NoDefaultAgent,
     RemoteProjectUnavailable {
         host: String,
         reason: UnavailableReason,
@@ -103,6 +104,10 @@ impl OpenThreadError {
             Self::UnknownAgent(agent) => RpcError::new(
                 ErrorCode::INVALID_PARAMS,
                 format!("There's no agent {agent:?} on this computer. Pick one from _zed/agents."),
+            ),
+            Self::NoDefaultAgent => RpcError::new(
+                ErrorCode::INVALID_PARAMS,
+                "This computer has no agent to start a Thread with by default. Pick one from _zed/agents.",
             ),
             Self::RemoteProjectUnavailable { host, reason } => RpcError::new(
                 REMOTE_PROJECT_UNAVAILABLE,
