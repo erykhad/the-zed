@@ -64,15 +64,15 @@ If this script is insufficient for your use case, you run into problems running 
 
 Zed requires macOS 12.0 (Monterey) or later.
 
-| Version            | Codename    | Apple Status   | Zed Status          |
-| ------------------ | ----------- | -------------- | ------------------- |
-| macOS 27.x         | Golden Gate | Supported      | Supported           |
-| macOS 26.x         | Tahoe       | Supported      | Supported           |
-| macOS 15.x         | Sequoia     | Supported      | Supported           |
-| macOS 14.x         | Sonoma      | EOL 2026-09-14 | Supported           |
-| macOS 13.x         | Ventura     | EOL 2025-09-15 | Supported           |
-| macOS 12.x (12.3+) | Monterey    | EOL 2024-09-16 | Supported           |
-| macOS 12.0–12.2    | Monterey    | EOL 2024-09-16 | Supported           |
+| Version            | Codename    | Apple Status   | Zed Status |
+| ------------------ | ----------- | -------------- | ---------- |
+| macOS 27.x         | Golden Gate | Supported      | Supported  |
+| macOS 26.x         | Tahoe       | Supported      | Supported  |
+| macOS 15.x         | Sequoia     | Supported      | Supported  |
+| macOS 14.x         | Sonoma      | EOL 2026-09-14 | Supported  |
+| macOS 13.x         | Ventura     | EOL 2025-09-15 | Supported  |
+| macOS 12.x (12.3+) | Monterey    | EOL 2024-09-16 | Supported  |
+| macOS 12.0–12.2    | Monterey    | EOL 2024-09-16 | Supported  |
 
 Apple support status and EOL dates are from [endoflife.date](https://endoflife.date/macos).
 

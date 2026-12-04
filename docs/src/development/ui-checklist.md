@@ -64,4 +64,3 @@ Use this checklist when your changes affect UI.
 - Is there an intuitive way to undo/redo actions?
 - Are power features discoverable but not intrusive?
 - Is there a path from beginner → expert usage (progressive disclosure)?
-

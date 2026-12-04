@@ -15,12 +15,12 @@ usually own their own model access, auth, and configuration.
 
 ## Choose a Model Access Path {#choose-a-model-access-path}
 
-| Model access path                                                 | Best when                                                             | Source of truth                       |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------- |
-| [Use API Access](./use-api-access.md)                             | You have provider API access, credits, or usage billing               | Use API Access                        |
-| [Use an Existing Subscription](./use-an-existing-subscription.md) | You already pay for ChatGPT, Claude, Copilot, or another subscription | Use an Existing Subscription          |
-| [Use a Gateway](./use-a-gateway.md)                               | You route through OpenRouter, Bedrock, Vercel, or a similar platform  | Use a Gateway                         |
-| [Use a Local Model](./use-a-local-model.md)                       | You run models locally or self-hosted                                 | Use a Local Model                     |
+| Model access path                                                 | Best when                                                             | Source of truth              |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------- |
+| [Use API Access](./use-api-access.md)                             | You have provider API access, credits, or usage billing               | Use API Access               |
+| [Use an Existing Subscription](./use-an-existing-subscription.md) | You already pay for ChatGPT, Claude, Copilot, or another subscription | Use an Existing Subscription |
+| [Use a Gateway](./use-a-gateway.md)                               | You route through OpenRouter, Bedrock, Vercel, or a similar platform  | Use a Gateway                |
+| [Use a Local Model](./use-a-local-model.md)                       | You run models locally or self-hosted                                 | Use a Local Model            |
 
 Use the setup pages for provider-specific details. See [Agents](./agents.md) for
 the difference between the Zed Agent, External Agents, and Terminal Threads.
