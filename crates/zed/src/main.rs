@@ -731,6 +731,10 @@ fn main() {
         json_schema_store::init(cx);
         miniprofiler_ui::init(*STARTUP_TIME.get().unwrap(), cx);
         which_key::init(cx);
+        paired_devices::init(cx);
+        if let Some(host) = paired_devices::Host::global(cx) {
+            zed::keep_running_while_devices_are_paired(host, cx);
+        }
         #[cfg(target_os = "windows")]
         etw_tracing::init(cx);
 
@@ -1265,7 +1269,6 @@ async fn restore_local_windows(
         });
         let restoring =
             cx.update(|cx| workspace::open_saved_workspace(&saved, app_state.clone(), true, cx));
-        drop(project_created);
         let mut restoring = restoring
             .then({
                 let mut cx = cx.clone();
@@ -1281,10 +1284,13 @@ async fn restore_local_windows(
             })
             .boxed_local()
             .fuse();
+        // `Workspace::new_local` creates its Project only after canonicalizing the paths, so
+        // keep watching for it until the window is restored or the wait ends.
         let restored = futures::select_biased! {
             restored = restoring => Some(restored),
             () = restore_wait => None,
         };
+        drop(project_created);
         match restored {
             Some(Ok(window)) => {
                 window

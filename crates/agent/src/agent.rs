@@ -948,16 +948,29 @@ impl NativeAgent {
             cx.observe(&thread_handle, move |this, thread, cx| {
                 this.save_thread(thread, cx)
             }),
-            cx.subscribe(&acp_thread, |_this, thread, event, cx| {
-                if matches!(
-                    event,
-                    acp_thread::AcpThreadEvent::ToolAuthorizationRequested(_)
-                        | acp_thread::AcpThreadEvent::ToolAuthorizationReceived(_)
-                        | acp_thread::AcpThreadEvent::ElicitationRequested(_)
-                        | acp_thread::AcpThreadEvent::ElicitationResponded(_)
-                        | acp_thread::AcpThreadEvent::EntriesRemoved(_)
-                ) {
-                    thread.update(cx, |thread, cx| thread.sync_local_action_state(cx));
+            cx.subscribe(&acp_thread, {
+                let native_thread = thread_handle.downgrade();
+                move |_this, thread, event, cx| {
+                    if matches!(
+                        event,
+                        acp_thread::AcpThreadEvent::ToolAuthorizationRequested(_)
+                            | acp_thread::AcpThreadEvent::ToolAuthorizationReceived(_)
+                            | acp_thread::AcpThreadEvent::ElicitationRequested(_)
+                            | acp_thread::AcpThreadEvent::ElicitationResponded(_)
+                            | acp_thread::AcpThreadEvent::EntriesRemoved(_)
+                    ) {
+                        thread.update(cx, |thread, cx| thread.sync_local_action_state(cx));
+                    }
+                    // By default queued messages wait for the turn to complete. Only a
+                    // steering first message ends the turn at the next boundary.
+                    if let acp_thread::AcpThreadEvent::MessageQueueUpdated = event {
+                        let end_at_boundary = thread.read(cx).queued_message_wants_steer();
+                        native_thread
+                            .update(cx, |thread, _| {
+                                thread.set_end_turn_at_next_boundary(end_at_boundary)
+                            })
+                            .log_err();
+                    }
                 }
             }),
             cx.observe_release(&acp_thread, {

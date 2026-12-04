@@ -590,6 +590,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::EditPredictionPromptFormatContent>(render_dropdown)
         .add_basic_renderer::<f32>(render_editable_number_field)
         .add_basic_renderer::<settings::AutoCompactThreshold>(render_text_field)
+        .add_basic_renderer::<u16>(render_editable_number_field)
         .add_basic_renderer::<u32>(render_editable_number_field)
         .add_basic_renderer::<u64>(render_editable_number_field)
         .add_basic_renderer::<usize>(render_editable_number_field)
@@ -1812,6 +1813,15 @@ impl SettingsWindow {
             cx.notify();
         })
         .detach();
+
+        if let Some(paired_devices_host) = paired_devices::Host::global(cx) {
+            cx.observe(&paired_devices_host, |_, _, cx| cx.notify())
+                .detach();
+            paired_devices_host.update(cx, |host, cx| {
+                host.refresh_tailscale_status(cx);
+                host.load_tailscale_setup(cx);
+            });
+        }
 
         cx.on_window_closed(|cx, _window_id| {
             if let Some(existing_window) = cx

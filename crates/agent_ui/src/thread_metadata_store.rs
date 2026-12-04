@@ -1318,7 +1318,17 @@ impl ThreadMetadataStore {
         let Some(thread) = view.root_thread(cx) else {
             return;
         };
+        self.save_thread(thread_id, &thread, cx);
+    }
 
+    /// Saves a root Thread's metadata as the agent panel does whenever the Thread changes. For
+    /// Threads that run without an agent panel showing them.
+    pub fn save_thread(
+        &mut self,
+        thread_id: ThreadId,
+        thread: &Entity<acp_thread::AcpThread>,
+        cx: &mut Context<Self>,
+    ) {
         let thread_ref = thread.read(cx);
         let is_draft = thread_ref.is_draft_thread();
         let existing_thread = self.entry(thread_id);

@@ -156,7 +156,7 @@ use uuid::Uuid;
 pub use workspace_settings::{
     AccessibleMode, AutosaveSetting, BottomDockLayout, EncodingDisplayOptions, FocusFollowsMouse,
     RestoreOnStartupBehavior, StatusBarSettings, TabBarSettings, WorkspaceSettings,
-    closing_last_window_quits_app, observe_accessible_mode,
+    closing_last_window_quits_app, observe_accessible_mode, set_keep_running_without_windows,
 };
 use zed_actions::{Spawn, auto_update::Check, feedback::FileBugReport, theme::ToggleMode};
 
@@ -1372,6 +1372,34 @@ struct GlobalAppState(Arc<AppState>);
 
 impl Global for GlobalAppState {}
 
+/// Finds a local Project that is still open without a window, for example because agent
+/// Threads in it are still running. Opening the same paths in a window reuses that Project,
+/// so the window shows what kept it open instead of starting a second copy.
+pub struct WindowlessProjects(pub Rc<dyn Fn(&PathList, &App) -> Option<Entity<Project>>>);
+
+impl Global for WindowlessProjects {}
+
+fn windowless_project(
+    paths: &[PathBuf],
+    app_state: &AppState,
+    cx: &App,
+) -> Option<Entity<Project>> {
+    if paths.is_empty() {
+        return None;
+    }
+    let lookup = cx.try_global::<WindowlessProjects>()?;
+    let project = (lookup.0)(&PathList::new(paths), cx)?;
+    // Two workspaces must not share a Project, so a Project already shown in a window is not
+    // windowless any more.
+    let in_a_window = app_state
+        .workspace_store
+        .read(cx)
+        .workspaces()
+        .filter_map(|workspace| workspace.upgrade())
+        .any(|workspace| workspace.read(cx).project() == &project);
+    (!in_a_window).then_some(project)
+}
+
 /// Tracks worktree creation progress for the workspace.
 /// Read by the title bar to show a loading indicator on the worktree button.
 #[derive(Default)]
@@ -2103,15 +2131,6 @@ impl Workspace {
         let wsl_path = abs_paths
             .iter()
             .find_map(|path| util::paths::WslPath::from_path(path));
-        let project_handle = Project::local(
-            app_state.client.clone(),
-            app_state.node_runtime.clone(),
-            app_state.languages.clone(),
-            app_state.fs.clone(),
-            env,
-            Default::default(),
-            cx,
-        );
 
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
@@ -2130,6 +2149,20 @@ impl Workspace {
             if let Some(paths) = serialized_workspace.as_ref().map(|ws| &ws.paths) {
                 paths_to_open = paths.ordered_paths().cloned().collect();
             }
+
+            let project_handle = cx.update(|cx| {
+                windowless_project(&paths_to_open, &app_state, cx).unwrap_or_else(|| {
+                    Project::local(
+                        app_state.client.clone(),
+                        app_state.node_runtime.clone(),
+                        app_state.languages.clone(),
+                        app_state.fs.clone(),
+                        env,
+                        Default::default(),
+                        cx,
+                    )
+                })
+            });
 
             // Get project paths for all of the abs_paths
             let mut project_paths: Vec<(PathBuf, Option<ProjectPath>)> =

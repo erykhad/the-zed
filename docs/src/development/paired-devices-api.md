@@ -1,0 +1,468 @@
+---
+title: Paired Devices API
+description: The contract between Zed, acting as a Host, and the mobile app - the QR payload, the Pairing request and the ACP connection.
+---
+
+# Paired Devices API
+
+This is the contract the mobile app is built against. Zed is the **Host**, and the phone becomes a **Paired Device** through **Pairing** (see `GLOSSARY.md`). The phone talks to the Host over the user's tailnet only: plain HTTP for Pairing, then a WebSocket that carries [ACP](https://agentclientprotocol.com) with the Host acting as the agent. The decisions behind it are in `docs/adr/0002-paired-devices-speak-acp.md` and `docs/adr/0003-host-reachable-only-over-the-tailnet.md`.
+
+The code lives in the `paired_devices` crate.
+
+## QR payload {#qr-payload}
+
+The Pair a Device dialog shows a QR code that holds one JSON object:
+
+```json
+{
+  "version": 1,
+  "host_name": "studio",
+  "tailnet_ipv4": "100.101.102.103",
+  "magic_dns_name": "studio.tail1234.ts.net",
+  "port": 43210,
+  "pairing_code": "3q2-7wEXAMPLEcodeAAAAA",
+  "tailscale_auth_key": "tskey-auth-kEXAMPLECNTRL-EXAMPLEsecret"
+}
+```
+
+| Field                | Type             | Meaning                                                                                    |
+| -------------------- | ---------------- | ------------------------------------------------------------------------------------------ |
+| `version`            | number           | Payload version. Refuse versions you don't know. This page describes version 1.            |
+| `host_name`          | string           | The computer's name on the tailnet. Show it to the user.                                   |
+| `tailnet_ipv4`       | string           | The Host's Tailscale IPv4 address. Connect to this.                                        |
+| `magic_dns_name`     | string or `null` | The Host's MagicDNS name, without a trailing dot. `null` when the tailnet has no MagicDNS. |
+| `port`               | number           | The port the Host listens on.                                                              |
+| `pairing_code`       | string           | A one-time code for the Pairing request.                                                   |
+| `tailscale_auth_key` | string           | A Tailscale auth key that adds the phone to the Host's tailnet.                            |
+
+A pairing code works once, for 10 minutes, and only while the dialog that shows it is open.
+
+### Joining the tailnet {#joining-the-tailnet}
+
+The phone joins the Host's tailnet itself, with TailscaleKit embedded in the app, so it doesn't need the Tailscale app (`docs/adr/0003-host-reachable-only-over-the-tailnet.md`). Join with `tailscale_auth_key` before sending the Pairing request, and send the request through the tailnet: the Host looks up which Tailscale device the request came from and records it, so that Revoke can remove the phone from the tailnet.
+
+The key:
+
+- works once,
+- is approved in advance, so the phone joins without an admin's approval,
+- tags the phone `tag:zed-paired-device`, which the user's tailnet policy lets reach only the Host's port,
+- isn't ephemeral, so the phone stays on the tailnet while it's offline,
+- expires after 10 minutes, like the pairing code. If Tailscale refuses that expiry, it expires after a day instead.
+
+The Host deletes the key when the Pair a Device dialog closes, whether or not it was used. A phone that already joined stays on the tailnet. Keep the phone's Tailscale state for later connections; don't join again with the key.
+
+On iOS 17 and later, iOS blocks plain connections to bare IP addresses such as `tailnet_ipv4`. Opt out with `NSAllowsLocalNetworking`, or connect through TailscaleKit's own dialer.
+
+## Pairing request {#pairing-request}
+
+Exchange the pairing code for a device token:
+
+```http
+POST http://100.101.102.103:43210/v1/pair
+Content-Type: application/json
+
+{"pairing_code":"3q2-7wEXAMPLEcodeAAAAA","device_name":"Pixel 9","push_token":null}
+```
+
+| Field          | Type             | Meaning                                                                                           |
+| -------------- | ---------------- | ------------------------------------------------------------------------------------------------- |
+| `pairing_code` | string           | From the QR payload.                                                                              |
+| `device_name`  | string           | Shown in Zed's list of Paired Devices. 1 to 64 characters.                                        |
+| `push_token`   | string, optional | Stored for push notifications, which the Host doesn't send yet. Up to 4096 bytes. Omit or `null`. |
+
+The request needs a `Content-Length` header, and the body can be up to 16 KiB. On success, the Host answers `200 OK`:
+
+```json
+{
+  "device_id": "0b6f5a3e-2f1d-4c84-9f61-3d0c7c1b9a55",
+  "device_token": "kq1n4Z3sEXAMPLEtokenEXAMPLEtokenEXAMPLEtok"
+}
+```
+
+Store the device token in the phone's secure storage. The Host keeps only its hash, so it can't show it again; if it's lost, pair again.
+
+### Pairing errors {#pairing-errors}
+
+Errors have a JSON body:
+
+```json
+{
+  "error": {
+    "code": "invalid_pairing_code",
+    "message": "This pairing code is invalid or has expired. Show a new code in Zed and scan it again."
+  }
+}
+```
+
+| Status | `code`                 | When                                                                          |
+| ------ | ---------------------- | ----------------------------------------------------------------------------- |
+| 400    | `invalid_request`      | The body isn't valid JSON, or a field is empty or too long.                   |
+| 403    | `invalid_pairing_code` | The code is unknown, was already used, has expired, or its dialog was closed. |
+| 411    | `length_required`      | There's no `Content-Length` header.                                           |
+| 413    | `request_too_large`    | The body is larger than 16 KiB.                                               |
+| 500    | `internal_error`       | The Host couldn't save the device.                                            |
+
+`message` is written for the user and can be shown as is.
+
+## Device connection {#device-connection}
+
+Open a WebSocket with the device token in the `Authorization` header. Never put the token in the URL.
+
+```http
+GET ws://100.101.102.103:43210/v1/acp
+Authorization: Bearer kq1n4Z3sEXAMPLEtokenEXAMPLEtokenEXAMPLEtok
+```
+
+- Without a token, or with an unknown or revoked one, the Host answers `401 Unauthorized` with an `unauthorized` error body instead of upgrading.
+- Each Paired Device has one connection. A new connection from the same device closes the previous one, which a phone that slept may have left half-open.
+- Revoking the device in Zed closes its connection at once. Its next connection gets `401`.
+
+### ACP over the WebSocket {#acp-over-the-websocket}
+
+Each text frame carries one JSON-RPC message. Binary frames close the connection.
+
+The Host speaks ACP protocol version 1 as an agent. Send `initialize` first. Paired Devices run no tools, so the Host ignores their file system and terminal capabilities.
+
+In the `initialize` response, `agentInfo` introduces the Host: `name` is `zed`, `title` is the Host's name on the tailnet, and `version` is Zed's version. It lists no `authMethods`, because the device token already authenticated the connection. `agentCapabilities` advertises `loadSession` and the `list` and `close` session capabilities.
+
+## Threads as sessions {#threads-as-sessions}
+
+Each Thread on the Host is an ACP session. Its session ID is the Thread's ID in Zed, a UUID, not the agent's own session ID: agents' session IDs are unique only per agent. Session IDs stay the same across connections and Host restarts.
+
+### Listing Threads {#listing-threads}
+
+`session/list` returns every Thread the Host knows that isn't archived, in every Project, whether or not the Project has a window open. Drafts, which have no messages yet, are left out. The most recently updated Thread comes first. All Threads come in one page, so there's no `nextCursor`. With `cwd`, only the Threads whose Project includes that folder are returned.
+
+Each `SessionInfo` has the Thread's first Project folder as `cwd`, the others as `additionalDirectories`, its `title` and `updatedAt`, and Zed's details under `_meta.zed`:
+
+```json
+{
+  "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+  "cwd": "/Users/me/code/app",
+  "title": "Fix the login form",
+  "updatedAt": "2026-12-03T10:24:51+00:00",
+  "_meta": {
+    "zed": {
+      "agent": "claude-code",
+      "status": "running",
+      "project": {
+        "id": "3f9a1c0e5b7d2e4f6a8b0c1d2e3f4a5b",
+        "paths": ["/Users/me/code/app"],
+        "remote": null
+      }
+    }
+  }
+}
+```
+
+| Field                 | Type             | Meaning                                                                                                                                                                                               |
+| --------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`               | string           | The ID of the agent running the Thread. `Zed Agent` is Zed's own agent.                                                                                                                               |
+| `status`              | string           | `running`, `waiting_for_permission`, `idle` or `failed`. A Thread that isn't loaded on the Host is `idle`.                                                                                            |
+| `project.id`          | string           | The Project's ID, the same as in `_zed/projects`. Use it to start a Thread in the same Project.                                                                                                       |
+| `project.paths`       | array of strings | The Project's folders. For a remote Project, these are paths on the remote computer.                                                                                                                  |
+| `project.remote`      | object or `null` | `null` for a Project on the Host. Otherwise `kind` is `ssh`, `wsl` or `docker` (`other` for a kind this page doesn't name yet), and `name` is the remote computer's name as Zed shows it to the user. |
+| `project.unavailable` | object, optional | Present when the Project is on a remote computer Zed can't reach now. See [Unavailable remote Projects](#unavailable-remote-projects).                                                                |
+
+### Thread status {#thread-status}
+
+The Host sends `_zed/thread_status` whenever a Thread's status changes, for every Thread the device can list, whether or not the device loaded it:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "_zed/thread_status",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "status": "waiting_for_permission"
+  }
+}
+```
+
+`status` takes the same values as in the listing. A Thread becomes `idle` when it's no longer loaded on the Host.
+
+### Loading a Thread {#loading-a-thread}
+
+`session/load` loads a saved Thread on the Host and replays its history as `session/update` notifications before it answers. If the Thread's Project has no window, the Host opens it without one. The Host ignores `cwd`, `additionalDirectories` and `mcpServers`: a Thread always runs in its own Project, with the MCP servers Zed configures.
+
+From then on, the Host sends the Thread's updates as they happen, until the device closes the session or disconnects:
+
+- `user_message_chunk`, `agent_message_chunk` and `agent_thought_chunk`. Text streams in pieces: append each chunk to the previous one of the same kind.
+- `tool_call` and `tool_call_update`. Updates carry only the fields that changed. A tool call that edited a file carries a `diff` content item with the file's `path`, `oldText` (absent for a new file) and `newText`. When the agent reported its edit as a patch, there's one `diff` item per hunk, holding only the lines the hunk changes, and a patch Zed can't read arrives as text. Terminal output isn't sent yet.
+- `plan`, with the agent's whole plan, after the history and whenever it changes. An empty plan clears it. Plans an agent keeps as a Markdown file aren't sent.
+- `session_info_update` with the Thread's `title`, after the history and whenever the title changes.
+
+Several devices can load the same Thread; each receives its updates. Loading a session the device already has open replays its history again. The response carries the Thread's `configOptions`; see [Model and mode](#model-and-mode).
+
+The Thread stays loaded while any device has it open. Close it with `session/close` when the user leaves it. A Project that has no window is closed once none of its Threads is open on a device or running.
+
+### Changed files {#changed-files}
+
+`_zed/changed_files` returns the files a Thread has changed that nobody has kept or rejected in Zed yet:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "_zed/changed_files",
+  "params": { "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10" }
+}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "result": {
+    "files": [
+      {
+        "path": "/Users/me/code/app/src/login.ts",
+        "linesAdded": 12,
+        "linesRemoved": 3
+      }
+    ]
+  }
+}
+```
+
+Zed tracks a Thread's changes only while the Thread is loaded, so a Thread that isn't loaded returns no files.
+
+## Starting Threads {#starting-threads}
+
+### Known Projects {#known-projects}
+
+`_zed/projects` lists every Project a device can start a Thread in. Send it with empty params, `{}`.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "projects": [
+      {
+        "id": "3f9a1c0e5b7d2e4f6a8b0c1d2e3f4a5b",
+        "name": "app",
+        "paths": ["/Users/me/code/app"],
+        "remote": null
+      },
+      {
+        "id": "a07c5e2b9d1f4c3e8b6a5d4c3b2a1f0e",
+        "name": "api",
+        "paths": ["/home/me/api"],
+        "remote": { "kind": "ssh", "name": "build-box" }
+      }
+    ]
+  }
+}
+```
+
+The list has the Projects of Zed's Open Recent, local and remote, newest first and grouped the same way: the git worktrees of one repository show as one Project, named after the repository, with the folders that were open last. After them come the Projects of the Threads `session/list` returns that Open Recent doesn't have. `paths` and `remote` mean the same as in `session/list`.
+
+A Project's `id` is derived from its folders and its remote computer, so it stays the same while the Project does, across Zed versions. Treat it as opaque.
+
+### Unavailable remote Projects {#unavailable-remote-projects}
+
+A Project on a remote computer that Zed can't reach now has an `unavailable` object, in `_zed/projects` and in the `project` of listed sessions:
+
+```json
+{
+  "reason": "needs_authentication",
+  "message": "Zed can't reach build-box without a password or passphrase. Connect from the computer, then try again."
+}
+```
+
+| `reason`               | When                                                                                                  |
+| ---------------------- | ----------------------------------------------------------------------------------------------------- |
+| `needs_authentication` | The last time Zed connected without a window, the remote computer asked for a password or passphrase. |
+| `disconnected`         | A window on the computer lost its connection to the remote computer and stopped reconnecting.         |
+| `reconnecting`         | A window on the computer is reconnecting to the remote computer.                                      |
+
+`message` is written for the user. Loading or starting a Thread in such a Project fails with `-32050` and the same `reason`, except that the Host tries connecting again for `needs_authentication`, in case the user fixed it.
+
+### Agents {#agents}
+
+`_zed/agents` lists the agents a device can start a Thread with. Send it with empty params, `{}`.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "agents": [
+      { "id": "Zed Agent", "name": "Zed Agent" },
+      { "id": "claude-acp", "name": "Claude Agent" }
+    ]
+  }
+}
+```
+
+Zed's own agent comes first, then the external agents configured in Zed's settings, by name. The list is the Host's configuration; a remote Project uses the agents configured on its remote computer, so an external agent can be missing there.
+
+### Creating a session {#creating-a-session}
+
+`session/new` starts a Thread. Choose the Project and the agent under `_meta.zed`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "session/new",
+  "params": {
+    "cwd": "/Users/me/code/app",
+    "mcpServers": [],
+    "_meta": {
+      "zed": {
+        "projectId": "3f9a1c0e5b7d2e4f6a8b0c1d2e3f4a5b",
+        "agent": "claude-acp"
+      }
+    }
+  }
+}
+```
+
+| Field       | Type             | Meaning                                                                                                                           |
+| ----------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `projectId` | string, optional | From `_zed/projects`. Without it, the Host looks for a local Project whose folders are exactly `cwd` and `additionalDirectories`. |
+| `agent`     | string, optional | From `_zed/agents`. Defaults to Zed's agent.                                                                                      |
+
+The Host ignores `mcpServers`: a Thread uses the MCP servers Zed configures. The response has the new Thread's `sessionId` and its `configOptions`, and the device has the session open, as after `session/load`. Send the first message with `session/prompt`.
+
+- If no window shows the Project, the Host opens it without a window, and no window appears on the computer. Opening the Project in Zed later shows the Thread in its agent panel while the Thread is running or a device has it open.
+- The new Thread appears in other devices' `session/list` and in Zed's threads sidebar once it has its first message. Until then it's a draft.
+- A remote Project that Zed can't reach fails with `-32050`, as for `session/load`.
+- In a Thread whose Project has no window, Zed's agent can't start a Thread in a new git worktree; the agent's tool fails with an error that asks the user to open the Project in Zed. It can still start other Threads, which the Host runs without a window.
+
+### Model and mode {#model-and-mode}
+
+A Thread's model and mode are ACP session configuration options. `session/new` and `session/load` return them as `configOptions`; change one with `session/set_config_option`, which needs the session open on the device and returns all the options again.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "method": "session/set_config_option",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "configId": "model",
+    "value": "smart"
+  }
+}
+```
+
+- When the agent reports configuration options of its own, those are the options, as the agent describes them.
+- Otherwise the Host offers a `mode` option (category `mode`) when the agent has modes, and a `model` option (category `model`) when it has models, with the same choices as Zed's agent panel. Zed's agent has a `model` option; its profiles aren't offered.
+
+## Steering a Thread {#steering-a-thread}
+
+Load a Thread with `session/load` before you prompt or stop it; the Host sends a device permission requests only for Threads it has loaded. `session/prompt` for a session the device hasn't loaded fails with `-32002`, and `session/cancel` for one is ignored.
+
+### Sending messages {#sending-messages}
+
+`session/prompt` sends the user's message to the Thread:
+
+- **When the Thread is idle**, the message starts a turn. The Host answers when the turn ends, with its `stopReason`. If the agent stops because of an error, the Host answers with an error instead.
+- **When the Thread is running**, the message waits in the Thread's queue, like a message typed in Zed's agent panel while the Thread runs. The Host answers at once with `stopReason` `end_turn` and the queued message's ID under `_meta.zed`. The Thread sends queued messages in order, one per turn, when the current turn ends.
+
+```json
+{
+  "stopReason": "end_turn",
+  "_meta": { "zed": { "queuedMessageId": 3 } }
+}
+```
+
+The message then appears in the Thread's updates as `user_message_chunk`s, as it does on every other screen showing the Thread, so don't add it to the transcript yourself.
+
+A message that starts with one of the agent's built-in commands, such as `/compact` for Zed's agent, runs the bare command, which doesn't show as a message. The rest of the message, if any, goes to the front of the queue and is sent when the command's turn ends, as in the agent panel.
+
+### The queue {#the-queue}
+
+The Host sends `_zed/message_queue` with the Thread's whole queue after `session/load` and whenever the queue changes, whoever changed it: a Paired Device, the agent panel, or the Thread sending the next message.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "_zed/message_queue",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "messages": [
+      {
+        "id": 3,
+        "content": [{ "type": "text", "text": "Then add tests" }]
+      }
+    ],
+    "paused": false
+  }
+}
+```
+
+| Field      | Type    | Meaning                                                                                                                                      |
+| ---------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `messages` | array   | The queued messages, next first. `id` is unique within the Thread's queue and matches `queuedMessageId`. `content` holds ACP content blocks. |
+| `paused`   | boolean | `true` when the queue waits for the user instead of sending when the turn ends, for example after the Thread was stopped.                    |
+
+The device can't change the queue yet; edit or remove queued messages in Zed.
+
+### Stopping {#stopping}
+
+`session/cancel` stops the Thread's current turn, like the agent panel's Stop button. The prompt that started the turn is answered with `stopReason` `cancelled`, open permission requests are withdrawn, and the queue pauses until the user sends another message from any screen.
+
+### Permission requests {#permission-requests}
+
+When the agent asks for permission, the Host sends `session/request_permission` to every device that has the Thread loaded, while Zed's agent panel shows the same prompt. A device that loads the Thread while a request is open receives it then.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 12,
+  "method": "session/request_permission",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "toolCall": { "toolCallId": "toolu_01", "title": "Run cargo test" },
+    "options": [
+      { "optionId": "allow", "name": "Allow once", "kind": "allow_once" },
+      {
+        "optionId": "always_allow:terminal",
+        "name": "Always for terminal",
+        "kind": "allow_always"
+      },
+      { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+    ],
+    "_meta": {
+      "zed": { "requestId": "9c1e9d0a-5b6f-4d1e-8a43-2f7b8c6d5e4f" }
+    }
+  }
+}
+```
+
+- `toolCall` refers to a tool call already sent in the Thread's updates, unless a subagent of the Thread asked. A subagent's requests come in its parent Thread's session, so that the parent doesn't stall, with `_meta.zed.subagent.title` naming the subagent's Thread; its tool calls aren't in the parent's updates. A request that isn't about a tool call gets a `toolCallId` of `permission-` followed by its `requestId`, and its `title`. `_meta.zed.description` then explains the request when the agent gave a reason.
+- `options` are what the user can choose: usually allow once, always allow and deny. Show each option's `name`. For Zed's own agent, choosing command patterns to always allow needs the computer.
+- Answer with `{"outcome": {"outcome": "selected", "optionId": "..."}}`. "Always allow" from a device has the same effect as in Zed. Answering `cancelled` only dismisses the prompt on this device; it stays open on the other screens.
+
+The first answer from any screen wins. The Host then sends every other device that was asked `_zed/permission_withdrawn`, and cancels its request with `$/cancel_request`. The Host also withdraws a request when the agent no longer needs an answer, for example after `session/cancel`. Any answer to a withdrawn request is ignored.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "_zed/permission_withdrawn",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "toolCallId": "toolu_01",
+    "requestId": "9c1e9d0a-5b6f-4d1e-8a43-2f7b8c6d5e4f"
+  }
+}
+```
+
+## ACP errors {#acp-errors}
+
+| Code     | When                                                                                                                                                                                                                                       |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `-32002` | There's no Thread with this session ID, or it's a draft. For `session/prompt` and `session/set_config_option`, also when the device hasn't loaded the Thread. For `session/new`, there's no such Project.                                  |
+| `-32602` | `session/new` names an agent that isn't in `_zed/agents`, or `session/set_config_option` names an option the Thread doesn't have.                                                                                                          |
+| `-32050` | The Thread's Project is on a remote computer that Zed can't reach now. `message` says what the user can do; `data.host` names the computer and `data.reason` is a reason from [Unavailable remote Projects](#unavailable-remote-projects). |
+| `-32603` | Anything else, such as an agent that can't load saved Threads. `message` is written for the user.                                                                                                                                          |
+
+## Versioning {#versioning}
+
+- A QR payload with a new `version` may change any field. The app should ask the user to update when it sees a version it doesn't know.
+- The HTTP paths carry their version (`/v1/...`). The Host adds a new path rather than changing these.
+- ACP negotiates its own protocol version in `initialize`.

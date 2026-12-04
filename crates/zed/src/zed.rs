@@ -39,9 +39,9 @@ use git_ui_core::file_diff_view::FileDiffStyleToolbar;
 use gpui::{
     Action, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, DismissEvent,
     Element, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding, ParentElement,
-    PathPromptOptions, PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt, TitlebarOptions,
-    UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
-    actions, image_cache, img, point, px, retain_all,
+    PathPromptOptions, PromptLevel, QuitMode, ReadGlobal, SharedString, Size, Task, TaskExt,
+    TitlebarOptions, UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, actions, image_cache, img, point, px, retain_all,
 };
 use image_viewer::ImageInfo;
 use language::Capability;
@@ -293,28 +293,38 @@ pub fn init(cx: &mut App) {
     });
 }
 
-fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
-    #[cfg(target_os = "macos")]
-    {
-        WorkspaceSettings::get_global(cx)
-            .on_last_window_closed
-            .is_quit_app()
-            .then(|| {
-                cx.on_window_closed(|cx, _window_id| {
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                    }
-                })
-            })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Some(cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
-                cx.quit();
+fn quit_when_last_window_closes(cx: &mut App) {
+    // GPUI would quit on its own on Windows and Linux, even while a Paired
+    // Device needs Zed to keep running.
+    cx.set_quit_mode(QuitMode::Explicit);
+    cx.on_window_closed(|cx, _window_id| {
+        if cx.windows().is_empty() && workspace::closing_last_window_quits_app(cx) {
+            #[cfg(test)]
+            {
+                cx.default_global::<tests::QuitRequests>().0 += 1;
             }
-        }))
+            cx.quit();
+        }
+    })
+    .detach();
+}
+
+/// While at least one Paired Device exists, Zed keeps running without windows
+/// and keeps running Threads alive when their window closes.
+pub fn keep_running_while_devices_are_paired(host: Entity<paired_devices::Host>, cx: &mut App) {
+    fn apply(host: &Entity<paired_devices::Host>, cx: &mut App) {
+        let has_paired_devices = host.read(cx).has_paired_devices();
+        workspace::set_keep_running_without_windows(has_paired_devices, cx);
+        agent_ui::HostThreads::global(cx).update(cx, |host_threads, cx| {
+            host_threads.set_keep_alive(has_paired_devices, cx)
+        });
     }
+
+    apply(&host, cx);
+    cx.subscribe(&host, |host, _event: &paired_devices::Event, cx| {
+        apply(&host, cx)
+    })
+    .detach();
 }
 
 pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowOptions {
@@ -388,13 +398,7 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
 }
 
 pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
-    let mut _on_close_subscription = bind_on_window_closed(cx);
-    cx.observe_global::<SettingsStore>(move |cx| {
-        // A 1.92 regression causes unused-assignment to trigger on this variable.
-        _ = _on_close_subscription.is_some();
-        _on_close_subscription = bind_on_window_closed(cx);
-    })
-    .detach();
+    quit_when_last_window_closes(cx);
 
     init_cursor_hide_mode(cx);
     init_app_appearance(cx);
@@ -6297,6 +6301,7 @@ mod tests {
                 "onboarding",
                 "outline",
                 "outline_panel",
+                "paired_devices",
                 "pane",
                 "picker",
                 "project_bookmarks",
@@ -10657,5 +10662,211 @@ mod tests {
             .items
             .iter()
             .any(|item| matches!(item, OwnedMenuItem::Action { name, .. } if name == item_name))
+    }
+
+    #[derive(Default)]
+    pub(super) struct QuitRequests(pub(super) usize);
+
+    impl gpui::Global for QuitRequests {}
+
+    fn quit_requests(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| {
+            cx.try_global::<QuitRequests>()
+                .map_or(0, |requests| requests.0)
+        })
+    }
+
+    fn set_on_last_window_closed(
+        on_last_window_closed: settings::OnLastWindowClosed,
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.on_last_window_closed = Some(on_last_window_closed);
+                });
+            });
+        });
+    }
+
+    fn new_paired_devices_host(cx: &mut TestAppContext) -> Entity<paired_devices::Host> {
+        let tailscale =
+            paired_devices::FakeTailscale::new(paired_devices::TailscaleStatus::NotRunning);
+        cx.new(|cx| {
+            paired_devices::Host::new_without_listener(
+                tailscale,
+                paired_devices::PairedDevicesDb::global(cx),
+                cx,
+            )
+        })
+    }
+
+    async fn pair_device(
+        host: &Entity<paired_devices::Host>,
+        cx: &mut TestAppContext,
+    ) -> paired_devices::DeviceId {
+        let session = host
+            .update(cx, |host, cx| host.start_pairing(cx))
+            .expect("Pairing should start");
+        let pairing_code = session.read_with(cx, |session, _| session.code().to_string());
+        host.update(cx, |host, cx| {
+            host.pair(
+                paired_devices::PairingRequest {
+                    pairing_code,
+                    device_name: "Pixel".into(),
+                    push_token: None,
+                },
+                cx,
+            )
+        })
+        .await
+        .expect("Pairing should succeed");
+        cx.run_until_parked();
+        host.read_with(cx, |host, _| {
+            host.paired_devices()
+                .next()
+                .expect("the device should be paired")
+                .id
+        })
+    }
+
+    async fn open_and_close_only_window(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            open_new(
+                OpenOptions::default(),
+                app_state.clone(),
+                cx,
+                initialize_new_window,
+            )
+        })
+        .await
+        .expect("open a window");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+
+        let window = cx.windows()[0];
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("close the window");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
+    }
+
+    fn host_keeps_threads_alive(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| agent_ui::HostThreads::global(cx).read(cx).keep_alive())
+    }
+
+    #[gpui::test]
+    async fn test_closing_last_window_quits_without_paired_devices(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        // macOS keeps running by default, so ask for the Windows and Linux behaviour.
+        set_on_last_window_closed(settings::OnLastWindowClosed::QuitApp, cx);
+        let host = new_paired_devices_host(cx);
+        cx.update(|cx| keep_running_while_devices_are_paired(host, cx));
+
+        open_and_close_only_window(&app_state, cx).await;
+        assert_eq!(quit_requests(cx), 1);
+        assert!(!host_keeps_threads_alive(cx));
+    }
+
+    #[gpui::test]
+    async fn test_closing_last_window_keeps_running_while_a_device_is_paired(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_startup_test(cx).await;
+        set_on_last_window_closed(settings::OnLastWindowClosed::QuitApp, cx);
+        let host = new_paired_devices_host(cx);
+        cx.update(|cx| keep_running_while_devices_are_paired(host.clone(), cx));
+
+        let device_id = pair_device(&host, cx).await;
+        assert!(host_keeps_threads_alive(cx));
+        open_and_close_only_window(&app_state, cx).await;
+        assert_eq!(quit_requests(cx), 0);
+
+        // A second launch reaches this process and opens a window this way.
+        let mut async_cx = cx.to_async();
+        crate::restore_or_create_workspace(app_state.clone(), &mut async_cx)
+            .await
+            .expect("relaunching should open a window");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        let window = cx.windows()[0];
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("close the window");
+        cx.run_until_parked();
+        assert_eq!(quit_requests(cx), 0);
+
+        // The device paired without a tailnet address, so Revoke also says to remove it from
+        // the tailnet by hand. It's revoked either way.
+        host.update(cx, |host, cx| host.revoke(device_id, cx))
+            .await
+            .expect_err("Revoke should say the phone is still on the tailnet");
+        cx.run_until_parked();
+        assert!(!host_keeps_threads_alive(cx));
+        open_and_close_only_window(&app_state, cx).await;
+        assert_eq!(quit_requests(cx), 1);
+    }
+
+    #[gpui::test]
+    async fn test_device_paired_before_launch_keeps_zed_running(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        set_on_last_window_closed(settings::OnLastWindowClosed::QuitApp, cx);
+        pair_device(&new_paired_devices_host(cx), cx).await;
+
+        // A new Host reads the registry the way it does at launch.
+        let host = new_paired_devices_host(cx);
+        cx.update(|cx| keep_running_while_devices_are_paired(host, cx));
+        assert!(host_keeps_threads_alive(cx));
+
+        open_and_close_only_window(&app_state, cx).await;
+        assert_eq!(quit_requests(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn test_window_closed_while_a_device_is_paired_leaves_the_session(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_startup_test(cx).await;
+        set_on_last_window_closed(settings::OnLastWindowClosed::QuitApp, cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "file.txt": "content" }))
+            .await;
+        let host = new_paired_devices_host(cx);
+        cx.update(|cx| keep_running_while_devices_are_paired(host.clone(), cx));
+        pair_device(&host, cx).await;
+
+        let window = open_test_workspace_paths(
+            vec![PathBuf::from(path!("/project"))],
+            app_state.clone(),
+            cx,
+        )
+        .await
+        .window;
+        flush_workspace_serialization(&window, cx).await;
+        let session_id = cx.read(|cx| app_state.session.read(cx).id().to_owned());
+        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
+        let session_workspaces = async || {
+            workspace::last_session_workspace_locations(
+                &db,
+                &session_id,
+                None,
+                app_state.fs.as_ref(),
+            )
+            .await
+            .expect("read the session's workspaces")
+            .len()
+        };
+        assert_eq!(session_workspaces().await, 1);
+
+        cx.dispatch_action(window.into(), CloseWindow);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
+        // Otherwise the next launch after Quit would restore a window that
+        // wasn't open when Zed quit.
+        assert_eq!(session_workspaces().await, 0);
+        assert_eq!(quit_requests(cx), 0);
     }
 }

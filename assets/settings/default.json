@@ -2871,6 +2871,13 @@
     // Delay in milliseconds before showing the which-key popup.
     "delay_ms": 1000,
   },
+  // Settings for controlling agent Threads from Paired Devices.
+  "paired_devices": {
+    // The port Zed listens on, on this computer's Tailscale address, for
+    // Paired Devices. Devices paired before a change can't reach Zed until
+    // they're paired again.
+    "port": 43210,
+  },
   // The server to connect to. If the environment variable
   // ZED_SERVER_URL is set, it will override this setting.
   "server_url": "https://zed.dev",

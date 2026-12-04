@@ -160,6 +160,9 @@ pub const AGENT_SKILLS_SETTINGS_PATH: &str = "agent.skills";
 /// UI.
 pub const AGENT_SANDBOX_SETTINGS_PATH: &str = "agent.sandbox_permissions";
 
+/// `OpenSettingsAt` path of the Paired Devices page in the settings UI.
+pub const PAIRED_DEVICES_SETTINGS_PATH: &str = "paired_devices";
+
 #[derive(PartialEq, Clone, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenSettingsAtTarget {
