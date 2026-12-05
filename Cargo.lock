@@ -3810,7 +3810,6 @@ dependencies = [
  "base64 0.22.1",
  "breadcrumbs",
  "buffer_diff",
- "client",
  "clock",
  "collections",
  "convert_case 0.11.0",
@@ -5959,12 +5958,6 @@ checksum = "589533453244b0995c858700322199b2becb13b627df2851f64a2775d024abcf"
 dependencies = [
  "windows-sys 0.59.0",
 ]
-
-[[package]]
-name = "hound"
-version = "3.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
 name = "html5ever"
@@ -12093,9 +12086,7 @@ source = "git+https://github.com/RustAudio/rodio?rev=3ee9745862279ce1d18db593155
 dependencies = [
  "cpal",
  "dasp_sample",
- "hound",
  "num-rational",
- "rtrb",
  "symphonia",
  "thiserror 2.0.21",
 ]
@@ -12159,12 +12150,6 @@ dependencies = [
  "parking_lot",
  "proto",
 ]
-
-[[package]]
-name = "rtrb"
-version = "0.3.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fae8ee26b0371a29a77d2b2d6b3ae13aa81def6f9bf1b1b92a32d279a5e709b7"
 
 [[package]]
 name = "rust-embed"
