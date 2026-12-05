@@ -94,19 +94,13 @@ pub enum EditPredictionProvider {
     None,
     #[default]
     Copilot,
-    Codestral,
-    OpenAiCompatibleApi,
-    Mercury,
 }
 
 impl EditPredictionProvider {
     pub fn display_name(&self) -> Option<&'static str> {
         match self {
             EditPredictionProvider::Copilot => Some("GitHub Copilot"),
-            EditPredictionProvider::Codestral => Some("Codestral"),
-            EditPredictionProvider::Mercury => Some("Mercury"),
             EditPredictionProvider::None => None,
-            EditPredictionProvider::OpenAiCompatibleApi => Some("OpenAI-Compatible API"),
         }
     }
 }
@@ -149,66 +143,6 @@ pub struct EditPredictionSettingsContent {
     pub mode: Option<EditPredictionsMode>,
     /// Settings specific to GitHub Copilot.
     pub copilot: Option<CopilotEditPredictionSettingsContent>,
-    /// Settings specific to Codestral.
-    pub codestral: Option<CodestralSettingsContent>,
-    /// Settings specific to using custom OpenAI-compatible servers for edit prediction.
-    pub open_ai_compatible_api: Option<CustomEditPredictionProviderSettingsContent>,
-    /// Settings specific to the Mercury Edit Predictions provider.
-    pub mercury: Option<MercuryEditPredictionSettingsContent>,
-}
-
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct CustomEditPredictionProviderSettingsContent {
-    /// Api URL to use for completions.
-    ///
-    /// Default: ""
-    pub api_url: Option<String>,
-    /// The prompt format to use for completions. Set to `""` to have the format be derived from the model name.
-    ///
-    /// Default: ""
-    pub prompt_format: Option<EditPredictionPromptFormatContent>,
-    /// The name of the model.
-    ///
-    /// Default: ""
-    pub model: Option<String>,
-    /// Maximum tokens to generate for FIM models and self-hosted Sweep rewrite responses.
-    ///
-    /// Default: 256
-    pub max_output_tokens: Option<u32>,
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 0
-    pub prediction_debounce: Option<DelayMs>,
-}
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    strum::VariantArray,
-    strum::VariantNames,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum EditPredictionPromptFormatContent {
-    #[default]
-    Infer,
-    CodeLlama,
-    StarCoder,
-    DeepseekCoder,
-    Qwen,
-    CodeGemma,
-    Codestral,
-    Glm,
-    Sweep,
 }
 
 #[with_fallible_options]
@@ -239,39 +173,6 @@ pub struct CopilotEditPredictionSettingsContent {
     /// after typing stops. Set to 0 to request predictions immediately.
     ///
     /// Default: 75
-    pub prediction_debounce: Option<DelayMs>,
-}
-
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct CodestralSettingsContent {
-    /// Model to use for completions.
-    ///
-    /// Default: "codestral-latest"
-    pub model: Option<String>,
-    /// Maximum tokens to generate.
-    ///
-    /// Default: 150
-    pub max_tokens: Option<u32>,
-    /// Api URL to use for completions.
-    ///
-    /// Default: "https://codestral.mistral.ai"
-    pub api_url: Option<String>,
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 150
-    pub prediction_debounce: Option<DelayMs>,
-}
-
-/// Settings specific to the Mercury Edit Predictions provider.
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct MercuryEditPredictionSettingsContent {
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 0
     pub prediction_debounce: Option<DelayMs>,
 }
 

@@ -1976,22 +1976,6 @@
       "enable_next_edit_suggestions": true,
       "prediction_debounce": 75,
     },
-    "codestral": {
-      "api_url": "https://codestral.mistral.ai",
-      "model": "codestral-latest",
-      "max_tokens": 150,
-      "prediction_debounce": 150,
-    },
-    "open_ai_compatible_api": {
-      "api_url": "",
-      "model": "",
-      "prompt_format": "infer",
-      "max_output_tokens": 64,
-      "prediction_debounce": 0,
-    },
-    "mercury": {
-      "prediction_debounce": 0,
-    },
   },
   // Settings specific to journaling
   "journal": {
