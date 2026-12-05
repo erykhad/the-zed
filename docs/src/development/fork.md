@@ -31,6 +31,7 @@ ADRs 0001 to 0003 record how Paired Devices work.
 | Other edit prediction providers | Codestral, Mercury and the OpenAI-compatible provider, with their settings, API keys, prompt formats, the edit history and context they sent, and the edit prediction context view | `codestral`, `open_ai`, `zeta_prompt`, `edit_prediction_context` |
 | AI commit messages | Commit message generation in the git panel and the commit modal, the `git::GenerateCommitMessage` action and its keybindings, and the `commit_message_model`, `commit_message_instructions` and `commit_message_include_project_rules` settings | None |
 | Inline assistant | The editor and terminal inline assistant, its prompt templates and prompt overrides folder, its actions and keybindings, its buttons in the quick action bar, terminal panel and diagnostics toolbar, and the `inline_assistant_model`, `inline_assistant_use_streaming_tools` and `inline_alternatives` settings | None |
+| Vim and Helix | Vim and Helix modes, the Vim keymap and the `vim` action namespace, the `vim_mode`, `helix_mode` and `vim` settings and their settings pages, the toggles in onboarding, the quick action bar and the extensions page, and the status bar mode indicator. The Vim marks tables stay in the database, unused | `vim`, `vim_mode_setting` |
 
 Edit prediction works with GitHub Copilot only (`edit_predictions.provider` is `copilot` or `none`).
 
