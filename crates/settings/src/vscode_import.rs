@@ -185,7 +185,6 @@ impl VsCodeSettings {
             agent_servers: None,
             audio: None,
             auto_update: None,
-            base_keymap: Some(BaseKeymapContent::VSCode),
             command_palette: self
                 .read_u64("workbench.commandPalette.history")
                 .map(|history| CommandPaletteSettingsContent {

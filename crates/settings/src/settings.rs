@@ -1,4 +1,3 @@
-mod base_keymap_setting;
 mod content_into_gpui;
 mod editorconfig_store;
 mod granted_write_path;
@@ -31,7 +30,6 @@ use std::{borrow::Cow, fmt, str};
 use util::asset_str;
 
 pub use ::settings_content::*;
-pub use base_keymap_setting::*;
 pub use content_into_gpui::IntoGpui;
 pub use editorconfig_store::{
     Editorconfig, EditorconfigEvent, EditorconfigProperties, EditorconfigStore,
@@ -168,8 +166,8 @@ pub fn default_keymap() -> Cow<'static, str> {
     asset_str::<SettingsAssets>(DEFAULT_KEYMAP_PATH)
 }
 
-/// Specific keybinding overrides. Loaded after the base keymap so they win over
-/// conflicting base-keymap (and default `Editor`) bindings for the same chords,
+/// Specific keybinding overrides. Loaded after the default keymap so they win over
+/// conflicting default `Editor` bindings for the same chords,
 /// while still allowing user keymaps (loaded last) to override them. Shared
 /// across features - prefer adding a context block here over creating another
 /// override keymap file.
