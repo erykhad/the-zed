@@ -5,7 +5,7 @@ description: "Configure Proto language support in Zed, including language server
 
 # Proto
 
-Proto/proto3 (Protocol Buffers definition language) support is available through the [Proto extension](https://github.com/erykhad/the-zed/tree/main/extensions/proto).
+Proto/proto3 (Protocol Buffers definition language) support is available through the [Proto extension](https://zed.dev/extensions/proto).
 
 - Tree-sitter: [coder3101/tree-sitter-proto](https://github.com/coder3101/tree-sitter-proto)
 - Language Servers: [protobuf-language-server](https://github.com/lasorda/protobuf-language-server)

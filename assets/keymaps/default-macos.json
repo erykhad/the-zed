@@ -263,15 +263,6 @@
     },
   },
   {
-    "context": "AgentFeedbackMessageEditor > Editor",
-    "use_key_equivalents": true,
-    "bindings": {
-      "escape": "menu::Cancel",
-      "enter": "menu::Confirm",
-      "alt-enter": "editor::Newline",
-    },
-  },
-  {
     "context": "AcpThread > ModeSelector",
     "bindings": {
       "cmd-enter": "menu::Confirm",
@@ -416,18 +407,6 @@
       "enter": "menu::Confirm",
       "tab": "menu::SelectNext",
       "shift-tab": "menu::SelectPrevious",
-    },
-  },
-  {
-    "context": "ThreadHistory",
-    "bindings": {
-      "ctrl--": "pane::GoBack",
-    },
-  },
-  {
-    "context": "ThreadHistory > Editor",
-    "bindings": {
-      "shift-backspace": "agent::RemoveSelectedThread",
     },
   },
   {
@@ -1255,8 +1234,7 @@
       "cmd-alt-enter": ["picker::ConfirmInput", { "secondary": true }],
       // Picker bindings (TogglePreview, SetPreviewRight/Below/Hidden,
       // ToggleActionsMenu) live in keymaps/specific-overrides-macos.json, which
-      // is loaded after the base keymap so they win over conflicting base-keymap
-      // Editor bindings.
+      // is loaded after this keymap so they win over conflicting Editor bindings.
     },
   },
   {
@@ -1391,13 +1369,6 @@
     },
   },
   {
-    "context": "OnboardingAiConfigurationModal",
-    "use_key_equivalents": true,
-    "bindings": {
-      "escape": "menu::Cancel",
-    },
-  },
-  {
     "context": "Diagnostics",
     "use_key_equivalents": true,
     "bindings": {
@@ -1511,13 +1482,6 @@
     },
   },
   {
-    "context": "InvalidBuffer",
-    "use_key_equivalents": true,
-    "bindings": {
-      "ctrl-shift-enter": "workspace::OpenWithSystem",
-    },
-  },
-  {
     // Handled under a more specific context to avoid conflicts with the
     // `OpenCurrentFile` keybind from the settings UI
     "context": "!SettingsWindow",
@@ -1575,13 +1539,6 @@
       "pagedown": "settings_editor::FocusNextRootNavEntry",
       "home": "settings_editor::FocusFirstNavEntry",
       "end": "settings_editor::FocusLastNavEntry",
-    },
-  },
-  {
-    "context": "EditPredictionContext > Editor",
-    "bindings": {
-      "alt-left": "dev::EditPredictionContextGoBack",
-      "alt-right": "dev::EditPredictionContextGoForward",
     },
   },
   {

@@ -185,7 +185,6 @@ impl VsCodeSettings {
             agent_servers: None,
             audio: None,
             auto_update: None,
-            base_keymap: Some(BaseKeymapContent::VSCode),
             command_palette: self
                 .read_u64("workbench.commandPalette.history")
                 .map(|history| CommandPaletteSettingsContent {
@@ -205,7 +204,6 @@ impl VsCodeSettings {
                 semantic_token_rules: self.semantic_token_rules(),
                 ..GlobalLspSettingsContent::default()
             }),
-            helix_mode: None,
             hide_mouse: None,
             image_viewer: None,
             markdown_preview: None,
@@ -236,8 +234,6 @@ impl VsCodeSettings {
             terminal: self.terminal_settings_content(),
             theme: Box::new(self.theme_settings_content()),
             title_bar: None,
-            vim: None,
-            vim_mode: None,
             workspace: self.workspace_settings_content(),
             which_key: None,
             modeline_lines: None,
@@ -1118,7 +1114,6 @@ impl VsCodeSettings {
 
     fn worktree_settings_content(&self) -> WorktreeSettingsContent {
         WorktreeSettingsContent {
-            prevent_sharing_in_public_channels: false,
             file_scan_depth: None,
             file_scan_exclusions: Self::enabled_patterns(self.read_value("files.exclude")),
             // `files.watcherInclude` adds watch roots, not Git-ignore overrides

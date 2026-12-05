@@ -26,7 +26,7 @@
 /// use proto::{ErrorCode, ErrorExt};
 ///
 /// match err.error_code() {
-///   ErrorCode::Forbidden => alert("I'm sorry I can't do that."),
+///   ErrorCode::AlreadyExists => alert("That file already exists."),
 ///   ErrorCode::WrongReleaseChannel =>
 ///     alert(format!("You need to be on the {} release channel.", err.error_tag("required").unwrap())),
 ///   ErrorCode::Internal => alert("Sorry, something went wrong"),
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn test_rpc_error_code_takes_precedence() {
-        let error = ErrorCode::Forbidden.anyhow().context("while renaming");
-        assert_eq!(error.to_proto().code(), ErrorCode::Forbidden);
+        let error = ErrorCode::UnsharedItem.anyhow().context("while renaming");
+        assert_eq!(error.to_proto().code(), ErrorCode::UnsharedItem);
     }
 }

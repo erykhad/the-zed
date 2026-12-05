@@ -70,9 +70,3 @@ Pi is an agent harness. Pi may support provider auth such as ChatGPT, Claude, or
 | `pool` CLI              | Run in terminal | Native Poolside Agent CLI experience | Poolside or configured provider | [Terminal Threads](./terminal-threads.md)        |
 
 Install Poolside from the ACP Registry, configure Zed with the Poolside Agent CLI, or add Poolside as a Custom Agent. See [External Agents](./external-agents.md#poolside) for setup steps and platform-specific details.
-
-## Local Models {#local-models}
-
-| Tool                              | Support level     | What you get                           | Account / billing | Setup                                                         |
-| --------------------------------- | ----------------- | -------------------------------------- | ----------------- | ------------------------------------------------------------- |
-| Local/self-hosted edit prediction | Configured in Zed | Edit predictions from a local provider | Local/self-hosted | [Edit Prediction](./edit-prediction.md)                       |

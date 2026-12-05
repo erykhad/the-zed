@@ -14636,16 +14636,12 @@ mod tests {
         );
     }
 
-    fn load_default_and_vim_keymaps(cx: &mut gpui::App) {
-        let mut key_bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+    fn load_default_keymap(cx: &mut gpui::App) {
+        let key_bindings = settings::KeymapFile::load_asset_allow_partial_failure(
             settings::DEFAULT_KEYMAP_PATH,
             cx,
         )
         .expect("default keymap should load");
-        key_bindings.extend(
-            settings::KeymapFile::load_asset_allow_partial_failure(settings::VIM_KEYMAP_PATH, cx)
-                .expect("vim keymap should load"),
-        );
         cx.bind_keys(key_bindings);
     }
 
@@ -14730,8 +14726,6 @@ mod tests {
             ("up", first_index),
             ("tab", next_index),
             ("shift-tab", first_index),
-            ("j", next_index),
-            ("k", first_index),
         ] {
             cx.simulate_keystrokes(key);
             cx.update(|window, cx| {
@@ -14762,7 +14756,13 @@ mod tests {
         let cx = &mut cx;
 
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_default_keymap(cx);
+            // Only resolves when the list's `ChangesList` context is in the dispatch tree.
+            cx.bind_keys([gpui::KeyBinding::new(
+                "shift-x",
+                StageAll,
+                Some("GitPanel && ChangesList"),
+            )]);
         });
         mount_git_panel(&workspace, &panel, cx);
 
@@ -14892,7 +14892,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_view_options_menu_preserves_vim_navigation(cx: &mut TestAppContext) {
+    async fn test_view_options_menu_preserves_keyboard_navigation(cx: &mut TestAppContext) {
         init_test(cx);
         let (_, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
             cx,
@@ -14904,7 +14904,7 @@ mod tests {
         )
         .await;
         let cx = &mut cx;
-        cx.update(|_, cx| load_default_and_vim_keymaps(cx));
+        cx.update(|_, cx| load_default_keymap(cx));
         mount_git_panel(&workspace, &panel, cx);
         let captured_menu = Rc::new(std::cell::RefCell::new(None));
         let _menu_subscription = cx.update({
@@ -14967,7 +14967,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_default_keymap(cx);
             cx.bind_keys([
                 gpui::KeyBinding::new(
                     "ctrl-g ctrl-g",
@@ -15118,7 +15118,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_default_keymap(cx);
             cx.bind_keys([
                 gpui::KeyBinding::new("ctrl-alt-shift-f12", Signoff, Some("GitPanel")),
                 gpui::KeyBinding::new(
@@ -15190,7 +15190,9 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_changes_mode_menu_vim_navigation_keeps_list_selection(cx: &mut TestAppContext) {
+    async fn test_changes_mode_menu_keyboard_navigation_keeps_list_selection(
+        cx: &mut TestAppContext,
+    ) {
         init_test(cx);
         let (_, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
             cx,
@@ -15207,7 +15209,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_default_keymap(cx);
             cx.bind_keys([gpui::KeyBinding::new(
                 "ctrl-alt-shift-f11",
                 ShowUncommittedChanges,
@@ -15278,7 +15280,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_default_keymap(cx);
         });
         mount_git_panel(&workspace, &panel, cx);
         let (first, second) = panel.update_in(cx, |panel, window, cx| {
@@ -15306,11 +15308,11 @@ mod tests {
             assert!(panel.is_list_focused(window));
             assert_eq!(panel.selected_entry, Some(first));
         });
-        cx.simulate_keystrokes("j");
+        cx.simulate_keystrokes("down");
         panel.read_with(cx, |panel, _| {
             assert_eq!(panel.selected_entry, Some(second));
         });
-        cx.simulate_keystrokes("i");
+        cx.simulate_keystrokes("tab");
         panel.update_in(cx, |panel, window, cx| {
             assert!(panel.commit_editor.read(cx).is_focused(window));
             assert_eq!(panel.selected_entry, Some(second));
@@ -15336,7 +15338,7 @@ mod tests {
         let cx = &mut cx;
 
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_default_keymap(cx);
             let operating_system = expected_key_context_os(cx);
             cx.bind_keys([gpui::KeyBinding::new(
                 "shift-f12",
@@ -15396,7 +15398,7 @@ mod tests {
         });
         assert_menu_keyboard_navigation(&panel, &menu, 0, 4, cx);
 
-        cx.simulate_keystrokes("shift-x");
+        cx.simulate_keystrokes("shift-f12");
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(50));
         cx.run_until_parked();
@@ -15404,7 +15406,7 @@ mod tests {
         assert_eq!(
             worktree_and_index(&fs, "tracked").await,
             ("modified\n".into(), Some("modified\n".into())),
-            "pressing shift-x in the Changes context menu should stage all changes"
+            "pressing shift-f12 in the Changes context menu should stage all changes"
         );
         panel.update_in(cx, |panel, window, _| {
             assert!(panel.context_menu.is_none(), "menu should dismiss");
@@ -15511,7 +15513,7 @@ mod tests {
         let (mut test, _) = history_panel_with_commits(cx).await;
 
         test.cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_default_keymap(cx);
         });
         mount_git_panel(&test.workspace, &test.panel, &mut test.cx);
         test.workspace
@@ -15544,20 +15546,20 @@ mod tests {
             assert!(panel.is_list_focused(window));
         });
 
-        test.cx.simulate_keystrokes("j");
+        test.cx.simulate_keystrokes("down");
         test.cx.run_until_parked();
         test.panel.read_with(&test.cx, |panel, _| {
             assert_eq!(panel.focused_history_entry, Some(0));
             assert!(panel.history_keyboard_nav);
         });
 
-        test.cx.simulate_keystrokes("j");
+        test.cx.simulate_keystrokes("down");
         test.cx.run_until_parked();
         test.panel.read_with(&test.cx, |panel, _| {
             assert_eq!(panel.focused_history_entry, Some(1));
         });
 
-        test.cx.simulate_keystrokes("k");
+        test.cx.simulate_keystrokes("up");
         test.cx.run_until_parked();
         test.panel.read_with(&test.cx, |panel, _| {
             assert_eq!(panel.focused_history_entry, Some(0));
@@ -15602,7 +15604,7 @@ mod tests {
         init_test(cx);
         // Verify Compare Against Base embedded branch search inside a rendered GitPanel
         // stays outside ChangesList even with a custom `i -> FocusEditor` binding,
-        // while preserving Vim parent-menu navigation, submenu cancel focus, and
+        // while preserving parent-menu keyboard navigation, submenu cancel focus, and
         // list focus restoration after picking a base branch.
         let (test, mut cx) = setup_branch_mode_test(cx, Some("refs/remotes/origin/main")).await;
         let cx = &mut cx;
@@ -15614,7 +15616,7 @@ mod tests {
         settle_branch_mode(cx);
 
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_default_keymap(cx);
             cx.bind_keys([gpui::KeyBinding::new(
                 "i",
                 FocusEditor,
@@ -15665,7 +15667,7 @@ mod tests {
         panel.read_with(cx, |panel, _| {
             assert_eq!(panel.selected_entry, selected_entry)
         });
-        cx.simulate_keystrokes("j");
+        cx.simulate_keystrokes("down");
         parent_menu.read_with(cx, |menu, _| assert_eq!(menu.selected_index(), Some(1)));
         panel.read_with(cx, |panel, _| {
             assert_eq!(panel.selected_entry, selected_entry)
@@ -15738,7 +15740,7 @@ mod tests {
         });
 
         // Re-open dropdown and submenu, then verify cancelling the submenu returns focus
-        // to the parent dropdown with Vim navigation intact.
+        // to the parent dropdown with keyboard navigation intact.
         *captured_menu.borrow_mut() = None;
         cx.update(|window, cx| changes_mode_menu_handle.show(window, cx));
         draw_panel_frames(cx);
@@ -15755,12 +15757,12 @@ mod tests {
             assert!(changes_mode_menu_handle.is_deployed());
             assert!(parent_menu.focus_handle(cx).is_focused(window));
         });
-        cx.simulate_keystrokes("k");
+        cx.simulate_keystrokes("up");
         parent_menu.read_with(cx, |menu, _| assert_eq!(menu.selected_index(), Some(0)));
 
         // Re-open Compare Against Base, type a query containing `i`, pick the branch,
         // and verify PopoverMenu restores focus to the changes list.
-        cx.simulate_keystrokes("j");
+        cx.simulate_keystrokes("down");
         cx.dispatch_action(menu::SelectChild);
         draw_panel_frames(cx);
         for key in ["f", "e", "a", "t", "u", "r", "e", "/", "f", "i", "x"] {

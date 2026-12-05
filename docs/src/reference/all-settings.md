@@ -289,8 +289,6 @@ Numbers from `6` to `100` pixels, inclusive.
 }
 ```
 
-> Note: This setting has no effect in [Vim mode](../vim.md), as rewrap is already allowed everywhere.
-
 ## Auto Indent
 
 - Description: Controls automatic indentation behavior when typing. This can be specified on a per-language basis.
@@ -540,86 +538,6 @@ Note that a save will be triggered when an unsaved tab is closed, even if this i
 
 `boolean` values
 
-## Base Keymap
-
-- Description: Base key bindings scheme. Base keymaps can be overridden with user keymaps.
-- Setting: `base_keymap`
-- Default: `Zed`
-
-**Options**
-
-1. Zed
-
-```json [settings]
-{
-  "base_keymap": "Zed"
-}
-```
-
-2. VS Code
-
-```json [settings]
-{
-  "base_keymap": "VSCode"
-}
-```
-
-3. Atom
-
-```json [settings]
-{
-  "base_keymap": "Atom"
-}
-```
-
-4. JetBrains
-
-```json [settings]
-{
-  "base_keymap": "JetBrains"
-}
-```
-
-5. Sublime Text
-
-```json [settings]
-{
-  "base_keymap": "SublimeText"
-}
-```
-
-6. TextMate
-
-```json [settings]
-{
-  "base_keymap": "TextMate"
-}
-```
-
-7. Emacs
-
-```json [settings]
-{
-  "base_keymap": "Emacs"
-}
-```
-
-8. Cursor
-
-```json [settings]
-{
-  "base_keymap": "Cursor"
-}
-```
-
-9. None
-
-```json [settings]
-{
-  "base_keymap": "None"
-}
-```
-
 ## Buffer Font Family
 
 - Description: The name of a font to use for rendering text in the editor.
@@ -803,8 +721,6 @@ For example:
   }
 }
 ```
-
-See [Command Mnemonics](../vim.md#command-mnemonics).
 
 ## Completion Menu {#completion-menu}
 
@@ -1038,7 +954,7 @@ For the case of "open", regular selection behavior can be achieved by holding `a
 }
 ```
 
-2. Turn off edit predictions across all providers
+2. Turn off edit predictions
 
 ```json [settings]
 {
@@ -1047,9 +963,6 @@ For the case of "open", regular selection behavior can be achieved by holding `a
   }
 }
 ```
-
-Other provider values are `"codestral"`, `"open_ai_compatible_api"`, and `"mercury"`.
-See [Other Providers](../ai/edit-prediction.md#other-providers) for setup.
 
 ### Display {#edit-prediction-display-and-data-collection}
 
@@ -1085,58 +998,6 @@ See [Switching Modes](../ai/edit-prediction.md#switching-modes).
 - `proxy_no_verify`: Skip certificate verification for the proxy when `true`; not recommended.
 - `enable_next_edit_suggestions`: Enable Copilot Next Edit Suggestions.
 
-### Codestral Predictions {#edit-predictions-codestral}
-
-- Description: Codestral settings for edit predictions.
-- Setting: `codestral`
-- Default:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "codestral": {
-      "api_url": "https://codestral.mistral.ai",
-      "model": "codestral-latest",
-      "max_tokens": 150
-    }
-  }
-}
-```
-
-**Options**
-
-- `api_url`: Codestral API URL.
-- `model`: Model used for completions.
-- `max_tokens`: Maximum generated tokens per completion.
-
-### OpenAI-Compatible API Predictions {#edit-predictions-open-ai-compatible-api}
-
-- Description: Settings for edit predictions from a self-hosted, OpenAI-compatible server.
-- Setting: `open_ai_compatible_api`
-- Default:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "open_ai_compatible_api": {
-      "api_url": "",
-      "model": "",
-      "prompt_format": "infer",
-      "max_output_tokens": 64
-    }
-  }
-}
-```
-
-**Options**
-
-- `api_url`: Completion endpoint of your server; required.
-- `model`: Model identifier sent to the server; required.
-- `prompt_format`: Prompt format for the model; `"infer"` picks one from the model name.
-- `max_output_tokens`: Maximum generated tokens.
-
-The [Local and Self-Hosted Models](../ai/edit-prediction.md#local-and-self-hosted-models) guide lists the supported prompt formats and has complete Ollama and OpenAI-compatible examples.
-
 ### Disabled Globs
 
 - Description: Disable edit predictions for files matching these glob patterns.
@@ -1166,18 +1027,17 @@ Relative patterns are matched against paths relative to the worktree root. Absol
 ### Prediction Debounce
 
 - Description: How long Zed waits after you stop typing before automatically requesting an edit prediction.
-- Setting: `edit_predictions.<provider>.prediction_debounce`
-- Default: `75` for GitHub Copilot, `150` for Codestral, and `0` for Mercury and OpenAI-compatible APIs.
+- Setting: `edit_predictions.copilot.prediction_debounce`
+- Default: `75`
 
 **Options**
 
-Non-negative integer values representing milliseconds. Set this to `0` to disable the additional delay. Configure the value under the settings object for the selected provider:
+Non-negative integer values representing milliseconds. Set this to `0` to disable the additional delay.
 
 ```json [settings]
 {
   "edit_predictions": {
-    "provider": "open_ai_compatible_api",
-    "open_ai_compatible_api": {
+    "copilot": {
       "prediction_debounce": 500
     }
   }
@@ -3532,16 +3392,6 @@ Numbers from `6` to `100` pixels, inclusive.
 
 - Description: Whether to indent lines using tab characters or multiple spaces.
 - Setting: `hard_tabs`
-- Default: `false`
-
-**Options**
-
-`boolean` values
-
-## Helix Mode
-
-- Description: Whether or not to enable Helix mode. Enabling `helix_mode` also enables `vim_mode`. See the [Helix documentation](../helix.md) for more details.
-- Setting: `helix_mode`
 - Default: `false`
 
 **Options**
@@ -6280,7 +6130,6 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
     "show_branch_name": true,
     "show_worktree_name": true,
     "show_project_items": true,
-    "show_onboarding_banner": true,
     "show_user_menu": true,
     "show_menus": false,
     "open_menus_on_hover": false,
@@ -6296,7 +6145,6 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
 - `show_branch_name`: Whether to show the branch name button in the titlebar
 - `show_worktree_name`: Whether to show the worktree name button in the titlebar
 - `show_project_items`: Whether to show the project host and name in the titlebar
-- `show_onboarding_banner`: Whether to show onboarding banners in the titlebar
 - `show_user_menu`: Whether to show the user menu button in the titlebar (it contains options like Settings, Keymap, Themes, etc.)
 - `show_menus`: Whether to show the menus in the titlebar
 - `open_menus_on_hover`: Whether to open title-bar menus on hover. Once a menu is open, hovering always switches between menus.
@@ -6370,45 +6218,6 @@ Available variables:
 ```
 
 > Note: This setting only affects Linux. GNOME Wayland does not support server-side decorations. Changes only apply to newly created windows. Restart Zed to apply the setting to all windows.
-
-## Vim
-
-- Description: Whether or not to enable vim mode.
-- Setting: `vim_mode`
-- Default: `false`
-
-### Vim Settings {#vim-settings}
-
-- Description: Configure Vim behavior separately from the `vim_mode` switch.
-- Setting: `vim`
-- Default:
-
-```json [settings]
-{
-  "vim": {
-    "default_mode": "normal",
-    "toggle_relative_line_numbers": false,
-    "use_system_clipboard": "always",
-    "use_smartcase_find": false,
-    "use_regex_search": true,
-    "gdefault": false,
-    "highlight_on_yank_duration": 200,
-    "custom_digraphs": {},
-    "show_edit_predictions_in_normal_mode": false,
-    "cursor_shape": {
-      "normal": "block",
-      "replace": "underline",
-      "visual": "block",
-      "insert": "inherit"
-    }
-  }
-}
-```
-
-`default_mode` accepts `"normal"` or `"insert"`.
-`show_edit_predictions_in_normal_mode` enables predictions in normal mode in addition to insert and replace modes.
-Each `cursor_shape` accepts `"block"`, `"bar"`, `"underline"`, or `"hollow"`; insert mode also accepts `"inherit"` to use the editor's `cursor_shape`.
-See [Changing Vim Mode Settings](../vim.md#changing-vim-mode-settings) for a more comprehensive overview.
 
 ## Which-key Menu
 
@@ -7425,7 +7234,6 @@ The [Per-Release Channel Overrides](../configuring-zed.md#per-release-channel-ov
 
   "autosave": "on_focus_change",
   "format_on_save": "off",
-  "vim_mode": false,
   "terminal": {
     "font_family": "FiraCode Nerd Font Mono",
     "blinking": "off"

@@ -635,9 +635,8 @@ fn main() {
         );
         acp_tools::init(cx);
         zed::remote_debug::init(cx);
-        edit_prediction_ui::init(cx);
         snippet_provider::init(cx);
-        edit_prediction_registry::init(app_state.client.clone(), cx);
+        edit_prediction_registry::init(cx);
         project::AgentRegistryStore::init_global(
             cx,
             app_state.fs.clone(),
@@ -689,7 +688,6 @@ fn main() {
             },
             wrap_div_with_search_actions: search::buffer_search::register_pane_search_actions,
         });
-        vim::init(cx);
         terminal_view::init(cx);
         journal::init(app_state.clone(), cx);
         encoding_selector::init(cx);
