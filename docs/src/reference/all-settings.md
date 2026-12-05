@@ -1038,7 +1038,7 @@ For the case of "open", regular selection behavior can be achieved by holding `a
 }
 ```
 
-2. Turn off edit predictions across all providers
+2. Turn off edit predictions
 
 ```json [settings]
 {
@@ -1047,9 +1047,6 @@ For the case of "open", regular selection behavior can be achieved by holding `a
   }
 }
 ```
-
-Other provider values are `"codestral"`, `"open_ai_compatible_api"`, and `"mercury"`.
-See [Other Providers](../ai/edit-prediction.md#other-providers) for setup.
 
 ### Display {#edit-prediction-display-and-data-collection}
 
@@ -1085,58 +1082,6 @@ See [Switching Modes](../ai/edit-prediction.md#switching-modes).
 - `proxy_no_verify`: Skip certificate verification for the proxy when `true`; not recommended.
 - `enable_next_edit_suggestions`: Enable Copilot Next Edit Suggestions.
 
-### Codestral Predictions {#edit-predictions-codestral}
-
-- Description: Codestral settings for edit predictions.
-- Setting: `codestral`
-- Default:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "codestral": {
-      "api_url": "https://codestral.mistral.ai",
-      "model": "codestral-latest",
-      "max_tokens": 150
-    }
-  }
-}
-```
-
-**Options**
-
-- `api_url`: Codestral API URL.
-- `model`: Model used for completions.
-- `max_tokens`: Maximum generated tokens per completion.
-
-### OpenAI-Compatible API Predictions {#edit-predictions-open-ai-compatible-api}
-
-- Description: Settings for edit predictions from a self-hosted, OpenAI-compatible server.
-- Setting: `open_ai_compatible_api`
-- Default:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "open_ai_compatible_api": {
-      "api_url": "",
-      "model": "",
-      "prompt_format": "infer",
-      "max_output_tokens": 64
-    }
-  }
-}
-```
-
-**Options**
-
-- `api_url`: Completion endpoint of your server; required.
-- `model`: Model identifier sent to the server; required.
-- `prompt_format`: Prompt format for the model; `"infer"` picks one from the model name.
-- `max_output_tokens`: Maximum generated tokens.
-
-The [Local and Self-Hosted Models](../ai/edit-prediction.md#local-and-self-hosted-models) guide lists the supported prompt formats and has complete Ollama and OpenAI-compatible examples.
-
 ### Disabled Globs
 
 - Description: Disable edit predictions for files matching these glob patterns.
@@ -1166,18 +1111,17 @@ Relative patterns are matched against paths relative to the worktree root. Absol
 ### Prediction Debounce
 
 - Description: How long Zed waits after you stop typing before automatically requesting an edit prediction.
-- Setting: `edit_predictions.<provider>.prediction_debounce`
-- Default: `75` for GitHub Copilot, `150` for Codestral, and `0` for Mercury and OpenAI-compatible APIs.
+- Setting: `edit_predictions.copilot.prediction_debounce`
+- Default: `75`
 
 **Options**
 
-Non-negative integer values representing milliseconds. Set this to `0` to disable the additional delay. Configure the value under the settings object for the selected provider:
+Non-negative integer values representing milliseconds. Set this to `0` to disable the additional delay.
 
 ```json [settings]
 {
   "edit_predictions": {
-    "provider": "open_ai_compatible_api",
-    "open_ai_compatible_api": {
+    "copilot": {
       "prediction_debounce": 500
     }
   }
