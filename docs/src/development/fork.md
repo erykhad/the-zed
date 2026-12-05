@@ -55,7 +55,7 @@ The extension store browses, installs and updates extensions through Zed's exten
 
 The toolchain is pinned in `rust-toolchain.toml`. Platform setup is in [macOS](./macos.md), [Linux](./linux.md) and [Windows](./windows.md).
 
-The workspace has over 230 crates. Build and check only the crates you change:
+The workspace has over 200 crates. Build and check only the crates you change:
 
 ```sh
 cargo run                                  # debug build of the editor
