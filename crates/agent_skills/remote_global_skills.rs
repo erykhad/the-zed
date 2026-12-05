@@ -5,6 +5,8 @@ use gpui::{App, AppContext as _, Entity, Task};
 use project::Project;
 use rpc::AnyProtoClient;
 
+use crate::{AGENTS_DIR_NAME, SKILLS_DIR_NAME, Skill, SkillLoadError};
+
 /// In a remote project, global skills come from the remote machine's
 /// `~/.agents/skills`, not the local one. The remote server loads and watches
 /// them, and tells the project when they change.
@@ -86,5 +88,42 @@ fn without_rpc_request_name(error: anyhow::Error) -> anyhow::Error {
     {
         Some(rpc_error) => anyhow!(rpc_error.raw_message().to_string()),
         None => error,
+    }
+}
+
+pub fn load_remote_global_skills(
+    project: &Entity<Project>,
+    cx: &App,
+) -> Task<Vec<Result<Skill, SkillLoadError>>> {
+    let request = match remote_server_client(project, cx) {
+        Ok(client) => client.request(proto::GetGlobalSkills {
+            project_id: proto::REMOTE_SERVER_PROJECT_ID,
+        }),
+        Err(error) => return Task::ready(vec![Err(remote_skills_load_error(error))]),
+    };
+    cx.background_spawn(async move {
+        let response = match request.await {
+            Ok(response) => response,
+            Err(error) => return vec![Err(remote_skills_load_error(error))],
+        };
+        response
+            .results
+            .into_iter()
+            .filter_map(|result| match result.variant? {
+                proto::global_skill_load_result::Variant::Skill(skill) => {
+                    Some(Ok(Skill::from_proto(skill)))
+                }
+                proto::global_skill_load_result::Variant::Error(error) => {
+                    Some(Err(SkillLoadError::from_proto(error)))
+                }
+            })
+            .collect()
+    })
+}
+
+fn remote_skills_load_error(error: anyhow::Error) -> SkillLoadError {
+    SkillLoadError {
+        path: PathBuf::from(format!("~/{}/{}", AGENTS_DIR_NAME, SKILLS_DIR_NAME)),
+        message: format!("Failed to load global skills from the remote machine: {error:#}"),
     }
 }
