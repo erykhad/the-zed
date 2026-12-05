@@ -1621,7 +1621,6 @@ impl Project {
             remote_proto.add_entity_message_handler(Self::handle_update_project);
             remote_proto.add_entity_message_handler(Self::handle_toast);
             remote_proto.add_entity_message_handler(Self::handle_global_skills_changed);
-            remote_proto.add_entity_message_handler(Self::handle_telemetry_event);
             remote_proto.add_entity_request_handler(Self::handle_language_server_prompt_request);
             remote_proto
                 .add_entity_request_handler(Self::handle_language_server_show_document_request);
@@ -4742,16 +4741,6 @@ impl Project {
         mut cx: AsyncApp,
     ) -> Result<()> {
         this.update(&mut cx, |_, cx| cx.emit(Event::GlobalSkillsChanged));
-        Ok(())
-    }
-
-    // Remote servers built from upstream Zed still send these events. Handling
-    // them avoids logging an error for every unhandled message.
-    async fn handle_telemetry_event(
-        _this: Entity<Self>,
-        _envelope: TypedEnvelope<proto::TelemetryEvent>,
-        _cx: AsyncApp,
-    ) -> Result<()> {
         Ok(())
     }
 

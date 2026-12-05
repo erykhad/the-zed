@@ -1098,8 +1098,6 @@ async fn test_relative_base_for_remote_root_before_and_after_initialization(
                 removed_entries: Vec::new(),
                 scan_id: 1,
                 is_last_update: true,
-                updated_repositories: Vec::new(),
-                removed_repositories: Vec::new(),
                 root_repo_common_dir: None,
                 root_repo_is_linked_worktree: false,
             });
@@ -1192,8 +1190,6 @@ async fn test_relative_base_follows_remote_file_root_once_initialized(cx: &mut T
                 removed_entries: Vec::new(),
                 scan_id: 1,
                 is_last_update: true,
-                updated_repositories: Vec::new(),
-                removed_repositories: Vec::new(),
                 root_repo_common_dir: None,
                 root_repo_is_linked_worktree: false,
             });
