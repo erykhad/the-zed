@@ -59,7 +59,7 @@ use workspace::{
         Direction, SearchEvent, SearchOptions, SearchToken, SearchableItem, SearchableItemHandle,
     },
 };
-use zed_actions::{agent::AddSelectionToThread, assistant::InlineAssist};
+use zed_actions::agent::AddSelectionToThread;
 
 struct ImeState {
     marked_text: String,
@@ -367,7 +367,7 @@ impl TerminalView {
     }
 
     /// Explicitly override whether workspace-specific context menu actions (e.g. creating or
-    /// closing terminal tabs, inline assist) are shown.
+    /// closing terminal tabs, adding to an agent thread) are shown.
     ///
     /// This lets hosts that aren't workspace panes (such as the agent panel) hide these
     /// actions without `terminal_view` needing to know about those hosts. When never called,
@@ -607,13 +607,10 @@ impl TerminalView {
                 .when(
                     assistant_enabled && !matches!(self.mode, TerminalMode::Embedded { .. }),
                     |menu| {
-                        menu.separator()
-                            .when(!self.read_only, |menu| {
-                                menu.action("Inline Assist", Box::new(InlineAssist::default()))
-                            })
-                            .when(has_selection && self.shows_workspace_actions(), |menu| {
-                                menu.action("Add to Agent Thread", Box::new(AddSelectionToThread))
-                            })
+                        menu.when(has_selection && self.shows_workspace_actions(), |menu| {
+                            menu.separator()
+                                .action("Add to Agent Thread", Box::new(AddSelectionToThread))
+                        })
                     },
                 )
                 .when(self.shows_workspace_actions(), |menu| {
