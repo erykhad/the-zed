@@ -82,11 +82,6 @@ We have dedicated guides for switching from other editors:
 - [WebStorm](./migrate/webstorm.md) — Configure JavaScript/TypeScript workflows
 - [RustRover](./migrate/rustrover.md) — Rust development in Zed
 
-You can also enable familiar keybindings:
-
-- **Vim**: Enable `vim_mode` in settings. See [Vim Mode](./vim.md).
-- **Helix**: Enable `helix_mode` in settings. See [Helix Mode](./helix.md).
-
 ## Report a Problem
 
 This is a personal fork of Zed. To report a bug, [file an issue](https://github.com/erykhad/the-zed/issues/new/choose). If it also happens in official Zed, report it [upstream](https://github.com/zed-industries/zed/issues) instead.

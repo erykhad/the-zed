@@ -372,7 +372,7 @@ For example, in JavaScript, we also disable auto-closing of single quotes within
 
 ### Text objects
 
-The `textobjects.scm` file defines rules for navigating by text objects. This was added in Zed v0.165 and is currently used only in [Vim mode](../vim.md).
+The `textobjects.scm` file defines rules for navigating by text objects. This fork uses `@function.inside` for `editor::FoldFunctionBodies`. The other captures are used by upstream Zed's Vim mode, which this fork doesn't have; extensions are shared with upstream Zed, so define them anyway.
 
 Vim provides two levels of granularity for navigating around files. Section-by-section with `[]` etc., and method-by-method with `]m` etc. Even languages that don't support functions and classes can work well by defining similar concepts. For example CSS defines a rule-set as a method, and a media-query as a class.
 
@@ -382,7 +382,7 @@ For languages with declarations like C, provide queries that match `@class.aroun
 
 If you are not sure what to put in textobjects.scm, both [nvim-treesitter-textobjects](https://github.com/nvim-treesitter/nvim-treesitter-textobjects), and the [Helix editor](https://github.com/helix-editor/helix) have queries for many languages. You can refer to the Zed [built-in languages](https://github.com/erykhad/the-zed/tree/main/crates/grammars/src) to see how to adapt these.
 
-| Capture          | Description                                                             | Vim mode                                         |
+| Capture          | Description                                                             | Upstream Vim mode                                |
 | ---------------- | ----------------------------------------------------------------------- | ------------------------------------------------ |
 | @function.around | An entire function definition or equivalent small section of a file.    | `[m`, `]m`, `[M`,`]M` motions. `af` text object  |
 | @function.inside | The function body (the stuff within the braces).                        | `if` text object                                 |
