@@ -57,7 +57,7 @@ Project settings take precedence over user settings for that project only.
 
 You can also add settings files in subdirectories for more granular control.
 
-**Limitation:** Not all settings can be set at the project level. Settings that affect the editor globally (like `theme` or `base_keymap`) only work in user settings. Project settings are limited to editor behavior and language tooling options like `tab_size`, `formatter`, and `format_on_save`.
+**Limitation:** Not all settings can be set at the project level. Settings that affect the editor globally (like `theme`) only work in user settings. Project settings are limited to editor behavior and language tooling options like `tab_size`, `formatter`, and `format_on_save`.
 
 ## How Settings Merge
 
@@ -105,7 +105,6 @@ Zed supports deep links that open specific settings directly:
 
 ```
 zed://settings/theme
-zed://settings/base_keymap
 zed://settings/buffer_font_size
 ```
 
