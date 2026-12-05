@@ -13056,8 +13056,12 @@ mod tests {
             workspace.add_panel(panel.clone(), window, cx);
             panel
         });
+        cx.update(|_, cx| install_custom_agent("destination-agent", cx));
+        let destination_agent = Agent::Custom {
+            id: "destination-agent".into(),
+        };
         panel_b.update_in(cx, |panel, window, cx| {
-            panel.selected_agent = Some(Agent::Stub);
+            panel.selected_agent = Some(destination_agent.clone());
             panel.activate_new_thread(false, window, cx);
         });
 
@@ -13065,7 +13069,7 @@ mod tests {
             let draft = panel.draft_thread.as_ref().expect("draft should exist");
             assert_eq!(
                 *draft.read(cx).agent_key(),
-                Agent::Stub,
+                destination_agent,
                 "destination draft should start on the default agent"
             );
             draft.entity_id()

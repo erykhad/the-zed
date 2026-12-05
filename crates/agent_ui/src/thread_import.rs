@@ -1241,8 +1241,8 @@ mod tests {
         connection
             .exec_bound::<(uuid::Uuid, &str, &str, &str, bool)>(
                 "INSERT INTO sidebar_threads \
-                 (thread_id, session_id, title, updated_at, archived) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                 (thread_id, session_id, agent_id, title, updated_at, archived) \
+                 VALUES (?1, ?2, 'stub', ?3, ?4, ?5)",
             )
             .unwrap()((thread_id, session_id.as_str(), title, updated_at, archived))
         .unwrap();
@@ -1266,8 +1266,8 @@ mod tests {
         let mut insert = connection
             .exec_bound::<(ThreadId, Option<std::sync::Arc<str>>)>(
                 "INSERT INTO sidebar_threads \
-                 (thread_id, session_id, title, updated_at, archived) \
-                 VALUES (?1, ?2, 'Legacy thread', '2025-01-15T10:00:00Z', 1)",
+                 (thread_id, session_id, agent_id, title, updated_at, archived) \
+                 VALUES (?1, ?2, 'stub', 'Legacy thread', '2025-01-15T10:00:00Z', 1)",
             )
             .expect("legacy metadata insert should prepare");
         insert((saved_thread_id, Some(legacy_session_id.0.clone())))
