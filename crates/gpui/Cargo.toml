@@ -188,7 +188,6 @@ proptest.workspace = true
 objc2.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
-gpui_web.workspace = true
 wasm-bindgen.workspace = true
 web-sys.workspace = true
 

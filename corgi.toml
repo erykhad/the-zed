@@ -220,7 +220,6 @@ gpui_wgpu = ["src/*.wgsl"]
 extension_host = ["../extension_api/wit/**"]
 # cbindgen reads the renderer source directly from build.rs to generate shader bindings.
 gpui_apple = ["../gpui/src/**", "src/metal_renderer.rs", "src/shaders.metal"]
-eval_cli = ["../zed/Cargo.toml"]
 release_channel = ["../zed/RELEASE_CHANNEL"]
 cli = ["../../script/uninstall.sh"]
 remote_server = ["../zed/Cargo.toml"]
