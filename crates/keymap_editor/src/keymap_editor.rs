@@ -27,9 +27,7 @@ use language::{Language, LanguageConfig, ToOffset as _};
 
 use notifications::status_toast::StatusToast;
 use project::{CompletionDisplayOptions, Project};
-use settings::{
-    BaseKeymap, KeybindSource, KeymapFile, Settings as _, SettingsAssets, infer_json_indent_size,
-};
+use settings::{KeybindSource, KeymapFile, Settings as _, SettingsAssets, infer_json_indent_size};
 use ui::{
     ActiveTheme as _, App, Banner, BorrowAppContext, ColumnWidthConfig, ContextMenu,
     IconButtonShape, IconPosition, Indicator, Modal, ModalFooter, ModalHeader, ParentElement as _,
@@ -3689,15 +3687,9 @@ async fn remove_keybinding(
 }
 
 fn collect_contexts_from_assets() -> Vec<SharedString> {
-    let mut keymap_assets = vec![util::asset_str::<SettingsAssets>(
+    let keymap_assets = [util::asset_str::<SettingsAssets>(
         settings::DEFAULT_KEYMAP_PATH,
     )];
-    keymap_assets.extend(
-        BaseKeymap::OPTIONS
-            .iter()
-            .filter_map(|(_, base_keymap)| base_keymap.asset_path())
-            .map(util::asset_str::<SettingsAssets>),
-    );
 
     let mut contexts = HashSet::default();
 

@@ -217,13 +217,6 @@ pub struct SettingsContent {
     /// Default: true
     pub auto_update: Option<bool>,
 
-    /// This base keymap settings adjusts the default keybindings in Zed to be similar
-    /// to other common code editors. By default, Zed uses its own keymap, which
-    /// corresponds to the "Zed" setting.
-    ///
-    /// Default: Zed
-    pub base_keymap: Option<BaseKeymapContent>,
-
     pub debugger: Option<DebuggerSettingsContent>,
 
     /// Configuration for Diagnostics-related features.
@@ -338,7 +331,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
     sections: { project, theme, extension, workspace, editor, remote },
     options: {
         call_hierarchy, command_palette, file_finder, git_panel, git_graph, tabs, tab_bar, tab_switcher, status_bar, preview_tabs, agent,
-        agent_servers, audio, auto_update, base_keymap, debugger, diagnostics,
+        agent_servers, audio, auto_update, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, hide_mouse,
         journal, log, line_indicator_format, copilot, outline_panel, paired_devices, project_panel,
@@ -447,49 +440,6 @@ pub struct UserSettingsContent {
 
 pub struct ExtensionsSettingsContent {
     pub all_languages: AllLanguageSettingsContent,
-}
-
-/// Base key bindings scheme. Base keymaps can be overridden with user keymaps.
-///
-/// Default: Zed
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    PartialEq,
-    Eq,
-    Default,
-    strum::VariantArray,
-)]
-pub enum BaseKeymapContent {
-    #[default]
-    Zed,
-    VSCode,
-    JetBrains,
-    SublimeText,
-    Atom,
-    TextMate,
-    Emacs,
-    Cursor,
-    None,
-}
-
-impl strum::VariantNames for BaseKeymapContent {
-    const VARIANTS: &'static [&'static str] = &[
-        "Zed",
-        "VSCode",
-        "JetBrains",
-        "Sublime Text",
-        "Atom",
-        "TextMate",
-        "Emacs",
-        "Cursor",
-        "None",
-    ];
 }
 
 /// Configuration of audio in Zed.

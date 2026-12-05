@@ -1,10 +1,10 @@
-// Put keybindings bound to a tight specific context that need to overwrite the
-// base keymaps here. Only put them here if absolutely needed. In those cases
-// also add a comment to the default keymaps that this binding exists here, to
-// make it a little more discoverable.
+// Put keybindings bound to a tight specific context that need to overwrite
+// conflicting default keymap bindings here. Only put them here if absolutely
+// needed. In those cases also add a comment to the default keymaps that this
+// binding exists here, to make it a little more discoverable.
 //
-// This is loaded after all the base keymaps (Atom etc) but before the user
-// keymaps, giving it the highest precedence of all the bindings set by us.
+// This is loaded after the default keymap but before the user keymaps, giving
+// it the highest precedence of all the bindings set by us.
 [
   {
     "context": "Picker > Editor",
