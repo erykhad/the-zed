@@ -43,16 +43,6 @@ In release mode, the primary user interface is the `cli` crate. You can run it i
 cargo run -p cli
 ```
 
-## Installing a development build
-
-You can install a local build on your machine with:
-
-```sh
-./script/install-linux
-```
-
-This builds `zed` and the `cli` in release mode, installs the binary at `~/.local/bin/zed`, and installs `.desktop` files to `~/.local/share`.
-
 ## Wayland & X11
 
 Zed supports both X11 and Wayland. By default, we pick whichever we can find at runtime. If you're on Wayland and want to run in X11 mode, use the environment variable `WAYLAND_DISPLAY=''`.
@@ -83,17 +73,6 @@ Zed moves quickly, and distribution maintainers often have different constraints
 - Users can install extensions locally and from [zed-industries/extensions](https://github.com/zed-industries/extensions). Extensions may install additional tools such as language servers. Planned safety improvements are tracked [here](https://github.com/zed-industries/zed/issues/12358).
 - Zed connects to AI providers when those features are used. Zed does not collect telemetry. See [Telemetry](../telemetry.md).
 - Because of the points above, Zed currently does not work well with sandboxes. See [this discussion](https://github.com/zed-industries/zed/pull/12006#issuecomment-2130421220).
-
-## Flatpak
-
-> Zed's current Flatpak integration exits the sandbox on startup. Workflows that rely on Flatpak's sandboxing may not work as expected.
-
-To build & install the Flatpak package locally follow the steps below:
-
-1. Install Flatpak for your distribution as outlined [here](https://flathub.org/setup).
-2. Run the `script/flatpak/deps` script to install the required dependencies.
-3. Run `script/flatpak/bundle-flatpak`.
-4. Now the package has been installed and has a bundle available at `target/release/{app-id}.flatpak`.
 
 ## Memory profiling
 
@@ -141,7 +120,7 @@ The `perf.data` file can be sent to Zed together with the exact commit.
 
 ### Later
 
-Released Linux binaries are stripped, and this fork's `release_linux` workflow runs `script/bundle-linux --skip-sentry`, so no unstripped copy is archived. Rebuild the binary with symbols:
+Released Linux binaries are stripped, and the fork's release workflow doesn't archive an unstripped copy. Rebuild the binary with symbols:
 
 - Check out the commit found previously and modify `Cargo.toml`.
   Apply the following diff, then make a release build.

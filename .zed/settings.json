@@ -56,7 +56,7 @@
   },
   "file_types": {
     "Dockerfile": ["Dockerfile*[!dockerignore]"],
-    "JSONC": ["**/assets/**/*.json", "renovate.json"],
+    "JSONC": ["**/assets/**/*.json"],
     "Git Ignore": ["dockerignore"],
   },
   "hard_tabs": false,
