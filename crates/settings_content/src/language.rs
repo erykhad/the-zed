@@ -196,11 +196,9 @@ pub struct CopilotEditPredictionSettingsContent {
 pub enum EditPredictionsMode {
     /// If provider supports it, display inline when holding modifier key (e.g., alt).
     /// Otherwise, eager preview is used.
-    #[serde(alias = "auto")]
     Subtle,
     /// Display inline when there are no language server completions available.
     #[default]
-    #[serde(alias = "eager_preview")]
     Eager,
 }
 
@@ -254,7 +252,6 @@ pub enum SoftWrap {
     /// Soft wrap lines that exceed the editor width.
     EditorWidth,
     /// Soft wrap line at the preferred line length or the editor width (whichever is smaller).
-    #[serde(alias = "preferred_line_length")]
     Bounded,
 }
 
