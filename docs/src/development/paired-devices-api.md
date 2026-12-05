@@ -323,10 +323,11 @@ Zed's own agent comes first, then the external agents configured in Zed's settin
 | Field       | Type             | Meaning                                                                                                                           |
 | ----------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `projectId` | string, optional | From `_zed/projects`. Without it, the Host looks for a local Project whose folders are exactly `cwd` and `additionalDirectories`. |
-| `agent`     | string, optional | From `_zed/agents`. Defaults to Zed's agent.                                                                                      |
+| `agent`     | string, optional | From `_zed/agents`. Without it, the Host uses the agent a new Thread in Zed's agent panel would use.                              |
 
 The Host ignores `mcpServers`: a Thread uses the MCP servers Zed configures. The response has the new Thread's `sessionId` and its `configOptions`, and the device has the session open, as after `session/load`. Send the first message with `session/prompt`.
 
+- Without `agent`, the Thread uses the agent used last in Zed's agent panel, then the first agent in Zed's `agent_servers` settings, by ID. Without either, `session/new` fails with `-32602`; name an agent from `_zed/agents` instead.
 - If no window shows the Project, the Host opens it without a window, and no window appears on the computer. Opening the Project in Zed later shows the Thread in its agent panel while the Thread is running or a device has it open.
 - The new Thread appears in other devices' `session/list` and in Zed's threads sidebar once it has its first message. Until then it's a draft.
 - A remote Project that Zed can't reach fails with `-32050`, as for `session/load`.
@@ -457,7 +458,7 @@ The first answer from any screen wins. The Host then sends every other device th
 | Code     | When                                                                                                                                                                                                                                       |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `-32002` | There's no Thread with this session ID, or it's a draft. For `session/prompt` and `session/set_config_option`, also when the device hasn't loaded the Thread. For `session/new`, there's no such Project.                                  |
-| `-32602` | `session/new` names an agent that isn't in `_zed/agents`, or `session/set_config_option` names an option the Thread doesn't have.                                                                                                          |
+| `-32602` | `session/new` names an agent that isn't in `_zed/agents`, or names none when Zed has no agent to use, or `session/set_config_option` names an option the Thread doesn't have.                                                              |
 | `-32050` | The Thread's Project is on a remote computer that Zed can't reach now. `message` says what the user can do; `data.host` names the computer and `data.reason` is a reason from [Unavailable remote Projects](#unavailable-remote-projects). |
 | `-32603` | Anything else, such as an agent that can't load saved Threads. `message` is written for the user.                                                                                                                                          |
 

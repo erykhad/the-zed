@@ -448,6 +448,7 @@ mod tests {
         project_window
             .panel
             .update_in(&mut project_window.cx, |panel, window, cx| {
+                panel.test_select_agent(crate::Agent::NativeAgent);
                 panel.new_agent_thread_with_external_source_prompt(None, window, cx)
             });
         project_window.cx.run_until_parked();
