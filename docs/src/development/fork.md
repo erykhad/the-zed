@@ -28,6 +28,7 @@ ADRs 0001 to 0003 record how Paired Devices work.
 | Upstream automation | Zed's CI, release, deployment and community workflows, and tooling used only by them                                      | None                                                                                                  |
 | Built-in LLM providers | Model providers configured in Zed (API keys, subscriptions, gateways and local models), the LLM Providers settings page, the AI onboarding card, the `language_models` setting, and passing a Google AI key stored by Zed to Gemini CLI | `language_models`, `ai_onboarding`, `aws_http_client`, `bedrock`, `deepseek`, `google_ai`, `llama_cpp`, `lmstudio`, `mistral`, `ollama`, `open_router`, `openai_subscribed`, `opencode`, `x_ai`, `x_ai_subscribed` |
 | Copilot Chat | Copilot Chat as a model provider and its sign-in mode. Copilot sign-in for edit predictions stays | `copilot_chat`, `anthropic` |
+| AI commit messages | Commit message generation in the git panel and the commit modal, the `git::GenerateCommitMessage` action and its keybindings, and the `commit_message_model`, `commit_message_instructions` and `commit_message_include_project_rules` settings | None |
 
 Edit prediction still works with GitHub Copilot, Codestral, Mercury and any OpenAI-compatible server (`edit_predictions.provider`).
 
