@@ -22,13 +22,11 @@ For general settings mechanics, see [Configuring Zed](../configuring-zed.md).
 
 Some Zed AI features have their own model or prompt settings in `settings.json`, including:
 
-- `agent.inline_assistant_model`
 - `agent.commit_message_model`
 - `agent.thread_summary_model`
 - `agent.compaction_model`
 - `agent.subagent_model`
 - `agent.commit_message_instructions`
-- `agent.inline_alternatives`
 
 Use `agent.commit_message_instructions` for instructions that apply only to generated Git commit messages:
 
@@ -139,7 +137,7 @@ Some AI settings are not configured on the AI settings pages:
 
 ## Feature-Specific Models {#feature-specific-models}
 
-Zed supports feature-specific model settings for Inline Assistant, Git commit generation, thread summaries, and subagents. Configure these in settings when you need a different model for a specific workflow.
+Zed supports feature-specific model settings for Git commit generation, thread summaries, and subagents. Configure these in settings when you need a different model for a specific workflow.
 
 See [All Settings](../reference/all-settings.md) for the complete settings reference.
 

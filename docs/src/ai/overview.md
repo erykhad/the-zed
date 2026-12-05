@@ -10,7 +10,7 @@ Zed's AI docs are organized around two areas:
 | Area     | Use it to choose                  | Examples                                                       |
 | -------- | --------------------------------- | -------------------------------------------------------------- |
 | Agents   | How agentic work runs in Zed      | Zed Agent, External Agents, Terminal Threads                   |
-| Features | Which AI workflow you want to use | Agentic editing, inline edits, edit prediction, Git assistance |
+| Features | Which AI workflow you want to use | Agentic editing, edit prediction, Git assistance               |
 
 Start with [AI Quick Start](./quick-start.md) if you know what you want to do. Use [AI by Company](./by-company.md) if you know the company, agent, or CLI you want to use.
 
@@ -32,7 +32,6 @@ Zed has several AI-powered workflows:
 
 - [Agent Panel](./agent-panel.md): prompt agents, add context, review changes, and manage active threads.
 - [Parallel Agents](./parallel-agents.md): run multiple threads across projects and worktrees.
-- [Inline Assistant](./inline-assistant.md): transform a selection in place.
 - [Edit Prediction](./edit-prediction.md): accept AI completions while you type.
 - [Git commit generation](../git.md#ai-support-in-git): generate commit messages from the Git panel.
 

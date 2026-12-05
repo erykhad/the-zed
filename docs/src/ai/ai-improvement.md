@@ -13,7 +13,7 @@ For the broader request path and provider data boundaries, see
 
 ## Response Ratings and Feedback {#ai-feedback-with-ratings}
 
-The Agent Panel and Inline Assistant have no rating or feedback controls, and
+The Agent Panel has no rating or feedback controls, and
 Zed does not send your conversation threads anywhere for review.
 
 ## Edit Prediction Training Data {#edit-predictions}

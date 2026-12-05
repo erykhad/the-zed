@@ -27,6 +27,7 @@ ADRs 0001 to 0003 record how Paired Devices work.
 | Feature flags       | The staff and feature-flag system. Features that were behind flags are now always on                                      | `feature_flags`, `feature_flags_macros`                                                               |
 | Upstream automation | Zed's CI, release, deployment and community workflows, and tooling used only by them                                      | None                                                                                                  |
 | Built-in LLM providers | Model providers configured in Zed (API keys, subscriptions, gateways and local models), the LLM Providers settings page, the AI onboarding card, the `language_models` setting, and passing a Google AI key stored by Zed to Gemini CLI | `language_models`, `ai_onboarding`, `aws_http_client`, `bedrock`, `deepseek`, `google_ai`, `llama_cpp`, `lmstudio`, `mistral`, `ollama`, `open_router`, `openai_subscribed`, `opencode`, `x_ai`, `x_ai_subscribed` |
+| Inline assistant | The editor and terminal inline assistant, its prompt templates and prompt overrides folder, its actions and keybindings, its buttons in the quick action bar, terminal panel and diagnostics toolbar, and the `inline_assistant_model`, `inline_assistant_use_streaming_tools` and `inline_alternatives` settings | None |
 
 Edit prediction still works with GitHub Copilot, Codestral, Mercury and any OpenAI-compatible server (`edit_predictions.provider`).
 
