@@ -7,23 +7,6 @@ description: Customize Zed's keyboard shortcuts. Rebind actions, create key sequ
 
 Zed's key binding system is fully customizable. You can rebind any action, create key sequences, and define context-specific bindings.
 
-## Predefined Keymaps
-
-If you're used to a specific editor's defaults, you can change your `base_keymap` through the settings window ({#kb zed::OpenSettings}) or directly through your `settings.json` file ({#kb zed::OpenSettingsFile}).
-We currently support:
-
-- Zed (default)
-- VS Code
-- Atom
-- Emacs (Beta)
-- JetBrains
-- Sublime Text
-- TextMate
-- Cursor
-- None (disables _all_ key bindings)
-
-This setting can also be changed via the command palette through the {#action zed::ToggleBaseKeymapSelector} action.
-
 ## Keymap Editor
 
 You can access the keymap editor through the {#kb zed::OpenKeymap} action or by running {#action zed::OpenKeymap} action from the [command palette](./command-palette.md). You can easily add or change a keybind for an action with the `Change Keybinding` or `Add Keybinding` button on the command palette's left bottom corner.
@@ -348,7 +331,7 @@ See the [tasks documentation](tasks.md#custom-keybindings-for-tasks) for more.
 
 Zed exposes word and subword motions as separate actions. Word motions stop at whitespace and punctuation boundaries, while subword motions also stop inside identifiers such as `camelCase`, `PascalCase`, and `snake_case`.
 
-The JetBrains base keymap uses editor-local `alt-left` / `alt-right` and `shift-alt-left` / `shift-alt-right` for subword navigation to match JetBrains-style CamelHump navigation. If you use another base keymap and want that behavior, add this to your `keymap.json`:
+To move and select by subword with `alt-left` / `alt-right` and `shift-alt-left` / `shift-alt-right` in editors, add this to your `keymap.json`:
 
 ```json [keymap]
 [
@@ -359,20 +342,6 @@ The JetBrains base keymap uses editor-local `alt-left` / `alt-right` and `shift-
       "alt-right": "editor::MoveToNextSubwordEnd",
       "shift-alt-left": "editor::SelectToPreviousSubwordStart",
       "shift-alt-right": "editor::SelectToNextSubwordEnd"
-    }
-  }
-]
-```
-
-If you use the JetBrains base keymap and want `alt-left` / `alt-right` to keep moving between tabs in editors, add this override:
-
-```json [keymap]
-[
-  {
-    "context": "Editor",
-    "bindings": {
-      "alt-left": "pane::ActivatePreviousItem",
-      "alt-right": "pane::ActivateNextItem"
     }
   }
 ]
