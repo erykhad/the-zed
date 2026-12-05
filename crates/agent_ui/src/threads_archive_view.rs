@@ -9,7 +9,6 @@ use crate::thread_metadata_store::{
 };
 use crate::{Agent, ArchiveSelectedThread, RemoveSelectedThread};
 
-use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
 use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeDelta, Utc};
@@ -820,7 +819,7 @@ impl ThreadsArchiveView {
 
         let task = agent_connection_store.update(cx, |store, cx| {
             store
-                .request_connection(agent.clone(), agent.server(fs, ThreadStore::global(cx)), cx)
+                .request_connection(agent.clone(), agent.server(fs, cx), cx)
                 .read(cx)
                 .wait_for_connection()
         });
@@ -2039,7 +2038,7 @@ mod tests {
         let metadata = ThreadMetadata {
             thread_id: ThreadId::new(),
             session_id: Some(acp::SessionId::new("session")),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: crate::Agent::Stub.id(),
             title: Some("Generated".into()),
             title_override: Some("Renamed".into()),
             updated_at: Utc::now(),

@@ -55,12 +55,6 @@
   - [Instructions](./ai/instructions.md)
 - [Parallel Agents](./ai/parallel-agents.md)
 - [Paired Devices](./ai/paired-devices.md)
-- [Inline Assistant](./ai/inline-assistant.md)
-- [LLM Providers](./ai/llm-providers.md)
-  - [Use API Access](./ai/use-api-access.md)
-  - [Use an Existing Subscription](./ai/use-an-existing-subscription.md)
-  - [Use a Gateway](./ai/use-a-gateway.md)
-  - [Use a Local Model](./ai/use-a-local-model.md)
 - [Edit Prediction](./ai/edit-prediction.md)
 - [AI Privacy](./ai/privacy-and-security.md)
   - [Feedback and Training Data](./ai/ai-improvement.md)
@@ -83,8 +77,6 @@
   - [Icon Themes](./icon-themes.md)
   - [Fonts & Visual Tweaks](./visual-customization.md)
 - [Keybindings](./key-bindings.md)
-  - [Vim Mode](./vim.md)
-  - [Helix Mode](./helix.md)
 
 # Language Support
 

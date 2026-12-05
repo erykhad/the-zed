@@ -12,7 +12,9 @@ use agent_client_protocol::{
 use agent_ui::{HostThreads, ThreadId};
 use collections::HashMap;
 use futures::channel::oneshot;
-use gpui::{App, AsyncApp, Context, Entity, EntityId, Subscription, TaskExt as _, WeakEntity};
+use gpui::{
+    App, AsyncApp, Context, Entity, EntityId, Subscription, Task, TaskExt as _, WeakEntity,
+};
 use project::{File, ProjectPath};
 use serde_json::json;
 use util::{ResultExt as _, path_list::PathList};
@@ -186,8 +188,8 @@ impl DeviceSessions {
         }
     }
 
-    /// Starts a Thread in a known Project with the agent the device chose in `_meta.zed`, and
-    /// opens it on the device.
+    /// Starts a Thread in a known Project with the agent the device chose in `_meta.zed`, or
+    /// the agent new Threads use in the agent panel, and opens it on the device.
     fn new_session(
         &mut self,
         request: acp::NewSessionRequest,
@@ -202,14 +204,19 @@ impl DeviceSessions {
                 .map(str::to_owned)
         };
         let project_id = meta_string("projectId");
-        let agent_id = meta_string("agent");
-        let Some(agent) = agent_by_id(agent_id.as_deref(), cx) else {
-            responder
-                .respond_with_error(
-                    OpenThreadError::UnknownAgent(agent_id.unwrap_or_default()).to_rpc_error(),
-                )
-                .log_err();
-            return;
+        let agent = match meta_string("agent") {
+            Some(agent_id) => match agent_by_id(Some(agent_id.as_str()), cx) {
+                Some(agent) => Task::ready(Some(agent)),
+                None => {
+                    responder
+                        .respond_with_error(
+                            OpenThreadError::UnknownAgent(agent_id).to_rpc_error(),
+                        )
+                        .log_err();
+                    return;
+                }
+            },
+            None => agent_ui::default_agent(cx),
         };
         let requested_paths = PathList::new(
             &std::iter::once(request.cwd)
@@ -221,6 +228,12 @@ impl DeviceSessions {
             .update(cx, |directory, cx| directory.known_projects(cx));
         let directory = self.directory.clone();
         cx.spawn(async move |this, cx| {
+            let Some(agent) = agent.await else {
+                responder
+                    .respond_with_error(OpenThreadError::NoDefaultAgent.to_rpc_error())
+                    .log_err();
+                return;
+            };
             // Without a Project ID, a plain ACP client can still start a Thread in a local
             // Project by its folders.
             let location = known_projects

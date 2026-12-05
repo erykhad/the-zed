@@ -12,19 +12,6 @@
     "dark": "One Dark",
   },
   "icon_theme": "Zed (Default)",
-  // The name of a base set of key bindings to use.
-  // This setting can take the following values:
-  //
-  // 1. "Zed"
-  // 2. "VSCode"
-  // 3. "Atom"
-  // 4. "JetBrains"
-  // 5. "SublimeText"
-  // 6. "TextMate"
-  // 7. "Emacs"
-  // 8. "Cursor"
-  // 9. "None"
-  "base_keymap": "Zed",
   // The name of a font to use for rendering text in the editor
   // ".ZedMono" currently aliases to Lilex
   // but this may change in the future.
@@ -140,11 +127,6 @@
   // 2. Maps `Control` on Linux and Windows and to `Command` on MacOS:
   //    "cmd_or_ctrl" (alias: "cmd", "ctrl")
   "multi_cursor_modifier": "alt",
-  // Whether to enable vim modes and key bindings.
-  "vim_mode": false,
-  // Whether to enable helix mode and key bindings.
-  // Enabling this mode will automatically enable vim mode.
-  "helix_mode": false,
   // Whether to show the informational hover box when moving the mouse
   // over symbols in the editor.
   "hover_popover_enabled": true,
@@ -542,8 +524,6 @@
   // When using values other than `in_comments`, it is possible for the rewrapping to produce code
   // that is syntactically invalid. Keep this in mind when selecting which behavior you would like
   // to use.
-  //
-  // Note: This setting has no effect in Vim mode, as rewrap is already allowed everywhere.
   "allow_rewrap": "in_comments",
   // Controls whether edit predictions are shown immediately (true)
   // or manually by triggering `editor::ShowEditPrediction` (false).
@@ -1149,11 +1129,6 @@
     "commit_editor": "expanded",
   },
   "agent": {
-    // Whether the inline assistant should use streaming tools, when available
-    "inline_assistant_use_streaming_tools": true,
-    // Whether to include project rules files (AGENTS.md, CLAUDE.md, .rules, etc.)
-    // in the prompt when generating git commit messages.
-    "commit_message_include_project_rules": true,
     // Whether the agent is enabled.
     "enabled": true,
     // Whether to show the agent panel button in the status bar.
@@ -1988,22 +1963,6 @@
       "enable_next_edit_suggestions": true,
       "prediction_debounce": 75,
     },
-    "codestral": {
-      "api_url": "https://codestral.mistral.ai",
-      "model": "codestral-latest",
-      "max_tokens": 150,
-      "prediction_debounce": 150,
-    },
-    "open_ai_compatible_api": {
-      "api_url": "",
-      "model": "",
-      "prompt_format": "infer",
-      "max_output_tokens": 64,
-      "prediction_debounce": 0,
-    },
-    "mercury": {
-      "prediction_debounce": 0,
-    },
   },
   // Settings specific to journaling
   "journal": {
@@ -2669,51 +2628,9 @@
       "language_servers": ["zls", "..."],
     },
   },
-  // Settings shared by Copilot Chat and edit predictions.
+  // Copilot settings used by edit predictions.
   "copilot": {
     "enterprise_uri": null,
-  },
-  // Different settings for specific language models.
-  "language_models": {
-    "anthropic": {
-      "api_url": "https://api.anthropic.com",
-    },
-    "anthropic_compatible": {},
-    "bedrock": {},
-    "google": {
-      "api_url": "https://generativelanguage.googleapis.com",
-    },
-    "ollama": {
-      "api_url": "http://localhost:11434",
-    },
-    "llama.cpp": {
-      "api_url": "http://localhost:8080",
-    },
-    "openai": {
-      "api_url": "https://api.openai.com/v1",
-    },
-    "openai_compatible": {},
-    "opencode": {
-      "api_url": "https://opencode.ai/zen",
-    },
-    "open_router": {
-      "api_url": "https://openrouter.ai/api/v1",
-    },
-    "lmstudio": {
-      "api_url": "http://localhost:1234/api/v0",
-    },
-    "deepseek": {
-      "api_url": "https://api.deepseek.com/v1",
-    },
-    "mistral": {
-      "api_url": "https://api.mistral.ai/v1",
-    },
-    "vercel_ai_gateway": {
-      "api_url": "https://ai-gateway.vercel.sh/v1",
-    },
-    "x_ai": {
-      "api_url": "https://api.x.ai/v1",
-    },
   },
   "session": {
     // Whether or not to restore unsaved buffers on restart.
@@ -2846,29 +2763,6 @@
     // Maximum number of lines of output to display before scrolling.
     // Set to 0 to disable output height limits.
     "output_max_height_lines": 0,
-  },
-  // Vim settings
-  "vim": {
-    "default_mode": "normal",
-    "toggle_relative_line_numbers": false,
-    "use_system_clipboard": "always",
-    "use_smartcase_find": false,
-    "use_regex_search": true,
-    "gdefault": false,
-    "highlight_on_yank_duration": 200,
-    "custom_digraphs": {},
-    // When enabled, edit predictions are shown in Vim normal mode.
-    // By default, edit predictions are only shown in insert and replace modes.
-    "show_edit_predictions_in_normal_mode": false,
-    // Cursor shape for each mode.
-    // The shape can be one of the following: "block", "bar", "underline", "hollow".
-    "cursor_shape": {
-      "normal": "block",
-      "replace": "underline",
-      "visual": "block",
-      // Set to "inherit" to use the editor's cursor_shape.
-      "insert": "inherit",
-    },
   },
   // Which-key popup settings
   "which_key": {

@@ -12,15 +12,14 @@ Open it with {#action agent::NewThread} from [the Command Palette](../command-pa
 
 ## Getting Started {#getting-started}
 
-If you're using the Agent Panel for the first time, configure either a model for the [Zed Agent](./zed-agent.md) or an [External Agent](./external-agents.md).
+If you're using the Agent Panel for the first time, set up an [External Agent](./external-agents.md).
 
-- Use [LLM Providers](./llm-providers.md) for API access, subscriptions, gateways, and local models.
 - Use [External Agents](./external-agents.md) for ACP-integrated agents.
 - Use [AI Quick Start](./quick-start.md) if you are not sure which path to choose.
 
 ## Overview {#overview}
 
-With an LLM provider or External Agent configured, type in the message editor and press `enter` to submit.
+With an External Agent configured, type in the message editor and press `enter` to submit.
 Expand the editor with {#kb agent::ExpandMessageEditor} if you need more room.
 
 Responses stream in with indicators showing [which tools](./tools.md) the model is using.
@@ -31,7 +30,7 @@ The sections below cover what you can do from here.
 
 ### Creating New Threads {#new-thread}
 
-By default, the Agent Panel uses Zed's first-party agent.
+New threads start with the agent you used last. Without one, they use the first agent in your `agent_servers` settings, by ID. Without any agent, Zed opens the agent registry so you can install one.
 
 Start a new thread with {#kb agent::NewThread}, or open the "New Thread…" menu using the agent selector button on the left (in the empty state) or the `+` icon in the top-right of the panel toolbar. You can also open that menu with {#kb agent::ToggleNewThreadMenu}.
 
@@ -169,7 +168,7 @@ Configure automatic compaction with `agent.auto_compact`. See [Agent Settings](.
 
 ## Changing Models {#changing-models}
 
-After you've configured your LLM providers—for example through [API access](./use-api-access.md)—you can switch between their models by clicking on the model selector on the message editor or by using the {#kb agent::ToggleModelSelector} keybinding.
+You can switch between the models an agent offers by clicking on the model selector on the message editor or by using the {#kb agent::ToggleModelSelector} keybinding.
 
 Picking a model in the Zed Agent also saves it as `agent.default_model`, so new threads start with it. Thinking, effort, and fast mode changes are saved too when the thread is on your default model.
 

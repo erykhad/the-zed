@@ -1,11 +1,20 @@
----
-title: How This Fork Differs
-description: "What erykhad/the-zed removes from and adds to upstream Zed, and how to build, check and release it."
----
-
 # How This Fork Differs
 
-[erykhad/the-zed](https://github.com/erykhad/the-zed) is upstream [Zed](https://github.com/zed-industries/zed) without Zed Industries' hosted services. This page covers what was removed and added, and how to work in the tree. For the general crate tour, see [Developing Zed](../development.md).
+[erykhad/the-zed](https://github.com/erykhad/the-zed) is upstream [Zed](https://github.com/zed-industries/zed) without Zed Industries' hosted services, trimmed to what its owner runs. This page summarizes what was removed and added, and how to work in the tree. For the general crate tour, see [Developing Zed](../development.md).
+
+## Decisions
+
+The reasons behind the fork's scope are recorded as ADRs (architecture decision records) in [`docs/adr`](../../adr):
+
+- [No backward compatibility](../../adr/0004-no-backward-compatibility.md)
+- [Upstream changes arrive by cherry-pick](../../adr/0005-upstream-changes-arrive-by-cherry-pick.md)
+- [Docs are read on GitHub](../../adr/0006-docs-are-read-on-github.md)
+- [AI only through external ACP agents](../../adr/0007-ai-only-through-external-acp-agents.md)
+- [No Vim or Helix, and only the Zed base keymap](../../adr/0008-no-vim-or-helix-and-only-the-zed-base-keymap.md)
+- [Support every Zed extension](../../adr/0009-support-every-zed-extension.md)
+- [Linux, macOS and Windows only](../../adr/0010-linux-macos-and-windows-only.md)
+
+ADRs 0001 to 0003 record how Paired Devices work.
 
 ## Removed
 
@@ -17,20 +26,29 @@ description: "What erykhad/the-zed removes from and adds to upstream Zed, and ho
 | Telemetry           | Event collection, hang reporting, and the docs site's analytics and consent banner                                        | `telemetry`, `telemetry_events`, `hang_telemetry`                                                     |
 | Feature flags       | The staff and feature-flag system. Features that were behind flags are now always on                                      | `feature_flags`, `feature_flags_macros`                                                               |
 | Upstream automation | Zed's CI, release, deployment and community workflows, and tooling used only by them                                      | None                                                                                                  |
+| Built-in LLM providers | Model providers configured in Zed (API keys, subscriptions, gateways and local models), the LLM Providers settings page, the AI onboarding card, the `language_models` setting, and passing a Google AI key stored by Zed to Gemini CLI | `language_models`, `ai_onboarding`, `aws_http_client`, `bedrock`, `deepseek`, `google_ai`, `llama_cpp`, `lmstudio`, `mistral`, `ollama`, `open_router`, `openai_subscribed`, `opencode`, `x_ai`, `x_ai_subscribed` |
+| Copilot Chat | Copilot Chat as a model provider and its sign-in mode. Copilot sign-in for edit predictions stays | `copilot_chat`, `anthropic` |
+| Other edit prediction providers | Codestral, Mercury and the OpenAI-compatible provider, with their settings, API keys, prompt formats, the edit history and context they sent, and the edit prediction context view | `codestral`, `open_ai`, `zeta_prompt`, `edit_prediction_context` |
+| AI commit messages | Commit message generation in the git panel and the commit modal, the `git::GenerateCommitMessage` action and its keybindings, and the `commit_message_model`, `commit_message_instructions` and `commit_message_include_project_rules` settings | None |
+| Inline assistant | The editor and terminal inline assistant, its prompt templates and prompt overrides folder, its actions and keybindings, its buttons in the quick action bar, terminal panel and diagnostics toolbar, and the `inline_assistant_model`, `inline_assistant_use_streaming_tools` and `inline_alternatives` settings | None |
+| Vim and Helix | Vim and Helix modes, the Vim keymap and the `vim` action namespace, the `vim_mode`, `helix_mode` and `vim` settings and their settings pages, the toggles in onboarding, the quick action bar and the extensions page, and the status bar mode indicator. The Vim marks tables stay in the database, unused | `vim`, `vim_mode_setting` |
+| Base keymaps | The VS Code, JetBrains, Sublime Text, Atom, TextMate, Emacs, Cursor and None base keymaps, the `base_keymap` setting, and its pickers in onboarding, the settings editor and the `zed::ToggleBaseKeymapSelector` action. The Zed keymap is always the base | None |
+| Crates that don't ship | The eval CLI and LLM unit evals (with their `unit-eval` features, fixtures and run script), the extension CLI, the settings schema generator, the theme importer and its script, the benchmark crates and the agent model search script, the web and iOS GPUI backends, and upstream's GLSL, HTML and Proto extension sources with their extraction runbook. Those extensions still install from the extension store | `eval_cli`, `eval_utils`, `extension_cli`, `schema_generator`, `theme_importer`, `benchmarks`, `agent_ui_benchmarks`, `editor_benchmarks`, `fs_benchmarks`, `project_benchmarks`, `worktree_benchmarks`, `gpui_web`, `gpui_ios`, `zed_glsl`, `zed_html`, `zed_proto` |
 
-Edit prediction still works with GitHub Copilot, Codestral, Mercury and any OpenAI-compatible server (`edit_predictions.provider`).
+Edit prediction works with GitHub Copilot only (`edit_predictions.provider` is `copilot` or `none`).
 
 MCP servers that use OAuth register through Dynamic Client Registration, or a `client_id` pre-registered in settings. Upstream Zed also identifies itself with a client metadata document hosted on zed.dev; the fork doesn't, so authorization servers that support only that method need a pre-registered `client_id`.
 
 ### Still using zed.dev
 
-The extension store browses, installs and updates extensions through Zed's extension API on zed.dev (`extension_host`, with the URL taken from the `server_url` setting), so the fork stays compatible with Zed's extensions and themes. `cloud_api_types` keeps only the extension API types for this.
+The extension store browses, installs and updates extensions through Zed's extension API on zed.dev (`extension_host`, with the URL taken from the `server_url` setting), so the fork stays compatible with Zed's extensions and themes ([ADR 0009](../../adr/0009-support-every-zed-extension.md)). `cloud_api_types` keeps only the extension API types for this.
 
 ## Added
 
 - **Help links point at this repository.** Links in the app open pages under `docs/src` on GitHub, built by `release_channel::docs_url`.
 - **Updates from this fork's GitHub releases.** `auto_update` downloads and installs the newest release that has the current platform's installer. Releases are tagged `v<version>-g<7-character commit>`, and a release counts as newer when it was built from a different commit. Set `ZED_RELEASES_REPOSITORY` at build time to point a build at a different repository.
 - **Claude Code usage in the status bar** (`claude_usage` crate). It reads Claude Code's own OAuth credentials and shows the 5-hour and weekly limits. It never refreshes the token itself. Turn it off with `status_bar.claude_usage_button`.
+- **New Threads start with the agent used last**, instead of Zed Agent. Without one they use the first agent in `agent_servers`, by ID, and without any agent the agent registry opens. A Paired Device that starts a Thread without naming an agent gets the same agent.
 - **Paired Devices** (`paired_devices` crate). A phone running the mobile app pairs with Zed by scanning a QR code, then connects over the user's Tailscale tailnet and speaks ACP with Zed as the agent. Zed listens only on its tailnet address. See [Paired Devices](../ai/paired-devices.md) and the [Paired Devices API](./paired-devices-api.md).
 - **A per-thread sandbox toggle** in the agent panel. The sandbox lock menu can turn terminal sandboxing off for one thread. The choice is saved with the thread.
 - **Release workflows**: `fork_release`, `release_linux`, `release_macos` and `release_windows` in `.github/workflows`, all started by hand. [Publishing a release](https://github.com/erykhad/the-zed#publishing-a-release) in the README describes them.
@@ -39,7 +57,7 @@ The extension store browses, installs and updates extensions through Zed's exten
 
 The toolchain is pinned in `rust-toolchain.toml`. Platform setup is in [macOS](./macos.md), [Linux](./linux.md) and [Windows](./windows.md).
 
-The workspace has over 230 crates. Build and check only the crates you change:
+The workspace has over 200 crates. Build and check only the crates you change:
 
 ```sh
 cargo run                                  # debug build of the editor
@@ -63,7 +81,6 @@ git diff --name-only main... | grep -oE '^crates/[^/]+' | sort -u
 
 When you delete a crate, setting or action, also check these files:
 
-- `corgi.toml`: the sandboxed build config names packages in `[extra-inputs]`, `[env.*].packages` and `[libraries]`.
 - `.config/typos.toml`: excluded paths.
 - `assets/keymaps/*.json` and `assets/settings/default.json`: action names and settings keys.
 - `docs/src`: links and `{#action ...}` references.
@@ -72,8 +89,10 @@ The release asset names are a contract between `script/bundle-*`, `.github/workf
 
 ## Settings and data are shared with Zed
 
-The fork uses the same configuration directory as upstream Zed (`~/.config/zed` on macOS and Linux). Someone switching from Zed keeps their settings, keymaps, threads and databases. That's why settings migrations (`migrator`) and data migrations stay, even though the fork has no users of its own yet.
+The fork uses the same settings and data folders as upstream Zed (`~/.config/zed` on macOS and Linux), so it opens existing settings, keymaps, Threads and databases. Settings and keymap migrations aren't kept: settings, keymaps and saved data are read only in their current format, and keys of removed features, such as `vim_mode`, are ignored. Database migration steps stay and are append-only, so an existing database keeps opening. The app doesn't delete leftover files in these folders. See [ADR 0004](../../adr/0004-no-backward-compatibility.md).
+
+Don't point upstream Zed at the same folders. Its database migration steps can stop the fork's database from opening, and its settings migrations can rename keys to names the fork doesn't know.
 
 ## Taking changes from upstream
 
-Upstream fixes are cherry-picked onto a branch and merged in one pull request, as in [#7](https://github.com/erykhad/the-zed/pull/7). Keep fork changes small and isolated so these picks apply cleanly. If a pick depends on removed code, such as `client::telemetry` or `feature_flags`, drop that part rather than bringing the code back.
+Upstream fixes are cherry-picked onto a branch and merged in one pull request, as in [#7](https://github.com/erykhad/the-zed/pull/7). Picks leave out upstream's migrations, compatibility shims and changes that depend on removed code, such as `client::telemetry` or `feature_flags`. To keep picks applying cleanly, the fork deletes whole files freely and keeps edits to files upstream also changes small. See [ADR 0005](../../adr/0005-upstream-changes-arrive-by-cherry-pick.md).

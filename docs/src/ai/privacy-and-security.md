@@ -6,9 +6,7 @@ description: Understand how Zed handles AI prompts, code context, provider data 
 # AI Privacy
 
 This page explains the privacy and trust boundaries for AI features in Zed,
-including [Zed Agent](./zed-agent.md), [Edit Prediction](./edit-prediction.md),
-[Inline Assistant](./inline-assistant.md), and
-[Git commit generation](../git.md#ai-support-in-git).
+including [Zed Agent](./zed-agent.md) and [Edit Prediction](./edit-prediction.md).
 
 Zed does not retain your prompts or code context. Requests go from your machine
 to the provider, gateway, or local server you configure, and each handles them
@@ -19,10 +17,6 @@ under its own terms. Some providers retain data for specific models; see
 
 | Path                                                         | Who handles model requests                        | What to know                                                                                                                                        | Details                                                                                           |
 | ------------------------------------------------------------ | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| [Provider API keys](./use-api-access.md)                     | The configured provider                           | The provider handles requests under its own terms. Provider keys saved through Zed are stored in the system keychain, not in `settings.json`.       | [Use API Access](./use-api-access.md)                                                             |
-| [Existing subscriptions](./use-an-existing-subscription.md)  | The subscription provider                         | The provider handles requests under the subscription terms.                                                                                         | [Use an Existing Subscription](./use-an-existing-subscription.md)                                 |
-| [Gateways](./use-a-gateway.md)                               | The configured gateway and upstream providers     | The gateway and upstream providers handle requests under their own terms.                                                                           | [Use a Gateway](./use-a-gateway.md)                                                               |
-| [Local models](./use-a-local-model.md)                       | The local server or self-hosted endpoint          | The local server handles requests according to how you configured that server.                                                                      | [Use a Local Model](./use-a-local-model.md)                                                       |
 | [External Agents](./external-agents.md)                      | The External Agent and its configured providers   | The External Agent handles model requests under its own terms. Tool and MCP behavior depends on agent and ACP configuration.                        | [External Agents](./external-agents.md)                                                           |
 | [Terminal Threads](./terminal-threads.md)                    | The CLI or TUI running in the terminal            | The CLI or TUI owns its auth, model routing, tools, instructions, MCP configuration, and data handling.                                             | [Terminal Threads](./terminal-threads.md)                                                         |
 | [Edit Prediction](./edit-prediction.md)                      | The selected edit prediction provider             | Each keystroke can send local editing context to the selected provider. The provider follows its own terms.                                         | [Edit Prediction](./edit-prediction.md), [Feedback and Training Data](./ai-improvement.md)        |
@@ -48,11 +42,9 @@ For these models:
   timelines.
 
 If you don't want provider-side retention, use a model that the provider has
-not designated for safety retention. Using
-[your own API key](./use-api-access.md) or
-[subscription](./use-an-existing-subscription.md) does not avoid this retention
-for covered models, because providers apply it on every platform where those
-models are offered.
+not designated for safety retention. Using your own API key or subscription
+does not avoid this retention for covered models, because providers apply it on
+every platform where those models are offered.
 
 ## AI Data Retained by Zed {#ai-data-retained-by-zed}
 

@@ -68,7 +68,7 @@ A permission prompt shows in the agent panel and on every phone with the Thread 
 
 The phone lists every Project Zed knows: the Projects in **Open Recent**, local and remote, grouped the same way, plus the Projects of your Threads. It also lists the agents you can use: Zed's agent and the external agents configured in your settings.
 
-Pick a Project and an agent to start a Thread, then send it its first message. Where the agent offers a choice of model or mode, the phone can change it, as the agent panel can.
+Pick a Project and an agent to start a Thread, then send it its first message. Where the agent offers a choice of model or mode, the phone can change it, as the agent panel can. If the phone doesn't name an agent, the Thread uses the one a new Thread in Zed's agent panel would use: the agent you used last, then the first agent in your `agent_servers` settings, by ID.
 
 If the Project has no window, Zed opens it in the background without showing a window. The new Thread shows up in the threads sidebar and on your other phones once it has its first message. Open the Project in Zed later to see the Thread in the agent panel, while it's still running or open on a phone.
 

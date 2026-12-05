@@ -448,6 +448,7 @@ mod tests {
         project_window
             .panel
             .update_in(&mut project_window.cx, |panel, window, cx| {
+                panel.test_select_agent(crate::Agent::NativeAgent);
                 panel.new_agent_thread_with_external_source_prompt(None, window, cx)
             });
         project_window.cx.run_until_parked();
@@ -769,22 +770,40 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_quit_saves_and_stops_held_threads(cx: &mut TestAppContext) {
+    async fn test_quit_stops_held_threads(cx: &mut TestAppContext) {
+        let (app_state, _) = init(cx).await;
+        set_keep_alive(true, cx);
+        let mut project_window = open_project_window(&app_state, cx).await;
+        let connection = StubAgentConnection::new();
+        let (_, thread) = start_external_agent_thread(&mut project_window, &connection);
+        let held_thread = thread.downgrade();
+        drop(thread);
+        close_window(project_window, cx);
+        assert!(held_thread.is_upgradable());
+
+        cx.update(|cx| cx.shutdown());
+        cx.run_until_parked();
+
+        assert_eq!(
+            connection.shutdown_calls(),
+            1,
+            "Quit should stop the external agent"
+        );
+        assert!(
+            !held_thread.is_upgradable(),
+            "Quit should release the Thread"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_quit_saves_held_zed_agent_threads(cx: &mut TestAppContext) {
         let (app_state, _) = init(cx).await;
         set_keep_alive(true, cx);
         let mut project_window = open_project_window(&app_state, cx).await;
         let (_, zed_agent_thread) = start_zed_agent_thread(&mut project_window);
-        let connection = StubAgentConnection::new();
-        let (_, external_agent_thread) =
-            start_external_agent_thread(&mut project_window, &connection);
         let session_id = zed_agent_thread.read_with(cx, |thread, _| thread.session_id().clone());
-        let held_threads = [
-            zed_agent_thread.downgrade(),
-            external_agent_thread.downgrade(),
-        ];
-        drop((zed_agent_thread, external_agent_thread));
+        drop(zed_agent_thread);
         close_window(project_window, cx);
-        assert!(held_threads.iter().all(|thread| thread.is_upgradable()));
 
         let thread_store = cx.update(|cx| agent::ThreadStore::global(cx));
         thread_store
@@ -805,14 +824,5 @@ mod tests {
             .expect("the database should be readable")
             .expect("Quit should save Zed's agent Thread");
         assert!(!saved.messages.is_empty());
-        assert_eq!(
-            connection.shutdown_calls(),
-            1,
-            "Quit should stop the external agent"
-        );
-        assert!(
-            !held_threads.iter().any(|thread| thread.is_upgradable()),
-            "Quit should release the Threads"
-        );
     }
 }

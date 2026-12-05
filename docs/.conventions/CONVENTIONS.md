@@ -55,7 +55,6 @@ For voice, tone, and writing style, see the Voice and Tone section of [`docs/AGE
 | New "Stash" feature for Git          | Add section to `git.md`                |
 | New "Remote Development" capability  | Create `remote-development.md`         |
 | New setting `git.inline_blame.delay` | Add to existing Git config section     |
-| New AI provider (e.g., "Ollama")     | Add section to `llm-providers.md`      |
 | New agent tool category              | Potentially new page, depends on scope |
 
 ---
@@ -238,7 +237,6 @@ End pages with related links when helpful:
 ## See also
 
 - [Agent Panel](./agent-panel.md): Agentic editing with file read/write
-- [Inline Assistant](./inline-assistant.md): Prompt-driven code transformations
 ```
 
 ### SEO Linking Guidelines

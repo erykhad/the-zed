@@ -4927,27 +4927,13 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
-        // The JetBrains keymap rebinds keys in editors, so try with and without it.
-        for (default_keymap, jetbrains_keymap, keystroke) in [
-            ("keymaps/default-linux.json", None, "ctrl-enter"),
-            (
-                "keymaps/default-linux.json",
-                Some("keymaps/linux/jetbrains.json"),
-                "ctrl-enter",
-            ),
-            ("keymaps/default-macos.json", None, "cmd-enter"),
-            (
-                "keymaps/default-macos.json",
-                Some("keymaps/macos/jetbrains.json"),
-                "cmd-enter",
-            ),
+        for (default_keymap, keystroke) in [
+            ("keymaps/default-linux.json", "ctrl-enter"),
+            ("keymaps/default-macos.json", "cmd-enter"),
         ] {
             cx.update(|_window, cx| {
                 cx.clear_key_bindings();
                 bind_keymap(default_keymap, KeybindSource::Default, cx);
-                if let Some(jetbrains_keymap) = jetbrains_keymap {
-                    bind_keymap(jetbrains_keymap, KeybindSource::Base, cx);
-                }
             });
             for selector in ["model", "profile", "thinking effort"] {
                 cx.focus(&message_editor);
@@ -4974,7 +4960,7 @@ pub(crate) mod tests {
                 cx.simulate_keystrokes(keystroke);
                 cx.run_until_parked();
 
-                let case = format!("{selector} selector, {default_keymap}, {jetbrains_keymap:?}");
+                let case = format!("{selector} selector, {default_keymap}");
                 let thread_only = native_thread.read_with(cx, |thread, _| thread.is_thread_only());
                 assert!(thread_only, "{case}");
                 let settings = settings_fs.load(paths::settings_file()).await.unwrap();
@@ -8210,7 +8196,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -8227,7 +8212,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project,
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -8372,7 +8357,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -8391,7 +8375,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project,
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -8559,7 +8543,6 @@ pub(crate) mod tests {
                 ),
                 load_response: load_response.clone(),
             };
-            let thread_store = cx.update(|_, cx| cx.new(|cx| ThreadStore::new(cx)));
             let connection_store =
                 cx.update(|_, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
             let conversation_view = cx.update(|window, cx| {
@@ -8575,7 +8558,7 @@ pub(crate) mod tests {
                         None,
                         workspace.downgrade(),
                         project,
-                        Some(thread_store),
+                        None,
                         window,
                         cx,
                     )
@@ -8644,7 +8627,6 @@ pub(crate) mod tests {
         let connection = CwdCapturingConnection::new();
         let captured_cwd = connection.captured_work_dirs.clone();
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -8661,7 +8643,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project,
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -9038,7 +9020,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -9082,7 +9063,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -9895,7 +9876,6 @@ pub(crate) mod tests {
             assert!(panel.active_conversation_view().is_some());
         });
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -9912,7 +9892,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -9989,7 +9969,6 @@ pub(crate) mod tests {
         );
 
         // Create a conversation view that is NOT the active one in the panel.
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -10006,7 +9985,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -10060,7 +10039,6 @@ pub(crate) mod tests {
             .unwrap();
         cx.run_until_parked();
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -10077,7 +10055,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -10123,7 +10101,6 @@ pub(crate) mod tests {
         let cx = &mut VisualTestContext::from_window(multi_workspace_handle.into(), cx);
         register_test_sidebar(true, cx);
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -10140,7 +10117,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -10239,7 +10216,6 @@ pub(crate) mod tests {
         });
 
         // Set up thread view in workspace 1
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project1.clone(), cx)));
 
@@ -10258,7 +10234,7 @@ pub(crate) mod tests {
                     None,
                     workspace1.downgrade(),
                     project1.clone(),
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -10954,7 +10930,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -10973,7 +10948,7 @@ pub(crate) mod tests {
                     initial_content,
                     workspace.downgrade(),
                     project,
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )
@@ -12056,7 +12031,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -12074,7 +12048,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store.clone()),
+                    None,
                     window,
                     cx,
                 )
@@ -12230,7 +12204,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -12248,7 +12221,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project.clone(),
-                    Some(thread_store.clone()),
+                    None,
                     window,
                     cx,
                 )
@@ -15417,118 +15390,6 @@ pub(crate) mod tests {
         assert!(
             !visible_after,
             "editor::Cancel should have dismissed the bar before reaching the workspace",
-        );
-    }
-
-    /// JetBrains keymaps route Shift+Enter through `editor::NewlineBelow`.
-    #[gpui::test]
-    async fn test_thread_search_shift_enter_navigates_with_jetbrains_keymap(
-        cx: &mut TestAppContext,
-    ) {
-        init_test(cx);
-        cx.update(|cx| {
-            // Load both the default binding and the conflicting base keymap.
-            search::init(cx);
-
-            let mut default_bindings = settings::KeymapFile::load_asset_allow_partial_failure(
-                "keymaps/default-linux.json",
-                cx,
-            )
-            .unwrap();
-            for binding in &mut default_bindings {
-                binding.set_meta(settings::KeybindSource::Default.meta());
-            }
-            cx.bind_keys(default_bindings);
-
-            let mut jetbrains_bindings = settings::KeymapFile::load_asset_allow_partial_failure(
-                "keymaps/linux/jetbrains.json",
-                cx,
-            )
-            .unwrap();
-            for binding in &mut jetbrains_bindings {
-                binding.set_meta(settings::KeybindSource::Base.meta());
-            }
-            cx.bind_keys(jetbrains_bindings);
-        });
-
-        let connection = StubAgentConnection::new();
-        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
-            acp_v1::ContentChunk::new(
-                "Banana banana banana, multiple banana mentions in this reply.".into(),
-            ),
-        )]);
-
-        let (conversation_view, cx) =
-            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
-        add_to_workspace(conversation_view.clone(), cx);
-
-        let thread =
-            active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
-        thread
-            .update(cx, |thread, cx| thread.send_raw("Need banana help", cx))
-            .await
-            .unwrap();
-        cx.run_until_parked();
-
-        let thread_view = active_thread(&conversation_view, cx);
-        thread_view.update_in(cx, |view, window, cx| {
-            view.toggle_search(&crate::ToggleSearch, window, cx);
-        });
-        cx.run_until_parked();
-
-        let bar = thread_view
-            .read_with(cx, |view, _| view.thread_search_bar.clone())
-            .expect("thread_search_bar should be set after toggle_search");
-
-        bar.update_in(cx, |bar, window, cx| {
-            bar.query_editor.update(cx, |editor, cx| {
-                editor.set_text("banana", window, cx);
-            });
-            bar.update_matches(window, cx);
-        });
-        cx.run_until_parked();
-
-        let initial_count = bar.read_with(cx, |bar, _| bar.match_count());
-        assert!(
-            initial_count >= 2,
-            "test precondition: need ≥2 matches across the thread, got {}",
-            initial_count,
-        );
-        assert_eq!(
-            bar.read_with(cx, |bar, _| bar.active_match_index()),
-            Some(0),
-            "first match should be active after the bar populates its match list",
-        );
-
-        let query_focus = bar.read_with(cx, |bar, cx| bar.query_editor.focus_handle(cx));
-        cx.update(|window, cx| {
-            window.focus(&query_focus, cx);
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            assert!(
-                query_focus.contains_focused(window, cx),
-                "query editor must be focused before simulating shift-enter",
-            );
-        });
-
-        cx.simulate_keystrokes("shift-enter");
-        cx.run_until_parked();
-
-        let query_text_after = bar.read_with(cx, |bar, cx| bar.query_editor.read(cx).text(cx));
-        assert!(
-            !query_text_after.contains('\n'),
-            "shift-enter must not insert a newline into the query buffer; got {:?}",
-            query_text_after,
-        );
-
-        let active_after = bar.read_with(cx, |bar, _| bar.active_match_index());
-        assert_eq!(
-            active_after,
-            Some(initial_count - 1),
-            "shift-enter should have wrapped active match from 0 to {} (got {:?})",
-            initial_count - 1,
-            active_after,
         );
     }
 
@@ -21667,7 +21528,6 @@ pub(crate) mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = cx.update(|_window, cx| cx.new(|cx| ThreadStore::new(cx)));
         let connection_store =
             cx.update(|_window, cx| cx.new(|cx| AgentConnectionStore::new(project.clone(), cx)));
 
@@ -21685,7 +21545,7 @@ pub(crate) mod tests {
                     None,
                     workspace.downgrade(),
                     project,
-                    Some(thread_store),
+                    None,
                     window,
                     cx,
                 )

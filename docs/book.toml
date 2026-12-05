@@ -50,7 +50,6 @@ enable = false
 "/assistant/configuration.html" = "/docs/ai/quick-start.html"
 "/assistant/context-servers.html" = "/docs/ai/mcp.html"
 "/assistant/contexts.html" = "/docs/ai/agent-panel.html"
-"/assistant/inline-assistant.html" = "/docs/ai/inline-assistant.html"
 "/assistant/model-context-protocol.html" = "/docs/ai/mcp.html"
 "/assistant/prompting.html" = "/docs/ai/skills.html"
 "/language-model-integration.html" = "/docs/assistant/assistant.html"

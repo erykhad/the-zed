@@ -289,8 +289,6 @@ Numbers from `6` to `100` pixels, inclusive.
 }
 ```
 
-> Note: This setting has no effect in [Vim mode](../vim.md), as rewrap is already allowed everywhere.
-
 ## Auto Indent
 
 - Description: Controls automatic indentation behavior when typing. This can be specified on a per-language basis.
@@ -540,86 +538,6 @@ Note that a save will be triggered when an unsaved tab is closed, even if this i
 
 `boolean` values
 
-## Base Keymap
-
-- Description: Base key bindings scheme. Base keymaps can be overridden with user keymaps.
-- Setting: `base_keymap`
-- Default: `Zed`
-
-**Options**
-
-1. Zed
-
-```json [settings]
-{
-  "base_keymap": "Zed"
-}
-```
-
-2. VS Code
-
-```json [settings]
-{
-  "base_keymap": "VSCode"
-}
-```
-
-3. Atom
-
-```json [settings]
-{
-  "base_keymap": "Atom"
-}
-```
-
-4. JetBrains
-
-```json [settings]
-{
-  "base_keymap": "JetBrains"
-}
-```
-
-5. Sublime Text
-
-```json [settings]
-{
-  "base_keymap": "SublimeText"
-}
-```
-
-6. TextMate
-
-```json [settings]
-{
-  "base_keymap": "TextMate"
-}
-```
-
-7. Emacs
-
-```json [settings]
-{
-  "base_keymap": "Emacs"
-}
-```
-
-8. Cursor
-
-```json [settings]
-{
-  "base_keymap": "Cursor"
-}
-```
-
-9. None
-
-```json [settings]
-{
-  "base_keymap": "None"
-}
-```
-
 ## Buffer Font Family
 
 - Description: The name of a font to use for rendering text in the editor.
@@ -804,8 +722,6 @@ For example:
 }
 ```
 
-See [Command Mnemonics](../vim.md#command-mnemonics).
-
 ## Completion Menu {#completion-menu}
 
 These top-level settings control the completion menu.
@@ -830,7 +746,7 @@ See [Editor completion settings](../visual-customization.md#editor-lsp).
 
 ## Copilot {#copilot}
 
-- Description: Shared Copilot Chat and edit-prediction settings.
+- Description: Copilot settings used by edit predictions.
 - Setting: `copilot`
 - Default:
 
@@ -844,7 +760,7 @@ See [Editor completion settings](../visual-customization.md#editor-lsp).
 
 Set `enterprise_uri` to your enterprise instance URL.
 Prediction-specific settings belong under `edit_predictions.copilot`.
-See [Copilot Enterprise](../ai/use-an-existing-subscription.md#copilot-enterprise).
+See [Using GitHub Copilot Enterprise](../ai/edit-prediction.md#using-github-copilot-enterprise).
 
 ## Diagnostics Max Severity
 
@@ -1038,7 +954,7 @@ For the case of "open", regular selection behavior can be achieved by holding `a
 }
 ```
 
-2. Turn off edit predictions across all providers
+2. Turn off edit predictions
 
 ```json [settings]
 {
@@ -1047,9 +963,6 @@ For the case of "open", regular selection behavior can be achieved by holding `a
   }
 }
 ```
-
-Other provider values are `"codestral"`, `"open_ai_compatible_api"`, and `"mercury"`.
-See [Other Providers](../ai/edit-prediction.md#other-providers) for setup.
 
 ### Display {#edit-prediction-display-and-data-collection}
 
@@ -1085,58 +998,6 @@ See [Switching Modes](../ai/edit-prediction.md#switching-modes).
 - `proxy_no_verify`: Skip certificate verification for the proxy when `true`; not recommended.
 - `enable_next_edit_suggestions`: Enable Copilot Next Edit Suggestions.
 
-### Codestral Predictions {#edit-predictions-codestral}
-
-- Description: Codestral settings for edit predictions.
-- Setting: `codestral`
-- Default:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "codestral": {
-      "api_url": "https://codestral.mistral.ai",
-      "model": "codestral-latest",
-      "max_tokens": 150
-    }
-  }
-}
-```
-
-**Options**
-
-- `api_url`: Codestral API URL.
-- `model`: Model used for completions.
-- `max_tokens`: Maximum generated tokens per completion.
-
-### OpenAI-Compatible API Predictions {#edit-predictions-open-ai-compatible-api}
-
-- Description: Settings for edit predictions from a self-hosted, OpenAI-compatible server.
-- Setting: `open_ai_compatible_api`
-- Default:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "open_ai_compatible_api": {
-      "api_url": "",
-      "model": "",
-      "prompt_format": "infer",
-      "max_output_tokens": 64
-    }
-  }
-}
-```
-
-**Options**
-
-- `api_url`: Completion endpoint of your server; required.
-- `model`: Model identifier sent to the server; required.
-- `prompt_format`: Prompt format for the model; `"infer"` picks one from the model name.
-- `max_output_tokens`: Maximum generated tokens.
-
-The [Local and Self-Hosted Models](../ai/edit-prediction.md#local-and-self-hosted-models) guide lists the supported prompt formats and has complete Ollama and OpenAI-compatible examples.
-
 ### Disabled Globs
 
 - Description: Disable edit predictions for files matching these glob patterns.
@@ -1166,18 +1027,17 @@ Relative patterns are matched against paths relative to the worktree root. Absol
 ### Prediction Debounce
 
 - Description: How long Zed waits after you stop typing before automatically requesting an edit prediction.
-- Setting: `edit_predictions.<provider>.prediction_debounce`
-- Default: `75` for GitHub Copilot, `150` for Codestral, and `0` for Mercury and OpenAI-compatible APIs.
+- Setting: `edit_predictions.copilot.prediction_debounce`
+- Default: `75`
 
 **Options**
 
-Non-negative integer values representing milliseconds. Set this to `0` to disable the additional delay. Configure the value under the settings object for the selected provider:
+Non-negative integer values representing milliseconds. Set this to `0` to disable the additional delay.
 
 ```json [settings]
 {
   "edit_predictions": {
-    "provider": "open_ai_compatible_api",
-    "open_ai_compatible_api": {
+    "copilot": {
       "prediction_debounce": 500
     }
   }
@@ -3538,16 +3398,6 @@ Numbers from `6` to `100` pixels, inclusive.
 
 `boolean` values
 
-## Helix Mode
-
-- Description: Whether or not to enable Helix mode. Enabling `helix_mode` also enables `vim_mode`. See the [Helix documentation](../helix.md) for more details.
-- Setting: `helix_mode`
-- Default: `false`
-
-**Options**
-
-`boolean` values
-
 ## Hidden Files {#hidden-files}
 
 - Setting: `hidden_files`
@@ -4037,64 +3887,6 @@ An ordered list of server IDs.
 Prefix a server ID with `!` to disable it, or use `"..."` to include the remaining eligible servers.
 Opt-in servers must be named explicitly.
 See [Choosing Language Servers](../configuring-languages.md#choosing-language-servers).
-
-## Language Models
-
-- Description: Configuration for language model providers
-- Setting: `language_models`
-- Default:
-
-```json [settings]
-{
-  "language_models": {
-    "anthropic": {
-      "api_url": "https://api.anthropic.com"
-    },
-    "anthropic_compatible": {},
-    "bedrock": {},
-    "google": {
-      "api_url": "https://generativelanguage.googleapis.com"
-    },
-    "ollama": {
-      "api_url": "http://localhost:11434"
-    },
-    "llama.cpp": {
-      "api_url": "http://localhost:8080"
-    },
-    "openai": {
-      "api_url": "https://api.openai.com/v1"
-    },
-    "openai_compatible": {},
-    "opencode": {
-      "api_url": "https://opencode.ai/zen"
-    },
-    "open_router": {
-      "api_url": "https://openrouter.ai/api/v1"
-    },
-    "lmstudio": {
-      "api_url": "http://localhost:1234/api/v0"
-    },
-    "deepseek": {
-      "api_url": "https://api.deepseek.com/v1"
-    },
-    "mistral": {
-      "api_url": "https://api.mistral.ai/v1"
-    },
-    "vercel_ai_gateway": {
-      "api_url": "https://ai-gateway.vercel.sh/v1"
-    },
-    "x_ai": {
-      "api_url": "https://api.x.ai/v1"
-    }
-  }
-}
-```
-
-**Options**
-
-Configuration for various AI model providers including API URLs and authentication settings.
-See [LLM Providers](../ai/llm-providers.md#choose-a-model-access-path) for access methods, provider configuration, and custom model catalogs.
-Edit-prediction providers are configured separately under `edit_predictions`.
 
 ## Line Indicator Format
 
@@ -6429,45 +6221,6 @@ Available variables:
 
 > Note: This setting only affects Linux. GNOME Wayland does not support server-side decorations. Changes only apply to newly created windows. Restart Zed to apply the setting to all windows.
 
-## Vim
-
-- Description: Whether or not to enable vim mode.
-- Setting: `vim_mode`
-- Default: `false`
-
-### Vim Settings {#vim-settings}
-
-- Description: Configure Vim behavior separately from the `vim_mode` switch.
-- Setting: `vim`
-- Default:
-
-```json [settings]
-{
-  "vim": {
-    "default_mode": "normal",
-    "toggle_relative_line_numbers": false,
-    "use_system_clipboard": "always",
-    "use_smartcase_find": false,
-    "use_regex_search": true,
-    "gdefault": false,
-    "highlight_on_yank_duration": 200,
-    "custom_digraphs": {},
-    "show_edit_predictions_in_normal_mode": false,
-    "cursor_shape": {
-      "normal": "block",
-      "replace": "underline",
-      "visual": "block",
-      "insert": "inherit"
-    }
-  }
-}
-```
-
-`default_mode` accepts `"normal"` or `"insert"`.
-`show_edit_predictions_in_normal_mode` enables predictions in normal mode in addition to insert and replace modes.
-Each `cursor_shape` accepts `"block"`, `"bar"`, `"underline"`, or `"hollow"`; insert mode also accepts `"inherit"` to use the editor's `cursor_shape`.
-See [Changing Vim Mode Settings](../vim.md#changing-vim-mode-settings) for a more comprehensive overview.
-
 ## Which-key Menu
 
 - Description: Show matching bindings while a multi-stroke binding is pending.
@@ -6974,8 +6727,6 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `single_file_review`                   | `false`                                         | Show edit-review controls in individual files as well as the review multibuffer.                                  |
 | `auto_compact.enabled`                 | `true`                                          | Summarize earlier messages automatically at the configured context threshold.                                     |
 | `auto_compact.threshold`               | `"90%"`                                         | Percentage of context capacity, positive tokens-used count, or negative tokens-remaining count.                   |
-| `inline_assistant_use_streaming_tools` | `true`                                          | Use streaming tools for inline assists when supported by the selected model.                                      |
-| `commit_message_include_project_rules` | `true`                                          | Include project instruction files when generating Git commit messages.                                            |
 | `notify_when_agent_waiting`            | `"always"`                                      | OS notifications when a hidden agent is done or needs confirmation: `"always"` or `"never"`.                      |
 | `play_sound_when_agent_done`           | `"never"`                                       | Completion and input-required sounds: `"never"`, `"when_hidden"`, or `"always"`.                                  |
 | `expand_edit_card`                     | `true`                                          | Expand new edit cards to show diffs.                                                                              |
@@ -7501,7 +7252,6 @@ The [Per-Release Channel Overrides](../configuring-zed.md#per-release-channel-ov
 
   "autosave": "on_focus_change",
   "format_on_save": "off",
-  "vim_mode": false,
   "terminal": {
     "font_family": "FiraCode Nerd Font Mono",
     "blinking": "off"

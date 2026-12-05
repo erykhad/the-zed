@@ -68,9 +68,9 @@ See [Languages](./languages.md) for language-specific setup instructions.
 
 ### 5. Try AI Features
 
-Zed includes built-in AI assistance. Open the Agent Panel with `Cmd+Shift+A` (macOS) or `Ctrl+Shift+A` (Linux/Windows) to start a conversation, or use `Cmd+Enter` (macOS) / `Ctrl+Enter` (Linux/Windows) for inline assistance.
+Zed includes built-in AI assistance. Open the Agent Panel with `Cmd+Shift+A` (macOS) or `Ctrl+Shift+A` (Linux/Windows) to start a conversation.
 
-See [AI Overview](./ai/overview.md) to configure providers and learn what's possible.
+See [AI Overview](./ai/overview.md) to set up agents and learn what's possible.
 
 ## Coming from Another Editor?
 
@@ -81,11 +81,6 @@ We have dedicated guides for switching from other editors:
 - [PyCharm](./migrate/pycharm.md) — Set up Python development in Zed
 - [WebStorm](./migrate/webstorm.md) — Configure JavaScript/TypeScript workflows
 - [RustRover](./migrate/rustrover.md) — Rust development in Zed
-
-You can also enable familiar keybindings:
-
-- **Vim**: Enable `vim_mode` in settings. See [Vim Mode](./vim.md).
-- **Helix**: Enable `helix_mode` in settings. See [Helix Mode](./helix.md).
 
 ## Report a Problem
 

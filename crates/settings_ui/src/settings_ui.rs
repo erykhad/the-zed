@@ -17,7 +17,7 @@ use gpui::{
 
 use language::Buffer;
 use platform_title_bar::PlatformTitleBar;
-use project::{DisableAiSettings, Project, ProjectPath, Worktree, WorktreeId};
+use project::{Project, ProjectPath, Worktree, WorktreeId};
 use release_channel::ReleaseChannel;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -56,9 +56,7 @@ use crate::components::{
     EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
     SettingsSectionHeader, font_picker, icon_theme_picker, text_field_a11y_state, theme_picker,
 };
-use crate::pages::{
-    CustomAgentForm, LlmProviderForm, McpServerForm, render_output_audio_device_dropdown,
-};
+use crate::pages::{CustomAgentForm, McpServerForm, render_output_audio_device_dropdown};
 
 const NAVBAR_CONTAINER_TAB_INDEX: isize = 0;
 const NAVBAR_GROUP_TAB_INDEX: isize = 1;
@@ -537,7 +535,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::CloseWindowWhenNoItems>(render_dropdown)
         .add_basic_renderer::<settings::TextRenderingMode>(render_dropdown)
         .add_basic_renderer::<settings::FontFamilyName>(render_font_picker)
-        .add_basic_renderer::<settings::BaseKeymapContent>(render_dropdown)
         .add_basic_renderer::<settings::MultiCursorModifier>(render_dropdown)
         .add_basic_renderer::<settings::HideMouseMode>(render_dropdown)
         .add_basic_renderer::<settings::ReduceMotionMode>(render_dropdown)
@@ -587,7 +584,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::AlternateScroll>(render_dropdown)
         .add_basic_renderer::<settings::TerminalBlink>(render_dropdown)
         .add_basic_renderer::<settings::CursorShapeContent>(render_dropdown)
-        .add_basic_renderer::<settings::EditPredictionPromptFormatContent>(render_dropdown)
         .add_basic_renderer::<f32>(render_editable_number_field)
         .add_basic_renderer::<settings::AutoCompactThreshold>(render_text_field)
         .add_basic_renderer::<u16>(render_editable_number_field)
@@ -609,9 +605,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::DisplayIn>(render_dropdown)
         .add_basic_renderer::<settings::MinimapThumb>(render_dropdown)
         .add_basic_renderer::<settings::MinimapThumbBorder>(render_dropdown)
-        .add_basic_renderer::<settings::ModeContent>(render_dropdown)
-        .add_basic_renderer::<settings::UseSystemClipboard>(render_dropdown)
-        .add_basic_renderer::<settings::VimInsertModeCursorShape>(render_dropdown)
         .add_basic_renderer::<settings::SteppingGranularity>(render_dropdown)
         .add_basic_renderer::<settings::NotifyWhenAgentWaiting>(render_dropdown)
         .add_basic_renderer::<settings::PlaySoundWhenAgentDone>(render_dropdown)
@@ -960,20 +953,9 @@ pub struct SettingsWindow {
     pub(crate) regex_validation_error: Option<String>,
     pub(crate) sandbox_host_validation_error: Option<String>,
     last_copied_link_path: Option<&'static str>,
-    /// Cached configuration views per provider, created lazily.
-    pub(crate) provider_configuration_views:
-        HashMap<language_model::LanguageModelProviderId, gpui::AnyView>,
-    /// The provider whose configuration sub-page is currently open, if any.
-    pub(crate) configuring_provider: Option<language_model::LanguageModelProviderId>,
     /// Directory path of the skill whose share link was most recently copied,
     /// used to show a transient "copied" checkmark on its share button.
     pub(crate) last_copied_skill_directory_path: Option<PathBuf>,
-    /// State for the active "add OpenAI/Anthropic-compatible provider" form sub-page, if open.
-    pub(crate) llm_provider_form: Option<LlmProviderForm>,
-    /// Stable focus handle for the LLM "Add Provider" button, so it can show a
-    /// focus ring when the page auto-focuses it on open (which happens via mouse,
-    /// where `focus_visible` styling would otherwise be suppressed).
-    pub(crate) llm_provider_add_focus_handle: FocusHandle,
     /// State for the active "add/edit custom MCP server" form sub-page, if open.
     pub(crate) mcp_server_form: Option<McpServerForm>,
     /// Stable focus handle for the MCP "Add Server" button, so it can show a
@@ -1808,12 +1790,6 @@ impl SettingsWindow {
         })
         .detach();
 
-        let language_model_registry = language_model::LanguageModelRegistry::global(cx);
-        cx.subscribe(&language_model_registry, |_, _, _event, cx| {
-            cx.notify();
-        })
-        .detach();
-
         if let Some(paired_devices_host) = paired_devices::Host::global(cx) {
             cx.observe(&paired_devices_host, |_, _, cx| cx.notify())
                 .detach();
@@ -1972,11 +1948,7 @@ impl SettingsWindow {
             list_state,
             bottom_spacer_height: px(0.),
             last_copied_link_path: None,
-            provider_configuration_views: HashMap::default(),
-            configuring_provider: None,
             last_copied_skill_directory_path: None,
-            llm_provider_form: None,
-            llm_provider_add_focus_handle: cx.focus_handle(),
             mcp_server_form: None,
             mcp_add_server_focus_handle: cx.focus_handle(),
             custom_agent_form: None,
@@ -3739,8 +3711,6 @@ impl SettingsWindow {
         if let Some(current_sub_page) = self.sub_page_stack.last() {
             let is_skills_page =
                 current_sub_page.link.json_path == Some(AGENT_SKILLS_SETTINGS_PATH);
-            let is_llm_providers_page = current_sub_page.link.json_path == Some("llm_providers")
-                && current_sub_page.link.title.as_ref() == "LLM Providers";
             let is_external_agents_page = current_sub_page.link.json_path == Some("agent_servers");
             let is_mcp_servers_page = current_sub_page.link.json_path == Some("context_servers");
 
@@ -3780,9 +3750,6 @@ impl SettingsWindow {
                                         this.open_current_settings_file(window, cx);
                                     })),
                             )
-                        })
-                        .when(is_llm_providers_page, |this| {
-                            this.child(pages::render_add_llm_provider_popover(self, window, cx))
                         })
                         .when(is_skills_page, |this| {
                             this.child(
@@ -4260,7 +4227,6 @@ impl SettingsWindow {
         self.sandbox_host_validation_error = None;
         self.sub_page_stack
             .push(SubPage::new(sub_page_link, section_header));
-        self.retry_llm_provider_authentication(cx);
         self.content_focus_handle.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -4429,20 +4395,8 @@ impl SettingsWindow {
         {
             self.skill_creator_page = None;
         }
-        self.retry_llm_provider_authentication(cx);
         self.content_focus_handle.focus_handle(cx).focus(window, cx);
         cx.notify();
-    }
-
-    fn retry_llm_provider_authentication(&self, cx: &mut Context<Self>) {
-        if self.sub_page_stack.last().is_some_and(|sub_page| {
-            sub_page.link.json_path == Some("llm_providers")
-                && sub_page.link.title.as_ref() == "LLM Providers"
-        }) && !DisableAiSettings::get_global(cx).disable_ai
-        {
-            language_model::LanguageModelRegistry::global(cx)
-                .update(cx, |registry, cx| registry.retry_authentication(cx));
-        }
     }
 
     pub(crate) fn active_project(&self, cx: &App) -> Option<Entity<Project>> {
@@ -5278,9 +5232,6 @@ fn render_icon_theme_picker(
 pub mod test {
 
     use super::*;
-    use credentials_provider::test_support::FakeCredentialsProvider;
-    use language_model::{ApiKeyState, EnvVar, LanguageModelProviderState, LanguageModelRegistry};
-    use language_models::provider::open_ai_compatible::OpenAiCompatibleLanguageModelProvider;
 
     impl SettingsWindow {
         fn navbar_entry(&self) -> usize {
@@ -5334,11 +5285,7 @@ pub mod test {
                 regex_validation_error: None,
                 sandbox_host_validation_error: None,
                 last_copied_link_path: None,
-                provider_configuration_views: HashMap::default(),
-                configuring_provider: None,
                 last_copied_skill_directory_path: None,
-                llm_provider_form: None,
-                llm_provider_add_focus_handle: cx.focus_handle(),
                 mcp_server_form: None,
                 mcp_add_server_focus_handle: cx.focus_handle(),
                 custom_agent_form: None,
@@ -5364,7 +5311,6 @@ pub mod test {
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);
         menu::init();
-        language_model::init(cx);
     }
 
     fn parse(input: &'static str, window: &mut Window, cx: &mut App) -> SettingsWindow {
@@ -5473,11 +5419,7 @@ pub mod test {
             regex_validation_error: None,
             sandbox_host_validation_error: None,
             last_copied_link_path: None,
-            provider_configuration_views: HashMap::default(),
-            configuring_provider: None,
             last_copied_skill_directory_path: None,
-            llm_provider_form: None,
-            llm_provider_add_focus_handle: cx.focus_handle(),
             mcp_server_form: None,
             mcp_add_server_focus_handle: cx.focus_handle(),
             custom_agent_form: None,
@@ -7482,76 +7424,6 @@ pub mod test {
                 );
             })
             .unwrap();
-    }
-
-    #[gpui::test]
-    fn test_llm_provider_authentication_and_settings_retry(cx: &mut gpui::TestAppContext) {
-        let url = "https://settings-provider.example/v1";
-        let credentials = Arc::new(FakeCredentialsProvider::default());
-        let release = credentials.defer_read(url);
-        let provider = cx.update(|cx| {
-            register_settings(cx);
-            let app_state = AppState::test(cx);
-            AppState::set_global(app_state.clone(), cx);
-            let settings = r#"{"language_models":{"openai_compatible":{
-                "settings-retry":{"api_url":"https://settings-provider.example/v1",
-                "available_models":[]}
-            }}}"#;
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store
-                    .set_user_settings(settings, cx)
-                    .expect("provider settings");
-            });
-            let provider = Arc::new(OpenAiCompatibleLanguageModelProvider::new(
-                Arc::from("settings-retry"),
-                app_state.client.http_client(),
-                credentials.clone(),
-                cx,
-            ));
-            let env_var = EnvVar {
-                name: SharedString::from("TEST_SETTINGS_API_KEY"),
-                value: None,
-            };
-            let state = provider.observable_entity().expect("provider state");
-            state.update(cx, |state, _| {
-                state.api_key_state = ApiKeyState::new(SharedString::from(url), env_var);
-            });
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(provider.clone(), cx);
-                registry.authenticate_providers(cx);
-            });
-            provider
-        });
-        let (settings_window, cx) =
-            cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
-        cx.run_until_parked();
-        for release in [None, Some(release)] {
-            if let Some(release) = release {
-                release.send(()).expect("authentication remains live");
-                cx.run_until_parked();
-            }
-            cx.cx.update(|cx| {
-                LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                    registry.register_provider(provider.clone(), cx);
-                    registry.authenticate_providers(cx);
-                    registry.authenticate_providers(cx);
-                });
-            });
-            cx.run_until_parked();
-            credentials.assert_reads(&[url]);
-        }
-        cx.cx
-            .update(|cx| open_settings_editor(Some("llm_providers"), None, None, cx));
-        cx.run_until_parked();
-        credentials.assert_reads(&[url; 2]);
-        settings_window.update(cx, |_, cx| cx.notify());
-        cx.draw(
-            point(px(0.), px(0.)),
-            gpui::size(px(1000.), px(700.)),
-            |_, _| settings_window.clone().into_any_element(),
-        );
-        cx.run_until_parked();
-        credentials.assert_reads(&[url; 2]);
     }
 
     fn settings_window_with_items(

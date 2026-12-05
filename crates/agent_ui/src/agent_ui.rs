@@ -3,10 +3,8 @@ pub mod agent_connection_store;
 mod agent_diff;
 mod agent_panel;
 mod agent_registry_ui;
-mod buffer_codegen;
 mod completion_provider;
 mod config_options;
-mod context;
 mod context_server_configuration;
 pub(crate) mod conversation_view;
 mod diagnostics;
@@ -14,8 +12,6 @@ pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
 mod host_threads;
-mod inline_assistant;
-mod inline_prompt_editor;
 mod mention_set;
 mod message_editor;
 mod mode_selector;
@@ -24,8 +20,6 @@ mod model_selector;
 mod model_selector_popover;
 mod profile_selector;
 mod system_notifications;
-mod terminal_codegen;
-mod terminal_inline_assistant;
 pub mod terminal_thread_metadata_store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -48,8 +42,8 @@ use command_palette_hooks::CommandPaletteFilter;
 use editor::{Editor, scroll::Autoscroll};
 use fs::Fs;
 use gpui::{
-    Action, App, Context, Entity, ImageSource, ReadGlobal as _, Resource, SharedString, SharedUri,
-    TaskExt, Window, actions,
+    Action, App, Context, ImageSource, ReadGlobal as _, Resource, SharedString, SharedUri, TaskExt,
+    Window, actions,
 };
 use language::{
     LanguageRegistry,
@@ -57,13 +51,14 @@ use language::{
 };
 use language_model::{LanguageModelId, LanguageModelProviderId, LanguageModelRegistry};
 use project::{AgentId, DisableAiSettings, Project, ProjectPath};
-use prompt_store::{self, PromptBuilder, rules_to_skills_migration};
+use prompt_store::{self, rules_to_skills_migration};
 use rope::Point;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings::{LanguageModelSelection, Settings as _, SettingsStore};
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
+use terminal_view::terminal_panel::TerminalPanel;
 use util::{
     paths::SanitizedPath,
     rel_path::{RelPath, RelPathBuf},
@@ -74,9 +69,9 @@ use crate::agent_configuration::ManageProfilesModal;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
     AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, ThreadTitleRegenerationResult,
+    default_agent,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
-pub use crate::inline_assistant::InlineAssistant;
 pub use crate::message_editor::MessageEditorEvent;
 pub use crate::thread_metadata_store::ThreadId;
 pub use agent_diff::{AgentDiffPane, AgentDiffToolbar};
@@ -285,10 +280,6 @@ actions!(
         RenameSelectedThread,
         /// Starts a chat conversation with follow-up enabled.
         ChatWithFollow,
-        /// Cycles to the next inline assist suggestion.
-        CycleNextInlineAssist,
-        /// Cycles to the previous inline assist suggestion.
-        CyclePreviousInlineAssist,
         /// Opens the active thread as a markdown file.
         OpenActiveThreadAsMarkdown,
         /// Opens the agent diff view to review changes.
@@ -541,13 +532,12 @@ impl Agent {
         }
     }
 
-    pub fn server(
-        &self,
-        fs: Arc<dyn fs::Fs>,
-        thread_store: Entity<agent::ThreadStore>,
-    ) -> Rc<dyn agent_servers::AgentServer> {
+    pub fn server(&self, fs: Arc<dyn fs::Fs>, cx: &App) -> Rc<dyn agent_servers::AgentServer> {
         match self {
-            Self::NativeAgent => Rc::new(agent::NativeAgentServer::new(fs, thread_store)),
+            Self::NativeAgent => Rc::new(agent::NativeAgentServer::new(
+                fs,
+                agent::ThreadStore::global(cx),
+            )),
             Self::Custom { id: name } => {
                 Rc::new(agent_servers::CustomAgentServer::new(name.clone()))
             }
@@ -615,10 +605,40 @@ pub(crate) fn humanize_token_count(count: u64) -> String {
     }
 }
 
+/// The terminal's context menu offers "Add to Agent Thread" only while the agent is enabled.
+fn sync_terminal_panel_agent_enabled(workspace: &gpui::Entity<Workspace>, cx: &mut App) {
+    let workspace_weak = workspace.downgrade();
+    cx.observe_global::<SettingsStore>(move |cx| {
+        let Some(workspace) = workspace_weak.upgrade() else {
+            return;
+        };
+        let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
+            return;
+        };
+        let enabled = AgentSettings::get_global(cx).enabled(cx);
+        terminal_panel.update(cx, |terminal_panel, _| {
+            terminal_panel.set_assistant_enabled(enabled)
+        });
+    })
+    .detach();
+
+    cx.observe(workspace, |workspace, cx| {
+        let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
+            return;
+        };
+        let enabled = AgentSettings::get_global(cx).enabled(cx);
+        if terminal_panel.read(cx).assistant_enabled() != enabled {
+            terminal_panel.update(cx, |terminal_panel, _| {
+                terminal_panel.set_assistant_enabled(enabled)
+            });
+        }
+    })
+    .detach();
+}
+
 /// Initializes the `agent` crate.
 pub fn init(
     fs: Arc<dyn Fs>,
-    prompt_builder: Arc<PromptBuilder>,
     language_registry: Arc<LanguageRegistry>,
     is_new_install: bool,
     is_eval: bool,
@@ -656,9 +676,12 @@ pub fn init(
     context_server_configuration::init(language_registry, fs.clone(), cx);
     thread_metadata_store::init(cx);
     terminal_thread_metadata_store::init(cx);
-
-    inline_assistant::init(fs.clone(), prompt_builder.clone(), cx);
-    terminal_inline_assistant::init(fs.clone(), prompt_builder, cx);
+    cx.observe_new(|_workspace: &mut Workspace, window, cx| {
+        if window.is_some() {
+            sync_terminal_panel_agent_enabled(&cx.entity(), cx);
+        }
+    })
+    .detach();
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(
             move |workspace: &mut Workspace,
@@ -871,13 +894,6 @@ fn update_command_palette_filter(cx: &mut App) {
                     filter.show_namespace("copilot");
                     filter.show_action_types(edit_prediction_actions.iter());
                 }
-                EditPredictionProvider::Codestral
-                | EditPredictionProvider::OpenAiCompatibleApi
-                | EditPredictionProvider::Mercury => {
-                    filter.show_namespace("edit_prediction");
-                    filter.hide_namespace("copilot");
-                    filter.show_action_types(edit_prediction_actions.iter());
-                }
             }
 
             filter.show_namespace("multi_workspace");
@@ -932,32 +948,16 @@ fn update_active_language_model_from_settings(cx: &mut App) {
         .is_none();
 
     let default = settings.default_model.as_ref().map(to_selected_model);
-    let inline_assistant = settings
-        .inline_assistant_model
-        .as_ref()
-        .map(to_selected_model);
-    let commit_message = settings
-        .commit_message_model
-        .as_ref()
-        .map(to_selected_model);
     let thread_summary = settings
         .thread_summary_model
         .as_ref()
         .map(to_selected_model);
     let compaction = settings.compaction_model.as_ref().map(to_selected_model);
-    let inline_alternatives = settings
-        .inline_alternatives
-        .iter()
-        .map(to_selected_model)
-        .collect::<Vec<_>>();
 
     LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
         registry.select_default_model(default.as_ref(), cx);
-        registry.select_inline_assistant_model(inline_assistant.as_ref(), cx);
-        registry.select_commit_message_model(commit_message.as_ref(), cx);
         registry.select_thread_summary_model(thread_summary.as_ref(), cx);
         registry.select_compaction_model(compaction.as_ref(), cx);
-        registry.select_inline_alternative_models(inline_alternatives, cx);
         registry.set_should_use_fallback(should_use_fallback);
     });
 }
@@ -1021,7 +1021,6 @@ mod tests {
             let registry = LanguageModelRegistry::read_global(cx);
             assert_eq!(registry.default_model().unwrap().id(), claude.id());
             assert_eq!(registry.default_fast_model(cx).unwrap().id(), claude.id());
-            assert_eq!(registry.commit_message_model(cx).unwrap().id(), claude.id());
         });
         cx.run_until_parked();
 
@@ -1044,9 +1043,7 @@ mod tests {
             assert!(luna_only.default_fast_model(cx).is_some());
             assert!(registry.default_model().is_none());
             assert!(registry.default_fast_model(cx).is_none());
-            assert!(registry.commit_message_model(cx).is_none());
             assert!(registry.thread_summary_model(cx).is_none());
-            assert!(registry.inline_assistant_model().is_none());
             assert_eq!(
                 AgentSettings::get_global(cx)
                     .default_model
@@ -1065,7 +1062,7 @@ mod tests {
                 store.update_user_settings(cx, |settings| {
                     let agent = settings.agent.get_or_insert_default();
                     agent.default_model = Some(selection("hosted", "gpt-6-luna"));
-                    agent.commit_message_model = Some(selection("hosted", "claude-opus-4-6"));
+                    agent.thread_summary_model = Some(selection("hosted", "claude-opus-4-6"));
                 });
             });
         });
@@ -1074,7 +1071,6 @@ mod tests {
             let registry = LanguageModelRegistry::read_global(cx);
             assert_eq!(registry.default_model().unwrap().id(), luna.id());
             assert_eq!(registry.default_fast_model(cx).unwrap().id(), luna.id());
-            assert_eq!(registry.commit_message_model(cx).unwrap().id(), luna.id());
             assert_eq!(registry.thread_summary_model(cx).unwrap().id(), luna.id());
         });
 
@@ -1084,7 +1080,7 @@ mod tests {
                 store.update_user_settings(cx, |settings| {
                     let agent = settings.agent.get_or_insert_default();
                     agent.default_model = Some(selection("personal", "personal-model"));
-                    agent.commit_message_model = Some(selection("personal", "personal-model"));
+                    agent.thread_summary_model = Some(selection("personal", "personal-model"));
                 });
             });
             LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
@@ -1099,7 +1095,7 @@ mod tests {
                 personal.id()
             );
             assert_eq!(
-                registry.commit_message_model(cx).unwrap().provider_id(),
+                registry.thread_summary_model(cx).unwrap().provider_id(),
                 personal.id()
             );
         });
@@ -1127,14 +1123,8 @@ mod tests {
             max_content_width: Some(px(850.)),
             default_model: None,
             subagent_model: None,
-            inline_assistant_model: None,
-            inline_assistant_use_streaming_tools: false,
-            commit_message_model: None,
-            commit_message_include_project_rules: true,
-            commit_message_instructions: None,
             thread_summary_model: None,
             compaction_model: None,
-            inline_alternatives: vec![],
             favorite_models: vec![],
             default_profile: AgentProfileId::default(),
             profiles: Default::default(),

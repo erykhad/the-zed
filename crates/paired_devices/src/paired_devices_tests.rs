@@ -2670,6 +2670,23 @@ impl ThreadsHost {
         cx.update(|cx| HostThreads::global(cx).read(cx).held_projects().count())
     }
 
+    /// The agent running the Thread that `session/new` answered with.
+    fn agent_of(
+        &self,
+        response: &acp::NewSessionResponse,
+        cx: &mut TestAppContext,
+    ) -> Option<AgentId> {
+        cx.update(|cx| {
+            ThreadMetadataStore::global(cx)
+                .read(cx)
+                .entries()
+                .find(|metadata| {
+                    metadata.thread_id.to_key_string() == response.session_id.0.as_ref()
+                })
+                .map(|metadata| metadata.agent_id.clone())
+        })
+    }
+
     fn metadata(&self, thread_id: ThreadId, cx: &mut TestAppContext) -> Option<ThreadMetadata> {
         cx.update(|cx| {
             ThreadMetadataStore::global(cx)
@@ -3020,6 +3037,78 @@ async fn test_new_thread_rejects_unknown_projects_and_agents(cx: &mut TestAppCon
         .await
         .expect("a plain ACP client can name a local Project by its folder");
     assert_eq!(threads_host.held_projects(cx), 1);
+}
+
+#[gpui::test]
+async fn test_new_thread_without_an_agent_uses_the_agent_new_threads_use_in_zed(
+    cx: &mut TestAppContext,
+) {
+    let threads_host = ThreadsHost::new(
+        "test_new_thread_without_an_agent_uses_the_agent_new_threads_use_in_zed",
+        cx,
+    )
+    .await;
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &[path!("/project")],
+            &[path!("/project")],
+            None,
+        )],
+        cx,
+    );
+    threads_host.host.update(cx, |host, cx| {
+        host.threads().update(cx, |threads, _| {
+            threads.set_agent_servers(Rc::new(|agent, _| {
+                let connection = StubAgentConnection::new().with_agent_id(agent.id());
+                Ok(
+                    Rc::new(StubAgentServer::new(connection).with_connection_agent_id())
+                        as Rc<dyn AgentServer>,
+                )
+            }));
+        });
+    });
+    let device = threads_host.connect_device(cx).await;
+    let request = || {
+        new_session_request(
+            path!("/project"),
+            Some(&local_project_id(&[path!("/project")])),
+            None,
+        )
+    };
+
+    let first_configured = device
+        .request(request())
+        .await
+        .expect("the Host should start a Thread with the first configured agent");
+    assert_eq!(
+        threads_host.agent_of(&first_configured, cx),
+        Some(AgentId::new("claude-acp")),
+        "without a last-used agent, the first agent in `agent_servers` by ID should run the Thread"
+    );
+
+    agent_ui::test_support::set_last_used_agent(AgentId::new("stub"), cx).await;
+    let last_used = device
+        .request(request())
+        .await
+        .expect("the Host should start a Thread with the last-used agent");
+    assert_eq!(
+        threads_host.agent_of(&last_used, cx),
+        Some(AgentId::new("stub")),
+        "the agent used last should run the Thread"
+    );
+
+    agent_ui::test_support::set_last_used_agent(AgentId::new("uninstalled-agent"), cx).await;
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| settings.agent_servers = None);
+        });
+    });
+    let no_agent = device
+        .request(request())
+        .await
+        .expect_err("there's no agent to start the Thread with");
+    assert_eq!(no_agent.code, ErrorCode::INVALID_PARAMS);
 }
 
 #[gpui::test]
@@ -3579,7 +3668,7 @@ async fn test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes(
         host.threads().update(cx, |threads, _| {
             threads.set_agent_servers(Rc::new(|agent, cx| {
                 let fs = AppState::global(cx).fs.clone();
-                Ok(agent.server(fs, agent::ThreadStore::global(cx)))
+                Ok(agent.server(fs, cx))
             }));
         });
     });
@@ -3602,7 +3691,7 @@ async fn test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes(
         .request(new_session_request(
             path!("/project"),
             Some(&local_project_id(&[path!("/project")])),
-            None,
+            Some(agent::ZED_AGENT_ID.as_ref()),
         ))
         .await
         .expect("the Host should start a Thread with Zed's agent");

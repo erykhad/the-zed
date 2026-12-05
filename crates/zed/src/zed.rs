@@ -69,10 +69,10 @@ use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
 use rope::Rope;
 use search::project_search::ProjectSearchBar;
 use settings::{
-    BaseKeymap, DEFAULT_KEYMAP_PATH, DefaultOpenBehavior, InvalidSettingsError, KeybindSource,
-    KeymapFile, KeymapFileLoadResult, MigrationStatus, SPECIFIC_OVERRIDES_KEYMAP_PATH, Settings,
-    SettingsFile, SettingsStore, VIM_KEYMAP_PATH, initial_local_debug_tasks_content,
-    initial_project_settings_content, initial_tasks_content, update_settings_file,
+    DEFAULT_KEYMAP_PATH, DefaultOpenBehavior, InvalidSettingsError, KeybindSource, KeymapFile,
+    KeymapFileLoadResult, MigrationStatus, SPECIFIC_OVERRIDES_KEYMAP_PATH, Settings, SettingsFile,
+    SettingsStore, initial_local_debug_tasks_content, initial_project_settings_content,
+    initial_tasks_content, update_settings_file,
 };
 use sidebar::Sidebar;
 #[cfg(debug_assertions)]
@@ -92,7 +92,6 @@ use util::markdown::MarkdownString;
 use util::rel_path::RelPath;
 use util::{ResultExt, asset_str, maybe};
 use uuid::Uuid;
-use vim_mode_setting::VimModeSetting;
 use workspace::notifications::{NotificationId, dismiss_app_notification, show_app_notification};
 
 use workspace::{
@@ -557,7 +556,6 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|_| language_selector::ActiveBufferLanguage::new(workspace));
         let active_toolchain_language =
             cx.new(|cx| toolchain_selector::ActiveToolchain::new(workspace, window, cx));
-        let vim_mode_indicator = cx.new(|cx| vim::ModeIndicator::new(window, cx));
         let pending_keystrokes_indicator =
             cx.new(|cx| which_key::PendingKeystrokesIndicator::new(window, cx));
         let image_info = cx.new(|_cx| ImageInfo::new(workspace));
@@ -596,8 +594,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_right_item(cursor_position, window, cx);
             status_bar.add_right_item(image_info, window, cx);
             status_bar.add_right_item(claude_usage_indicator, window, cx);
-            // Keep these last so they stay leftmost and can change without moving the other items.
-            status_bar.add_right_item(vim_mode_indicator, window, cx);
+            // Keep this last so it stays leftmost and can change without moving the other items.
             status_bar.add_right_item(pending_keystrokes_indicator, window, cx);
         });
 
@@ -846,8 +843,7 @@ async fn initialize_agent_panel(
             workspace
                 .register_action(agent_ui::AgentPanel::toggle_focus)
                 .register_action(agent_ui::AgentPanel::focus)
-                .register_action(agent_ui::AgentPanel::toggle)
-                .register_action(agent_ui::InlineAssistant::inline_assist);
+                .register_action(agent_ui::AgentPanel::toggle);
         }
     })?;
 
@@ -2061,34 +2057,17 @@ pub fn handle_keymap_file_changes(
     user_keymap_watcher: gpui::Task<()>,
     cx: &mut App,
 ) {
-    let (base_keymap_tx, mut base_keymap_rx) = mpsc::unbounded();
+    let (disable_ai_tx, mut disable_ai_rx) = mpsc::unbounded();
     let (keyboard_layout_tx, mut keyboard_layout_rx) = mpsc::unbounded();
-    let mut old_base_keymap = *BaseKeymap::get_global(cx);
-    let mut old_vim_enabled = VimModeSetting::get_global(cx).0;
-    let mut old_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
     let mut old_disable_ai = DisableAiSettings::get_global(cx).disable_ai;
 
     cx.observe_global::<SettingsStore>(move |cx| {
-        let new_base_keymap = *BaseKeymap::get_global(cx);
-        let new_vim_enabled = VimModeSetting::get_global(cx).0;
-        let new_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
         let new_disable_ai = DisableAiSettings::get_global(cx).disable_ai;
 
         if new_disable_ai != old_disable_ai {
-            reload_menus(cx);
-        }
-
-        if new_base_keymap != old_base_keymap
-            || new_vim_enabled != old_vim_enabled
-            || new_helix_enabled != old_helix_enabled
-            || new_disable_ai != old_disable_ai
-        {
-            old_base_keymap = new_base_keymap;
-            old_vim_enabled = new_vim_enabled;
-            old_helix_enabled = new_helix_enabled;
             old_disable_ai = new_disable_ai;
-
-            base_keymap_tx.unbounded_send(()).unwrap();
+            reload_menus(cx);
+            disable_ai_tx.unbounded_send(()).unwrap();
         }
     })
     .detach();
@@ -2130,7 +2109,7 @@ pub fn handle_keymap_file_changes(
         let mut migrating_in_memory = false;
         loop {
             select_biased! {
-                _ = base_keymap_rx.next() => {},
+                _ = disable_ai_rx.next() => {},
                 _ = keyboard_layout_rx.next() => {},
                 content = user_keymap_file_rx.next() => {
                     if let Some(content) = content {
@@ -2273,29 +2252,10 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
 }
 
 pub fn load_default_keymap(cx: &mut App) {
-    let base_keymap = *BaseKeymap::get_global(cx);
-    if base_keymap == BaseKeymap::None {
-        return;
-    }
-
     cx.bind_keys(filter_disabled_ai_bindings(
         KeymapFile::load_asset(DEFAULT_KEYMAP_PATH, Some(KeybindSource::Default), cx).unwrap(),
         cx,
     ));
-
-    if let Some(asset_path) = base_keymap.asset_path() {
-        cx.bind_keys(filter_disabled_ai_bindings(
-            KeymapFile::load_asset(asset_path, Some(KeybindSource::Base), cx).unwrap(),
-            cx,
-        ));
-    }
-
-    if VimModeSetting::get_global(cx).0 || vim_mode_setting::HelixModeSetting::get_global(cx).0 {
-        cx.bind_keys(filter_disabled_ai_bindings(
-            KeymapFile::load_asset(VIM_KEYMAP_PATH, Some(KeybindSource::Vim), cx).unwrap(),
-            cx,
-        ));
-    }
 
     cx.bind_keys(
         KeymapFile::load_asset(
@@ -2317,7 +2277,6 @@ const AI_ACTION_NAMESPACES: &[&str] = &[
     "agent::",
     "assistant::",
     "edit_prediction::",
-    "inline_assistant::",
     "zeta::",
 ];
 
@@ -2818,7 +2777,6 @@ mod tests {
     use node_runtime::NodeRuntime;
     use pretty_assertions::{assert_eq, assert_ne};
     use project::{Project, ProjectPath};
-    use prompt_store::PromptBuilder;
     use remote::RemoteClient;
     use remote_server::{HeadlessAppState, HeadlessProject};
     use semver::Version;
@@ -5819,144 +5777,8 @@ mod tests {
 
     actions!(test_only, [ActionA, ActionB]);
 
-    /// The actions the emacs keymap resolves for `keystroke` in `context`.
-    fn emacs_bindings_for(keystroke: &str, context: &str, cx: &mut TestAppContext) -> Vec<String> {
-        base_keymap_bindings_for(
-            "keymaps/default-linux.json",
-            "keymaps/linux/emacs.json",
-            keystroke,
-            context,
-            cx,
-        )
-    }
-
-    /// The actions `base_keymap`, layered over `default_keymap`, resolves for `keystroke` in
-    /// `context_stack`, which lists contexts outermost first, separated by ` > `.
-    fn base_keymap_bindings_for(
-        default_keymap: &str,
-        base_keymap: &str,
-        keystroke: &str,
-        context_stack: &str,
-        cx: &mut TestAppContext,
-    ) -> Vec<String> {
-        cx.update(|cx| {
-            let mut bindings =
-                settings::KeymapFile::load_asset_allow_partial_failure(default_keymap, cx).unwrap();
-            for binding in &mut bindings {
-                binding.set_meta(settings::KeybindSource::Default.meta());
-            }
-            let mut base_bindings =
-                settings::KeymapFile::load_asset_allow_partial_failure(base_keymap, cx).unwrap();
-            for binding in &mut base_bindings {
-                binding.set_meta(settings::KeybindSource::Base.meta());
-            }
-            bindings.extend(base_bindings);
-
-            let contexts = context_stack
-                .split(" > ")
-                .map(|context| gpui::KeyContext::parse(context).unwrap())
-                .collect::<Vec<_>>();
-            gpui::Keymap::new(bindings)
-                .bindings_for_input(
-                    &[gpui::Keystroke::parse_with_os(keystroke, cx.platform_info().os).unwrap()],
-                    &contexts,
-                )
-                .0
-                .iter()
-                .map(|binding| binding.action().name().to_string())
-                .collect()
-        })
-    }
-
-    /// `editor::MoveDown` and `editor::MoveUp` propagate when the cursor doesn't move, which at the
-    /// ends of a buffer let `ctrl-n` and `ctrl-p` fall through to the default bindings and open a
-    /// new file / the file finder.
-    #[gpui::test]
-    fn test_emacs_cursor_keys_do_not_fall_back_to_default_bindings(cx: &mut TestAppContext) {
-        init_keymap_test(cx);
-
-        let ctrl_n = emacs_bindings_for("ctrl-n", "Workspace Editor", cx);
-        assert!(
-            ctrl_n.contains(&"editor::MoveDown".to_string()),
-            "ctrl-n should still move down, got {ctrl_n:?}"
-        );
-        assert!(
-            !ctrl_n.contains(&"workspace::NewFile".to_string()),
-            "ctrl-n should not fall through to workspace::NewFile, got {ctrl_n:?}"
-        );
-
-        let ctrl_p = emacs_bindings_for("ctrl-p", "Workspace Editor", cx);
-        assert!(
-            ctrl_p.contains(&"editor::MoveUp".to_string()),
-            "ctrl-p should still move up, got {ctrl_p:?}"
-        );
-        assert!(
-            !ctrl_p.contains(&"file_finder::Toggle".to_string()),
-            "ctrl-p should not fall through to file_finder::Toggle, got {ctrl_p:?}"
-        );
-    }
-
-    /// The unbind above only targets `workspace::NewFile` / `file_finder::Toggle`, so the narrower
-    /// `ctrl-n` and `ctrl-p` bindings still win where they apply.
-    #[gpui::test]
-    fn test_emacs_cursor_keys_keep_narrower_bindings(cx: &mut TestAppContext) {
-        init_keymap_test(cx);
-
-        let completions = "Workspace Editor showing_completions";
-        assert_eq!(
-            emacs_bindings_for("ctrl-n", completions, cx).first(),
-            Some(&"editor::ContextMenuNext".to_string())
-        );
-        assert_eq!(
-            emacs_bindings_for("ctrl-p", completions, cx).first(),
-            Some(&"editor::ContextMenuPrevious".to_string())
-        );
-
-        let selection_mode = "Workspace Editor selection_mode";
-        assert_eq!(
-            emacs_bindings_for("ctrl-n", selection_mode, cx).first(),
-            Some(&"editor::SelectDown".to_string())
-        );
-        assert_eq!(
-            emacs_bindings_for("ctrl-p", selection_mode, cx).first(),
-            Some(&"editor::SelectUp".to_string())
-        );
-    }
-
-    /// The jetbrains keymap's `"shift-escape": null` has no context, so it matches at the focused
-    /// element and hides any binding that only matches an ancestor, such as the panel around a
-    /// focused child.
-    #[gpui::test]
-    fn test_jetbrains_shift_escape_closes_active_dock(cx: &mut TestAppContext) {
-        init_keymap_test(cx);
-
-        for (default_keymap, jetbrains_keymap) in [
-            ("keymaps/default-linux.json", "keymaps/linux/jetbrains.json"),
-            ("keymaps/default-macos.json", "keymaps/macos/jetbrains.json"),
-        ] {
-            for context_stack in [
-                "Workspace > Dock > ProjectPanel",
-                "Workspace > Dock > GitPanel",
-                "Workspace > Dock > GitPanel CommitEditor > Editor",
-                "Workspace > Dock > DebugPanel > DebugSessionItem > Pane > DebugConsole > Editor",
-                "Workspace > Dock > DebugPanel > DebugSessionItem > Pane > VariableList",
-            ] {
-                let bindings = base_keymap_bindings_for(
-                    default_keymap,
-                    jetbrains_keymap,
-                    "shift-escape",
-                    context_stack,
-                    cx,
-                );
-                assert_eq!(
-                    bindings,
-                    ["workspace::CloseActiveDock"],
-                    "{jetbrains_keymap} in {context_stack}"
-                );
-            }
-        }
-    }
-
+    /// The Zed keymap is always the base: a leftover `base_keymap` setting loads no other keymap,
+    /// and user bindings layer over the Zed defaults.
     #[gpui::test]
     async fn test_base_keymap(cx: &mut gpui::TestAppContext) {
         let executor = cx.executor();
@@ -5968,23 +5790,19 @@ mod tests {
             .read_with(cx, |mw, _| mw.workspace().clone())
             .unwrap();
 
-        // From the Atom keymap
-        use workspace::ActivatePreviousPane;
-        // From the JetBrains keymap
-        use workspace::ActivatePreviousItem;
-        // From the VSCode keymap
-        use debugger_ui::Start;
+        // Bound to `ctrl-shift-m` / `cmd-shift-m` by the Zed keymap, and to `alt-6` / `cmd-6` by
+        // upstream's JetBrains keymap.
+        use diagnostics::Deploy;
 
         app_state
             .fs
             .save(
                 paths::settings_file(),
-                &r#"{"base_keymap": "Atom"}"#.into(),
+                &r#"{"base_keymap": "JetBrains"}"#.into(),
                 Default::default(),
             )
             .await
             .unwrap();
-
         app_state
             .fs
             .save(
@@ -6009,22 +5827,22 @@ mod tests {
                 workspace.update(cx, |workspace, cx| {
                     workspace.register_action(|_, _: &ActionA, _window, _cx| {});
                     workspace.register_action(|_, _: &ActionB, _window, _cx| {});
-                    workspace.register_action(|_, _: &ActivatePreviousPane, _window, _cx| {});
-                    workspace.register_action(|_, _: &ActivatePreviousItem, _window, _cx| {});
+                    workspace.register_action(|_, _: &Deploy, _window, _cx| {});
                     cx.notify();
                 });
             })
             .unwrap();
         executor.run_until_parked();
-        // Test loading the keymap base at all
+
         assert_key_bindings_for(
             window.into(),
             cx,
-            vec![("backspace", &ActionA), ("k", &ActivatePreviousPane)],
+            vec![("backspace", &ActionA), ("m", &Deploy)],
             line!(),
         );
+        assert_no_key_binding_for(window.into(), cx, "6", &Deploy, line!());
 
-        // Test modifying the users keymap, while retaining the base keymap
+        // Modifying the user keymap keeps the Zed keymap underneath.
         app_state
             .fs
             .save(
@@ -6034,68 +5852,15 @@ mod tests {
             )
             .await
             .unwrap();
-
         executor.run_until_parked();
 
         assert_key_bindings_for(
             window.into(),
             cx,
-            vec![("backspace", &ActionB), ("k", &ActivatePreviousPane)],
+            vec![("backspace", &ActionB), ("m", &Deploy)],
             line!(),
         );
-
-        // Test modifying the base, while retaining the users keymap
-        app_state
-            .fs
-            .save(
-                paths::settings_file(),
-                &r#"{"base_keymap": "JetBrains"}"#.into(),
-                Default::default(),
-            )
-            .await
-            .unwrap();
-
-        executor.run_until_parked();
-
-        assert_key_bindings_for(
-            window.into(),
-            cx,
-            vec![
-                ("backspace", &ActionB),
-                ("{", &ActivatePreviousItem::default()),
-            ],
-            line!(),
-        );
-
-        // Test the VSCode keymap overlay
-        app_state
-            .fs
-            .save(
-                paths::settings_file(),
-                &r#"{"base_keymap": "VSCode"}"#.into(),
-                Default::default(),
-            )
-            .await
-            .unwrap();
-
-        executor.run_until_parked();
-
-        window
-            .update(cx, |_, _, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.register_action(|_, _: &Start, _window, _cx| {});
-                    cx.notify();
-                });
-            })
-            .unwrap();
-        executor.run_until_parked();
-
-        assert_key_bindings_for(
-            window.into(),
-            cx,
-            vec![("backspace", &ActionB), ("f5", &Start)],
-            line!(),
-        );
+        assert_no_key_binding_for(window.into(), cx, "6", &Deploy, line!());
     }
 
     #[gpui::test]
@@ -6109,9 +5874,6 @@ mod tests {
             .read_with(cx, |mw, _| mw.workspace().clone())
             .unwrap();
 
-        // From the Atom keymap
-        use workspace::ActivatePreviousPane;
-        // From the JetBrains keymap
         use diagnostics::Deploy;
 
         window
@@ -6127,15 +5889,6 @@ mod tests {
         app_state
             .fs
             .save(
-                paths::settings_file(),
-                &r#"{"base_keymap": "Atom"}"#.into(),
-                Default::default(),
-            )
-            .await
-            .unwrap();
-        app_state
-            .fs
-            .save(
                 "/keymap.json".as_ref(),
                 &r#"[{"bindings": {"backspace": "test_only::ActionA"}}]"#.into(),
                 Default::default(),
@@ -6155,17 +5908,14 @@ mod tests {
         });
 
         cx.background_executor.run_until_parked();
-
-        cx.background_executor.run_until_parked();
-        // Test loading the keymap base at all
         assert_key_bindings_for(
             window.into(),
             cx,
-            vec![("backspace", &ActionA), ("k", &ActivatePreviousPane)],
+            vec![("backspace", &ActionA), ("m", &Deploy)],
             line!(),
         );
 
-        // Test disabling the key binding for the base keymap
+        // Disabling the user's binding keeps the Zed keymap's bindings.
         app_state
             .fs
             .save(
@@ -6178,27 +5928,8 @@ mod tests {
 
         cx.background_executor.run_until_parked();
 
-        assert_key_bindings_for(
-            window.into(),
-            cx,
-            vec![("k", &ActivatePreviousPane)],
-            line!(),
-        );
-
-        // Test modifying the base, while retaining the users keymap
-        app_state
-            .fs
-            .save(
-                paths::settings_file(),
-                &r#"{"base_keymap": "JetBrains"}"#.into(),
-                Default::default(),
-            )
-            .await
-            .unwrap();
-
-        cx.background_executor.run_until_parked();
-
-        assert_key_bindings_for(window.into(), cx, vec![("6", &Deploy)], line!());
+        assert_no_key_binding_for(window.into(), cx, "backspace", &ActionA, line!());
+        assert_key_bindings_for(window.into(), cx, vec![("m", &Deploy)], line!());
     }
 
     #[gpui::test]
@@ -6258,7 +5989,6 @@ mod tests {
                 "assistant2",
                 "auto_update",
                 "branch_picker",
-                "bedrock",
                 "branches",
                 "buffer_search",
                 "call_hierarchy",
@@ -6331,7 +6061,6 @@ mod tests {
                 "toast",
                 "toolchain",
                 "variable_list",
-                "vim",
                 "which_key",
                 "window",
                 "workspace",
@@ -6527,17 +6256,8 @@ mod tests {
             project_panel::init(cx);
             outline_panel::init(cx);
             terminal_view::init(cx);
-            let credentials_provider = zed_credentials_provider::global(cx);
-            copilot_chat::init(
-                app_state.client.http_client(),
-                credentials_provider,
-                copilot_chat::CopilotChatConfiguration::default(),
-                cx,
-            );
             image_viewer::init(cx);
             language_model::init(cx);
-            language_models::init(app_state.client.clone(), cx);
-            let prompt_builder = PromptBuilder::load(app_state.fs.clone(), false, cx);
             project::AgentRegistryStore::init_global(
                 cx,
                 app_state.fs.clone(),
@@ -6545,7 +6265,6 @@ mod tests {
             );
             agent_ui::init(
                 app_state.fs.clone(),
-                prompt_builder,
                 app_state.languages.clone(),
                 true,
                 false,
@@ -6575,6 +6294,27 @@ mod tests {
     }
 
     #[track_caller]
+    fn assert_no_key_binding_for(
+        window: AnyWindowHandle,
+        cx: &TestAppContext,
+        key: &str,
+        action: &dyn Action,
+        line: u32,
+    ) {
+        let bindings = cx
+            .update(|cx| window.update(cx, |_, window, _| window.bindings_for_action(action)))
+            .unwrap();
+        assert!(
+            !bindings
+                .into_iter()
+                .any(|binding| binding.keystrokes().iter().any(|k| k.key() == key)),
+            "On {} {} should not be bound to {}",
+            line,
+            action.name(),
+            key
+        );
+    }
+
     fn assert_key_bindings_for(
         window: AnyWindowHandle,
         cx: &TestAppContext,
@@ -6857,11 +6597,7 @@ mod tests {
         });
 
         // User-defined bindings to AI actions should also be filtered.
-        let user_binding = KeyBinding::new(
-            "ctrl-enter",
-            zed_actions::assistant::InlineAssist { prompt: None },
-            None,
-        );
+        let user_binding = KeyBinding::new("ctrl-enter", zed_actions::assistant::ToggleFocus, None);
         cx.update(|cx| reload_keymaps(cx, vec![user_binding]));
         cx.update(|cx| {
             let keymap = cx.key_bindings();
