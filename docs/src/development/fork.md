@@ -28,8 +28,9 @@ ADRs 0001 to 0003 record how Paired Devices work.
 | Upstream automation | Zed's CI, release, deployment and community workflows, and tooling used only by them                                      | None                                                                                                  |
 | Built-in LLM providers | Model providers configured in Zed (API keys, subscriptions, gateways and local models), the LLM Providers settings page, the AI onboarding card, the `language_models` setting, and passing a Google AI key stored by Zed to Gemini CLI | `language_models`, `ai_onboarding`, `aws_http_client`, `bedrock`, `deepseek`, `google_ai`, `llama_cpp`, `lmstudio`, `mistral`, `ollama`, `open_router`, `openai_subscribed`, `opencode`, `x_ai`, `x_ai_subscribed` |
 | Copilot Chat | Copilot Chat as a model provider and its sign-in mode. Copilot sign-in for edit predictions stays | `copilot_chat`, `anthropic` |
+| Other edit prediction providers | Codestral, Mercury and the OpenAI-compatible provider, with their settings, API keys, prompt formats, the edit history and context they sent, and the edit prediction context view | `codestral`, `open_ai`, `zeta_prompt`, `edit_prediction_context` |
 
-Edit prediction still works with GitHub Copilot, Codestral, Mercury and any OpenAI-compatible server (`edit_predictions.provider`).
+Edit prediction works with GitHub Copilot only (`edit_predictions.provider` is `copilot` or `none`).
 
 MCP servers that use OAuth register through Dynamic Client Registration, or a `client_id` pre-registered in settings. Upstream Zed also identifies itself with a client metadata document hosted on zed.dev; the fork doesn't, so authorization servers that support only that method need a pre-registered `client_id`.
 

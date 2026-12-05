@@ -1,6 +1,6 @@
 ---
-title: AI Code Completion in Zed - Copilot, Codestral, Mercury Coder
-description: Set up AI code completions in Zed with GitHub Copilot, Codestral, Mercury Coder, or a local server. Multi-line predictions as you type.
+title: AI Code Completion in Zed - GitHub Copilot
+description: Set up AI code completions in Zed with GitHub Copilot. Multi-line predictions as you type.
 ---
 
 # Edit Prediction
@@ -8,7 +8,7 @@ description: Set up AI code completions in Zed with GitHub Copilot, Codestral, M
 Edit Prediction is how Zed's AI code completions work: an LLM predicts the code you want to write.
 As you type, Zed requests predictions from the edit prediction provider, which returns individual or multi-line suggestions you accept by pressing `tab`.
 
-The default provider is [GitHub Copilot](#github-copilot). You can also use [other providers](#other-providers) like Mercury Coder, Codestral, or a [local or self-hosted model](#local-and-self-hosted-models).
+The provider is [GitHub Copilot](#github-copilot), the only edit prediction provider in this fork.
 
 For privacy and training data details, see
 [AI Privacy](./privacy-and-security.md) and
@@ -16,7 +16,7 @@ For privacy and training data details, see
 
 ## Getting Started {#getting-started}
 
-GitHub Copilot is the default provider. To use it, sign in from the Copilot icon in the status bar, as described in [GitHub Copilot](#github-copilot). To use another provider, see [Configuring Providers](#other-providers).
+GitHub Copilot is the default provider. To use it, sign in from the Copilot icon in the status bar, as described in [GitHub Copilot](#github-copilot).
 
 ## Switching Modes {#switching-modes}
 
@@ -36,8 +36,6 @@ Toggle between them via the `mode` key:
 Or directly via the UI through the status bar menu:
 
 ![Edit Prediction status bar menu, with the modes toggle.](https://zed.dev/img/edit-prediction/status-bar-menu.webp)
-
-> Note that edit prediction modes work with any prediction provider.
 
 ## Default Key Bindings
 
@@ -129,27 +127,17 @@ If you configured edit prediction keybindings before Zed `v0.229.0`, your `keyma
 
 ## Configuring the Prediction Debounce
 
-The prediction debounce controls how long Zed waits after you stop typing before automatically requesting an edit prediction. Configure it in milliseconds under the settings for your selected provider:
+The prediction debounce controls how long Zed waits after you stop typing before automatically requesting an edit prediction. Configure it in milliseconds under the Copilot settings. The default is 75 ms.
 
 ```json [settings]
 {
   "edit_predictions": {
-    "provider": "open_ai_compatible_api",
-    "open_ai_compatible_api": {
+    "copilot": {
       "prediction_debounce": 500
     }
   }
 }
 ```
-
-The default debounce depends on the provider:
-
-| Provider              | Default |
-| --------------------- | ------: |
-| GitHub Copilot        |   75 ms |
-| Codestral             |  150 ms |
-| Mercury               |    0 ms |
-| OpenAI-compatible API |    0 ms |
 
 Set `prediction_debounce` to `0` to disable the additional delay. Normal request throttling can still apply. Explicitly requesting a prediction with {#action editor::ShowEditPrediction} bypasses the configured debounce.
 
@@ -200,7 +188,7 @@ To disable edit predictions for specific directories or files, set this in your 
 
 ### Turning Off Completely
 
-To completely turn off edit prediction across all providers, explicitly set the settings to `none`, like so:
+To completely turn off edit prediction, explicitly set the provider to `none`, like so:
 
 ```json [settings]
 {
@@ -210,11 +198,7 @@ To completely turn off edit prediction across all providers, explicitly set the 
 }
 ```
 
-## Configuring Providers {#other-providers}
-
-Zed supports these edit prediction providers.
-
-### GitHub Copilot {#github-copilot}
+## GitHub Copilot {#github-copilot}
 
 To use GitHub Copilot as your provider, set this in your settings file ([how to edit](../configuring-zed.md#settings-files)):
 
@@ -228,7 +212,7 @@ To use GitHub Copilot as your provider, set this in your settings file ([how to 
 
 To sign in to GitHub Copilot, click on the Copilot icon in the status bar. A popup window appears displaying a device code. Click the copy button to copy the code, then click "Connect to GitHub" to open the GitHub verification page in your browser. Paste the code when prompted. The popup window closes automatically after successful authorization.
 
-#### Using GitHub Copilot Enterprise
+### Using GitHub Copilot Enterprise
 
 If your organization uses GitHub Copilot Enterprise, you can configure Zed to use your enterprise instance by specifying the enterprise URI in your settings file ([how to edit](../configuring-zed.md#settings-files)):
 
@@ -250,114 +234,6 @@ Copilot can provide multiple completion alternatives, and these can be navigated
 
 - {#action editor::NextEditPrediction} ({#kb editor::NextEditPrediction}): To cycle to the next edit prediction
 - {#action editor::PreviousEditPrediction} ({#kb editor::PreviousEditPrediction}): To cycle to the previous edit prediction
-
-### Mercury Coder {#mercury-coder}
-
-To use [Mercury Coder](https://www.inceptionlabs.ai/) by Inception Labs as your provider:
-
-1. Open the Settings Editor ({#kb zed::OpenSettings})
-2. Search for "Edit Predictions" and click **Configure Providers**
-3. Find the Mercury section and enter your API key from the
-   [Inception Labs dashboard](https://platform.inceptionlabs.ai/dashboard/api-keys)
-
-Alternatively, click the edit prediction icon in the status bar and select
-**Configure Providers** from the menu.
-
-After adding your API key, Mercury Coder will appear in the provider dropdown in the status bar menu, where you can select it. You can also set it directly in your settings file:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "provider": "mercury"
-  }
-}
-```
-
-### Codestral {#codestral}
-
-To use Mistral's Codestral as your provider:
-
-1. Open the Settings Editor (`Cmd+,` on macOS, `Ctrl+,` on Linux/Windows)
-2. Search for "Edit Predictions" and click **Configure Providers**
-3. Find the Codestral section and enter your API key from the
-   [Codestral dashboard](https://console.mistral.ai/codestral)
-
-Alternatively, click the edit prediction icon in the status bar and select
-**Configure Providers** from the menu.
-
-After adding your API key, Codestral will appear in the provider dropdown in the status bar menu, where you can select it. You can also set it directly in your settings file:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "provider": "codestral"
-  }
-}
-```
-
-### Local and self-hosted models
-
-You can use local or self-hosted edit prediction models through any server that implements the OpenAI completion API format. This works with Ollama, vLLM, llama.cpp server, LocalAI, and other compatible servers.
-
-#### Ollama
-
-Ollama serves an OpenAI-compatible completions endpoint. Set `open_ai_compatible_api` as your provider and point it at Ollama:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "provider": "open_ai_compatible_api",
-    "open_ai_compatible_api": {
-      "api_url": "http://localhost:11434/v1/completions",
-      "model": "qwen2.5-coder:7b-base",
-      "prompt_format": "infer",
-      "max_output_tokens": 512
-    }
-  }
-}
-```
-
-#### OpenAI-compatible servers
-
-Set `open_ai_compatible_api` as your provider and configure the API endpoint:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "provider": "open_ai_compatible_api",
-    "open_ai_compatible_api": {
-      "api_url": "http://localhost:8080/v1/completions",
-      "model": "deepseek-coder-6.7b-base",
-      "prompt_format": "deepseek_coder",
-      "max_output_tokens": 512
-    }
-  }
-}
-```
-
-The `prompt_format` setting controls how code context is formatted for the model. Use `"infer"` to detect the format from the model name, or specify one explicitly:
-
-- `code_llama` - CodeLlama format: `<PRE> prefix <SUF> suffix <MID>`
-- `star_coder` - StarCoder format: `<fim_prefix>prefix<fim_suffix>suffix<fim_middle>`
-- `deepseek_coder` - DeepSeek format with special unicode markers
-- `qwen` - Qwen/CodeGemma format: `<|fim_prefix|>prefix<|fim_suffix|>suffix<|fim_middle|>`
-- `code_gemma` - CodeGemma format: `<|fim_prefix|>prefix<|fim_suffix|>suffix<|fim_middle|>`
-- `codestral` - Codestral format: `[SUFFIX]suffix[PREFIX]prefix`
-- `glm` - GLM-4 format with code markers
-- `sweep` - [Sweep Next Edit](https://huggingface.co/sweepai/sweep-next-edit-1.5B/blob/main/run_model.py) rewrite-window format using `<|file_sep|>` file blocks for related files, `original/...`, `current/...`, and `updated/...`.
-- `infer` - Auto-detect from model name (default)
-
-Your OpenAI-compatible server must implement the OpenAI `/v1/completions` endpoint. Edit predictions will send POST requests with this format:
-
-```json
-{
-  "model": "your-model-name",
-  "prompt": "formatted-code-context",
-  "max_tokens": 256,
-  "temperature": 0.2,
-  "stop": ["<|endoftext|>", ...]
-}
-```
 
 ## See also
 
