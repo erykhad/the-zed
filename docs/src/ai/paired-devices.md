@@ -1,22 +1,17 @@
----
-title: Paired Devices
-description: Pair a phone with Zed over your Tailscale tailnet, so that it can reach this computer's agent Threads.
----
-
 # Paired Devices
 
 A Paired Device is a phone, running the mobile app, that you've paired with Zed on this computer. Zed is then the phone's Host: the phone connects to it over your own [Tailscale](https://tailscale.com) tailnet, with no hosted relay or account in between.
 
 > **Note:** Pairing, connecting, revoking, watching, starting and steering Threads, and answering permission prompts work today.
 
-## Before you start {#before-you-start}
+## Before you start
 
 - Install Tailscale on this computer and sign in to your tailnet.
 - Install the mobile app on your phone. It's a separate project from Zed. The phone doesn't need the Tailscale app: Pairing adds it to your tailnet.
 
 Open **Settings → AI → Paired Devices**. The Tailscale section shows whether Tailscale is running and signed in, and this computer's tailnet address. Until it is, and until you've done the one-time setup below, **Pair a Device** is turned off and the page says what's missing.
 
-## Set up Tailscale once {#set-up-tailscale-once}
+## Set up Tailscale once
 
 Pairing puts the phone on your tailnet with a single-use key that Zed creates, and Revoke takes it off again. Zed does both with a Tailscale OAuth client that you create once. The **Tailscale Setup** section of the Paired Devices page walks you through it:
 
@@ -28,9 +23,9 @@ Zed keeps the client's ID and secret in your operating system's credential store
 
 Zed never edits your tailnet policy. It uses the client only to create and delete Pairing keys and to remove revoked phones.
 
-## Pair a device {#pair-a-device}
+## Pair a device
 
-1. Click **Pair a Device** on the Paired Devices page, or run {#action paired_devices::PairDevice} from the command palette.
+1. Click **Pair a Device** on the Paired Devices page, or run `paired devices: pair device` from the command palette.
 2. Scan the QR code with the mobile app.
 3. The dialog closes and Zed shows the phone's name once Pairing succeeds.
 
@@ -40,13 +35,13 @@ The QR code also holds a fresh Tailscale key that adds the phone to your tailnet
 
 You can pair the same phone with several computers. Each computer is its own Host.
 
-## Manage paired devices {#manage-paired-devices}
+## Manage paired devices
 
 The Paired Devices page lists each device with its name, when it was paired, and when it was last connected.
 
 **Revoke** removes a device at once. Zed closes the device's open connection and rejects its later ones, and removes the phone from your tailnet. If Zed can't remove it, it says so; remove the phone in Tailscale's admin console. That happens when the OAuth client was deleted, or when Zed doesn't know which tailnet device the phone is: Zed records the device at Pairing only if it has the tag `tag:zed-paired-device`, so that Revoke never removes one of your other machines. If Zed can't update its list of devices, the device stays paired and Zed says so. To use the phone again, pair it again.
 
-## Watch Threads from the phone {#watch-threads-from-the-phone}
+## Watch Threads from the phone
 
 A Paired Device lists every Thread the threads sidebar knows, in every Project, whether or not the Project has a window open. Archived Threads are left out. Each Thread shows its Project and whether it's running, waiting for permission, idle or failed, and the phone hears about status changes as they happen.
 
@@ -54,7 +49,7 @@ Opening a Thread on the phone shows its whole history, then its messages, tool c
 
 Threads in SSH, WSL and Docker Projects are included. If Zed isn't connected to the remote computer and reconnecting needs a password or passphrase, or a window lost its connection to it, the phone marks the Project unavailable and can't open its Threads. Connect to it from Zed on this computer, then try again.
 
-## Steer and approve from the phone {#steer-and-approve-from-the-phone}
+## Steer and approve from the phone
 
 From a Thread open on the phone, you can:
 
@@ -64,7 +59,7 @@ From a Thread open on the phone, you can:
 
 A permission prompt shows in the agent panel and on every phone with the Thread open, including prompts from the Thread's subagents. The first answer, from any of them, wins, and the prompt disappears from the others. Several phones and the agent panel can show the same Thread at once.
 
-## Start Threads from the phone {#start-threads-from-the-phone}
+## Start Threads from the phone
 
 The phone lists every Project Zed knows: the Projects in **Open Recent**, local and remote, grouped the same way, plus the Projects of your Threads. It also lists the agents you can use: Zed's agent and the external agents configured in your settings.
 
@@ -76,21 +71,21 @@ In a Thread whose Project has no window, Zed's agent can't start a Thread in a n
 
 Starting a Thread in a remote Project needs the same connection as opening one of its Threads: if reconnecting needs a password or passphrase, connect from Zed on this computer first.
 
-## Zed keeps running while a device is paired {#zed-keeps-running-while-a-device-is-paired}
+## Zed keeps running while a device is paired
 
 While at least one device is paired, closing Zed's last window doesn't quit Zed, on any platform. Zed keeps running without windows, so your Threads keep going after you leave your desk. Closing a project window also leaves that project's running Threads running. Reopen the project to see them in the agent panel again.
 
 There's no tray icon. To get a window back, launch Zed again from the Start menu, the Dock, your application launcher or the `zed` command. The new launch opens a window in the Zed that's already running.
 
-Quit ({#action zed::Quit}) still stops Zed and every Thread. With no paired devices, closing the last window quits Zed as usual, which on macOS follows the [`on_last_window_closed`](../reference/all-settings.md#on-last-window-closed) setting. Revoking the last device turns this off again.
+Quit (`zed: quit`) still stops Zed and every Thread. With no paired devices, closing the last window quits Zed as usual, which on macOS follows the [`on_last_window_closed`](../reference/all-settings.md#on-last-window-closed) setting. Revoking the last device turns this off again.
 
-## How Zed listens {#how-zed-listens}
+## How Zed listens
 
 Zed listens only on this computer's Tailscale IPv4 address, so nothing is exposed on your local network or the internet. It listens only while at least one device is paired or the Pair a Device dialog is open. The first time it listens, your operating system's firewall may ask whether to allow Zed. Allow it, or phones can't reach Zed.
 
 Being on your tailnet isn't enough to control Zed: every connection needs the token the phone received at Pairing. Zed stores only a hash of each token. The connection is a plain WebSocket, because Tailscale already encrypts traffic on the tailnet.
 
-## Settings {#settings}
+## Settings
 
 Change the port on the Paired Devices page, or in your settings file:
 
@@ -104,6 +99,6 @@ Change the port on the Paired Devices page, or in your settings file:
 
 Phones remember the port they were paired with, so pair them again after you change it.
 
-## For mobile app developers {#for-mobile-app-developers}
+## For mobile app developers
 
 The QR code, the Pairing request and the API are described in [Paired Devices API](../development/paired-devices-api.md).

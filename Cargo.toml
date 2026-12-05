@@ -42,7 +42,6 @@ members = [
     "crates/debugger_ui",
     "crates/dev_container",
     "crates/diagnostics",
-    "crates/docs_preprocessor",
     "crates/edit_prediction",
     "crates/edit_prediction_types",
     "crates/edit_prediction_ui",
@@ -565,7 +564,6 @@ lru = "0.16"
 lsp-types = { git = "https://github.com/zed-industries/lsp-types", rev = "82d7fc66ebdfabcfeb26ba16bbed9f3d26211fc3" }
 mach2 = "0.6"
 markup5ever_rcdom = "0.39"
-mdbook = { version = "=0.4.40", default-features = false, features = ["search"] }
 merman = { version = "=0.9.3", default-features = false }
 mime = "0.3.17"
 minidumper = "0.11"

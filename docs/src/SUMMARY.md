@@ -188,7 +188,6 @@
 # Reference
 
 - [All Settings](./reference/all-settings.md)
-- [All Actions](./all-actions.md)
 - [CLI Reference](./reference/cli.md)
 
 # Developing Zed
