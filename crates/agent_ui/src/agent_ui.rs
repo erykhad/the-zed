@@ -69,6 +69,7 @@ use crate::agent_configuration::ManageProfilesModal;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
     AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, ThreadTitleRegenerationResult,
+    default_agent,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
 pub use crate::message_editor::MessageEditorEvent;
@@ -954,10 +955,6 @@ fn update_active_language_model_from_settings(cx: &mut App) {
         .is_none();
 
     let default = settings.default_model.as_ref().map(to_selected_model);
-    let commit_message = settings
-        .commit_message_model
-        .as_ref()
-        .map(to_selected_model);
     let thread_summary = settings
         .thread_summary_model
         .as_ref()
@@ -966,7 +963,6 @@ fn update_active_language_model_from_settings(cx: &mut App) {
 
     LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
         registry.select_default_model(default.as_ref(), cx);
-        registry.select_commit_message_model(commit_message.as_ref(), cx);
         registry.select_thread_summary_model(thread_summary.as_ref(), cx);
         registry.select_compaction_model(compaction.as_ref(), cx);
         registry.set_should_use_fallback(should_use_fallback);
@@ -1032,7 +1028,6 @@ mod tests {
             let registry = LanguageModelRegistry::read_global(cx);
             assert_eq!(registry.default_model().unwrap().id(), claude.id());
             assert_eq!(registry.default_fast_model(cx).unwrap().id(), claude.id());
-            assert_eq!(registry.commit_message_model(cx).unwrap().id(), claude.id());
         });
         cx.run_until_parked();
 
@@ -1055,7 +1050,6 @@ mod tests {
             assert!(luna_only.default_fast_model(cx).is_some());
             assert!(registry.default_model().is_none());
             assert!(registry.default_fast_model(cx).is_none());
-            assert!(registry.commit_message_model(cx).is_none());
             assert!(registry.thread_summary_model(cx).is_none());
             assert_eq!(
                 AgentSettings::get_global(cx)
@@ -1075,7 +1069,7 @@ mod tests {
                 store.update_user_settings(cx, |settings| {
                     let agent = settings.agent.get_or_insert_default();
                     agent.default_model = Some(selection("hosted", "gpt-6-luna"));
-                    agent.commit_message_model = Some(selection("hosted", "claude-opus-4-6"));
+                    agent.thread_summary_model = Some(selection("hosted", "claude-opus-4-6"));
                 });
             });
         });
@@ -1084,7 +1078,6 @@ mod tests {
             let registry = LanguageModelRegistry::read_global(cx);
             assert_eq!(registry.default_model().unwrap().id(), luna.id());
             assert_eq!(registry.default_fast_model(cx).unwrap().id(), luna.id());
-            assert_eq!(registry.commit_message_model(cx).unwrap().id(), luna.id());
             assert_eq!(registry.thread_summary_model(cx).unwrap().id(), luna.id());
         });
 
@@ -1094,7 +1087,7 @@ mod tests {
                 store.update_user_settings(cx, |settings| {
                     let agent = settings.agent.get_or_insert_default();
                     agent.default_model = Some(selection("personal", "personal-model"));
-                    agent.commit_message_model = Some(selection("personal", "personal-model"));
+                    agent.thread_summary_model = Some(selection("personal", "personal-model"));
                 });
             });
             LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
@@ -1109,7 +1102,7 @@ mod tests {
                 personal.id()
             );
             assert_eq!(
-                registry.commit_message_model(cx).unwrap().provider_id(),
+                registry.thread_summary_model(cx).unwrap().provider_id(),
                 personal.id()
             );
         });
@@ -1137,9 +1130,6 @@ mod tests {
             max_content_width: Some(px(850.)),
             default_model: None,
             subagent_model: None,
-            commit_message_model: None,
-            commit_message_include_project_rules: true,
-            commit_message_instructions: None,
             thread_summary_model: None,
             compaction_model: None,
             favorite_models: vec![],

@@ -213,9 +213,6 @@ pub struct AgentSettings {
     pub max_content_width: Option<Pixels>,
     pub default_model: Option<LanguageModelSelection>,
     pub subagent_model: Option<LanguageModelSelection>,
-    pub commit_message_model: Option<LanguageModelSelection>,
-    pub commit_message_include_project_rules: bool,
-    pub commit_message_instructions: Option<String>,
     pub thread_summary_model: Option<LanguageModelSelection>,
     pub compaction_model: Option<LanguageModelSelection>,
     pub favorite_models: Vec<LanguageModelSelection>,
@@ -782,11 +779,6 @@ impl Settings for AgentSettings {
             flexible: agent.flexible.unwrap(),
             default_model: Some(agent.default_model.unwrap()),
             subagent_model: agent.subagent_model,
-            commit_message_include_project_rules: agent
-                .commit_message_include_project_rules
-                .unwrap(),
-            commit_message_model: agent.commit_message_model,
-            commit_message_instructions: agent.commit_message_instructions,
             thread_summary_model: agent.thread_summary_model,
             compaction_model: agent.compaction_model,
             favorite_models: agent.favorite_models,

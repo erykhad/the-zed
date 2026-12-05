@@ -6,8 +6,7 @@ description: Understand how Zed handles AI prompts, code context, provider data 
 # AI Privacy
 
 This page explains the privacy and trust boundaries for AI features in Zed,
-including [Zed Agent](./zed-agent.md), [Edit Prediction](./edit-prediction.md), and
-[Git commit generation](../git.md#ai-support-in-git).
+including [Zed Agent](./zed-agent.md) and [Edit Prediction](./edit-prediction.md).
 
 Zed does not retain your prompts or code context. Requests go from your machine
 to the provider, gateway, or local server you configure, and each handles them
