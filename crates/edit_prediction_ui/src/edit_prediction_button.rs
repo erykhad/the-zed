@@ -763,6 +763,7 @@ mod tests {
     use super::*;
     use anyhow::Context as _;
     use gpui::TestAppContext;
+    use settings::RootUserSettings;
 
     #[test]
     fn test_disabled_globs_selection_and_replacement() -> Result<()> {
