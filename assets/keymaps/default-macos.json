@@ -263,15 +263,6 @@
     },
   },
   {
-    "context": "AgentFeedbackMessageEditor > Editor",
-    "use_key_equivalents": true,
-    "bindings": {
-      "escape": "menu::Cancel",
-      "enter": "menu::Confirm",
-      "alt-enter": "editor::Newline",
-    },
-  },
-  {
     "context": "AcpThread > ModeSelector",
     "bindings": {
       "cmd-enter": "menu::Confirm",
@@ -420,18 +411,6 @@
       "enter": "menu::Confirm",
       "tab": "menu::SelectNext",
       "shift-tab": "menu::SelectPrevious",
-    },
-  },
-  {
-    "context": "ThreadHistory",
-    "bindings": {
-      "ctrl--": "pane::GoBack",
-    },
-  },
-  {
-    "context": "ThreadHistory > Editor",
-    "bindings": {
-      "shift-backspace": "agent::RemoveSelectedThread",
     },
   },
   {
@@ -1394,13 +1373,6 @@
     },
   },
   {
-    "context": "OnboardingAiConfigurationModal",
-    "use_key_equivalents": true,
-    "bindings": {
-      "escape": "menu::Cancel",
-    },
-  },
-  {
     "context": "Diagnostics",
     "use_key_equivalents": true,
     "bindings": {
@@ -1511,13 +1483,6 @@
       "cmd-3": ["welcome::OpenRecentProject", 2],
       "cmd-4": ["welcome::OpenRecentProject", 3],
       "cmd-5": ["welcome::OpenRecentProject", 4],
-    },
-  },
-  {
-    "context": "InvalidBuffer",
-    "use_key_equivalents": true,
-    "bindings": {
-      "ctrl-shift-enter": "workspace::OpenWithSystem",
     },
   },
   {

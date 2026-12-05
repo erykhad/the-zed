@@ -6945,8 +6945,6 @@ async fn test_remote_worktree_without_git_emits_root_repo_event_after_first_upda
                 removed_entries: vec![],
                 scan_id: 1,
                 is_last_update: true,
-                updated_repositories: vec![],
-                removed_repositories: vec![],
                 root_repo_common_dir: None,
                 root_repo_is_linked_worktree: false,
             });
@@ -7227,8 +7225,6 @@ async fn test_remote_worktree_with_git_emits_root_repo_event_when_repo_info_arri
                 removed_entries: vec![],
                 scan_id: 1,
                 is_last_update: true,
-                updated_repositories: vec![],
-                removed_repositories: vec![],
                 root_repo_common_dir: Some("/home/user/project/.git".to_string()),
                 root_repo_is_linked_worktree: false,
             });
@@ -7301,8 +7297,6 @@ async fn test_remote_worktree_root_repo_metadata_cleared_only_by_completed_scan(
         removed_entries: vec![],
         scan_id,
         is_last_update,
-        updated_repositories: vec![],
-        removed_repositories: vec![],
         root_repo_common_dir: None,
         root_repo_is_linked_worktree: false,
     };
