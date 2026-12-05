@@ -41,8 +41,7 @@ use command_palette_hooks::CommandPaletteFilter;
 use editor::{Editor, scroll::Autoscroll};
 use fs::Fs;
 use gpui::{
-    Action, App, Context, ImageSource, Resource, SharedString, SharedUri, TaskExt,
-    Window, actions,
+    Action, App, Context, ImageSource, Resource, SharedString, SharedUri, TaskExt, Window, actions,
 };
 use language::{
     LanguageRegistry,
@@ -65,8 +64,7 @@ use workspace::Workspace;
 
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
-    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId,
-    default_agent,
+    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, default_agent,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
 pub use crate::message_editor::MessageEditorEvent;
@@ -592,7 +590,11 @@ pub fn init(
     )));
     cx.observe_new(move |workspace: &mut Workspace, window, cx| {
         if window.is_some() {
-            agent_skills::SkillIndex::track_project(workspace.project(), workspace.app_state().fs.clone(), cx);
+            agent_skills::SkillIndex::track_project(
+                workspace.project(),
+                workspace.app_state().fs.clone(),
+                cx,
+            );
         }
     })
     .detach();

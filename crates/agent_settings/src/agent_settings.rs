@@ -1,4 +1,3 @@
-
 use std::sync::Arc;
 
 use fs::Fs;
@@ -11,7 +10,6 @@ use settings::{
     SidebarDockPosition, SidebarSide, ThinkingBlockDisplay, update_settings_file,
     update_settings_file_with_completion,
 };
-
 
 /// Bounds on the width of the threads list. They constrain the configured
 /// default as well as the width the user drags to, so that no width the sidebar

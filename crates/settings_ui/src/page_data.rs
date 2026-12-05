@@ -8277,18 +8277,24 @@ fn ai_page(cx: &App) -> SettingsPage {
     fn agent_configuration_section(_cx: &App) -> Box<[SettingsPageItem]> {
         let mut items = vec![SettingsPageItem::SectionHeader("Agent Configuration")];
 
-        items.extend([
-            SettingsPageItem::SubPageLink(SubPageLink {
-                title: "Skills".into(),
-                r#type: Default::default(),
-                json_path: Some(zed_actions::AGENT_SKILLS_SETTINGS_PATH),
-                description: Some("View and manage agent skills installed globally or in project worktrees.".into()),
-                search_aliases: &["agent skill", "agent skills", "custom instructions", "skill", "skills"],
-                in_json: false,
-                files: USER | PROJECT,
-                render: render_skills_setup_page,
-            }),
-        ]);
+        items.extend([SettingsPageItem::SubPageLink(SubPageLink {
+            title: "Skills".into(),
+            r#type: Default::default(),
+            json_path: Some(zed_actions::AGENT_SKILLS_SETTINGS_PATH),
+            description: Some(
+                "View and manage agent skills installed globally or in project worktrees.".into(),
+            ),
+            search_aliases: &[
+                "agent skill",
+                "agent skills",
+                "custom instructions",
+                "skill",
+                "skills",
+            ],
+            in_json: false,
+            files: USER | PROJECT,
+            render: render_skills_setup_page,
+        })]);
 
         items.extend([
             SettingsPageItem::SettingItem(SettingItem {

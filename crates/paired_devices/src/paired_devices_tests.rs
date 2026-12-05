@@ -51,8 +51,7 @@ use crate::{
     PairingError, PairingRequest, PairingResponse, PairingSession, PairingState,
     PermissionWithdrawnNotification, ProjectsRequest, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE,
     RemoteHost, RemoteKind, TailnetIdentity, TailscaleSetup, TailscaleStatus, ThreadStatus,
-    ThreadStatusNotification, UnavailableProject, UnavailableReason,
-    projects::ProjectLocation,
+    ThreadStatusNotification, UnavailableProject, UnavailableReason, projects::ProjectLocation,
 };
 
 fn identity() -> TailnetIdentity {
@@ -2817,8 +2816,7 @@ async fn test_projects_list_open_recent_and_the_projects_of_threads(cx: &mut Tes
 
 #[gpui::test]
 async fn test_agents_list_the_configured_agents(cx: &mut TestAppContext) {
-    let threads_host =
-        ThreadsHost::new("test_agents_list_the_configured_agents", cx).await;
+    let threads_host = ThreadsHost::new("test_agents_list_the_configured_agents", cx).await;
     threads_host.set_known_projects(Vec::new(), cx);
     let device = threads_host.connect_device(cx).await;
 

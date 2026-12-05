@@ -182,7 +182,6 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(quit);
 
-
     // When Zed logs to stdout rather than the log file, avoid registering
     // handlers for both `OpenLog` and `RevealLogInFileManager`, as the log file
     // does not exist in that scenario and these actions would error.
@@ -6235,12 +6234,7 @@ mod tests {
                 app_state.fs.clone(),
                 app_state.client.http_client(),
             );
-            agent_ui::init(
-                app_state.fs.clone(),
-                app_state.languages.clone(),
-                true,
-                cx,
-            );
+            agent_ui::init(app_state.fs.clone(), app_state.languages.clone(), true, cx);
 
             repl::init(app_state.fs.clone(), cx);
             repl::notebook::init(cx);

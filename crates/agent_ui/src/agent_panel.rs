@@ -14,12 +14,10 @@ use zed_actions::{
     DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize,
     agent::{
         AddSelectionToThread, ConflictContent, LogoutAgent, OpenSettings, ReauthenticateAgent,
-        ResetAgentZoom, ResolveConflictedFilesWithAgent,
-        ResolveConflictsWithAgent, ReviewBranchDiff, SelectAgent,
+        ResetAgentZoom, ResolveConflictedFilesWithAgent, ResolveConflictsWithAgent,
+        ReviewBranchDiff, SelectAgent,
     },
-    assistant::{
-        FocusAgent, ManageSkills, OpenProjectAgentsMdRules, Toggle, ToggleFocus,
-    },
+    assistant::{FocusAgent, ManageSkills, OpenProjectAgentsMdRules, Toggle, ToggleFocus},
 };
 
 use crate::ExpandMessageEditor;
@@ -34,9 +32,9 @@ use crate::terminal_thread_metadata_store::{
 use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore, ThreadMetadataStoreEvent};
 use crate::{Agent, AgentInitialContent, ExternalSourcePrompt, NewExternalAgentThread};
 use crate::{
-    AgentDiffPane, ConversationView, Follow, NewTerminalThread, NewThread, OpenActiveThreadAsMarkdown, OpenAgentDiff, RenameSelectedThread,
-    ShowAllSidebarThreadMetadata, ShowThreadMetadata, ToggleNewThreadMenu,
-    ToggleOptionsMenu,
+    AgentDiffPane, ConversationView, Follow, NewTerminalThread, NewThread,
+    OpenActiveThreadAsMarkdown, OpenAgentDiff, RenameSelectedThread, ShowAllSidebarThreadMetadata,
+    ShowThreadMetadata, ToggleNewThreadMenu, ToggleOptionsMenu,
     conversation_view::{AcpThreadViewEvent, ThreadView},
 };
 use agent_settings::AgentSettings;
@@ -51,9 +49,9 @@ use extension_host::ExtensionStore;
 use fs::Fs;
 use futures::FutureExt as _;
 use gpui::{
-    Action, Anchor, Animation, AnimationExt, AnyElement, App, AsyncWindowContext,
-    Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyContext, Pixels, Subscription,
-    Task, TaskExt, WeakEntity, prelude::*, pulsating_between,
+    Action, Anchor, Animation, AnimationExt, AnyElement, App, AsyncWindowContext, Entity,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyContext, Pixels, Subscription, Task,
+    TaskExt, WeakEntity, prelude::*, pulsating_between,
 };
 use language::LanguageRegistry;
 use project::{Project, ProjectPath, Worktree};
@@ -6417,7 +6415,6 @@ mod tests {
     ) {
         init_test(cx);
         cx.update(|cx| {
-
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings
@@ -10923,7 +10920,8 @@ mod tests {
 
         panel.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, Some(custom_agent),
+                panel.selected_agent,
+                Some(custom_agent),
                 "new workspace should inherit the global last-used agent"
             );
         });
@@ -11033,7 +11031,8 @@ mod tests {
 
         reloaded_panel.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, Some(global_agent),
+                panel.selected_agent,
+                Some(global_agent),
                 "an installed global agent should be used when the workspace agent was uninstalled"
             );
         });
@@ -11499,14 +11498,16 @@ mod tests {
 
         loaded_a.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, Some(agent_a),
+                panel.selected_agent,
+                Some(agent_a),
                 "workspace A should restore agent-alpha, not agent-beta"
             );
         });
 
         loaded_b.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, Some(agent_b),
+                panel.selected_agent,
+                Some(agent_b),
                 "workspace B should restore agent-beta, not agent-alpha"
             );
         });
@@ -11558,7 +11559,8 @@ mod tests {
 
         panel.read_with(cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, Some(custom_agent),
+                panel.selected_agent,
+                Some(custom_agent),
                 "selected_agent should remain the custom agent after new_thread"
             );
             assert!(
@@ -12365,7 +12367,8 @@ mod tests {
 
         panel.read_with(&cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, Some(custom_agent),
+                panel.selected_agent,
+                Some(custom_agent),
                 "selected_agent should have changed to the custom agent"
             );
         });
@@ -12385,7 +12388,8 @@ mod tests {
 
         panel.read_with(&cx, |panel, _cx| {
             assert_eq!(
-                panel.selected_agent, Some(stub_agent),
+                panel.selected_agent,
+                Some(stub_agent),
                 "selected_agent should sync back to thread A's agent"
             );
         });

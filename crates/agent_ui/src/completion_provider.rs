@@ -2320,11 +2320,8 @@ fn collect_session_matches(cx: &App) -> Vec<SessionMatch> {
     let Some(store) = ThreadMetadataStore::try_global(cx) else {
         return Vec::new();
     };
-    let mut entries: Vec<&ThreadMetadata> = store
-        .read(cx)
-        .entries()
-        .filter(|t| !t.archived)
-        .collect();
+    let mut entries: Vec<&ThreadMetadata> =
+        store.read(cx).entries().filter(|t| !t.archived).collect();
     entries.sort_by_key(|t| Reverse(t.updated_at));
     entries
         .into_iter()

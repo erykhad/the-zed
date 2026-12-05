@@ -5,8 +5,8 @@ use anyhow::Result;
 use collections::HashMap;
 use fs::Fs;
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, SharedString,
-    Subscription, Task, WeakEntity,
+    App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, SharedString, Subscription,
+    Task, WeakEntity,
 };
 use project::{Project, Worktree, trusted_worktrees::TrustedWorktrees};
 use util::rel_path::RelPath;
@@ -105,11 +105,14 @@ impl SkillIndexTracker {
         }
 
         let mut subscriptions = vec![
-            cx.subscribe(project, move |this, _project, event: &project::Event, cx| {
-                if project_event_changes_skills(event) {
-                    this.refresh_project(project_id, cx);
-                }
-            }),
+            cx.subscribe(
+                project,
+                move |this, _project, event: &project::Event, cx| {
+                    if project_event_changes_skills(event) {
+                        this.refresh_project(project_id, cx);
+                    }
+                },
+            ),
             cx.observe_release(project, move |this, _project, cx| {
                 this.projects.remove(&project_id);
                 cx.default_global::<SkillIndex>()
@@ -120,10 +123,11 @@ impl SkillIndexTracker {
         ];
         // Project skills only load from trusted worktrees.
         if let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) {
-            subscriptions.push(cx.subscribe(
-                &trusted_worktrees,
-                move |this, _, _event, cx| this.refresh_project(project_id, cx),
-            ));
+            subscriptions.push(
+                cx.subscribe(&trusted_worktrees, move |this, _, _event, cx| {
+                    this.refresh_project(project_id, cx)
+                }),
+            );
         }
 
         self.projects.insert(
@@ -272,10 +276,7 @@ struct ProjectSkillFile {
 /// Loads the skills in each trusted visible worktree's `.agents/skills`. A
 /// freshly cloned untrusted repository can carry hostile skills, so those stay
 /// out until the user trusts the worktree.
-fn load_project_skills(
-    project: &Entity<Project>,
-    cx: &mut App,
-) -> Task<Vec<ProjectSkillGroup>> {
+fn load_project_skills(project: &Entity<Project>, cx: &mut App) -> Task<Vec<ProjectSkillGroup>> {
     let trusted_worktrees = TrustedWorktrees::try_get_global(cx);
     let worktree_store = project.read(cx).worktree_store();
     let visible_worktrees = project.read(cx).visible_worktrees(cx).collect::<Vec<_>>();
@@ -309,8 +310,9 @@ fn load_project_skills(
                 log::warn!("failed to scan project skills: {error:#}");
                 continue;
             }
-            let skill_files =
-                worktree.update(cx, |worktree, _| project_skill_files_from_worktree(worktree));
+            let skill_files = worktree.update(cx, |worktree, _| {
+                project_skill_files_from_worktree(worktree)
+            });
             let source = SkillSource::ProjectLocal {
                 worktree_id: SkillScopeId(worktree_id.to_usize()),
                 worktree_root_name: worktree_root_name.clone(),
@@ -485,7 +487,11 @@ mod tests {
                         .map(|group| {
                             (
                                 group.worktree_root_name.to_string(),
-                                group.skills.iter().map(|skill| skill.name.clone()).collect(),
+                                group
+                                    .skills
+                                    .iter()
+                                    .map(|skill| skill.name.clone())
+                                    .collect(),
                             )
                         })
                         .collect()
@@ -558,8 +564,11 @@ mod tests {
         assert_eq!(global_skill_names(cx), Vec::<String>::new());
 
         // Like the skill creator writing the first global skill.
-        fs.insert_tree(global_skills_dir().join("new-skill"), skill_dir("new-skill"))
-            .await;
+        fs.insert_tree(
+            global_skills_dir().join("new-skill"),
+            skill_dir("new-skill"),
+        )
+        .await;
         cx.update(SkillIndex::refresh);
         cx.run_until_parked();
         assert_eq!(global_skill_names(cx), ["new-skill"]);

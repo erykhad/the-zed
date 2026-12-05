@@ -3390,7 +3390,9 @@ async fn test_closing_last_agent_panel_terminal_restores_empty_header(cx: &mut T
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let (sidebar, panel) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
-    panel.update(cx, |panel, _cx| panel.test_select_agent(agent_ui::Agent::Stub));
+    panel.update(cx, |panel, _cx| {
+        panel.test_select_agent(agent_ui::Agent::Stub)
+    });
 
     assert_project_header_has_threads(&sidebar, "my-project", false, cx);
 
@@ -12049,7 +12051,9 @@ async fn test_archive_thread_active_entry_management(cx: &mut TestAppContext) {
     });
     let panel_b = add_agent_panel(&workspace_b, cx);
     for panel in [&panel_a, &panel_b] {
-        panel.update(cx, |panel, _cx| panel.test_select_agent(agent_ui::Agent::Stub));
+        panel.update(cx, |panel, _cx| {
+            panel.test_select_agent(agent_ui::Agent::Stub)
+        });
     }
     cx.run_until_parked();
 
@@ -14501,7 +14505,9 @@ async fn test_activating_workspace_with_draft_does_not_create_extras(cx: &mut Te
     let sidebar = setup_sidebar(&multi_workspace, cx);
     let workspace_a = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
     let panel_a = add_agent_panel(&workspace_a, cx);
-    panel_a.update(cx, |panel, _cx| panel.test_select_agent(agent_ui::Agent::Stub));
+    panel_a.update(cx, |panel, _cx| {
+        panel.test_select_agent(agent_ui::Agent::Stub)
+    });
     cx.run_until_parked();
 
     // Add project-b with its own workspace and agent panel.
@@ -14511,7 +14517,9 @@ async fn test_activating_workspace_with_draft_does_not_create_extras(cx: &mut Te
         mw.test_add_workspace(project_b.clone(), window, cx)
     });
     let panel_b = add_agent_panel(&workspace_b, cx);
-    panel_b.update(cx, |panel, _cx| panel.test_select_agent(agent_ui::Agent::Stub));
+    panel_b.update(cx, |panel, _cx| {
+        panel.test_select_agent(agent_ui::Agent::Stub)
+    });
     cx.run_until_parked();
 
     // Explicitly create a draft on workspace_b so the sidebar tracks one.

@@ -28,9 +28,7 @@ use heapless::Vec as ArrayVec;
 use itertools::Itertools;
 use language_model::{LanguageModelProvider, LanguageModelRegistry};
 use project::ResolvedPath;
-use ui::{
-    CalloutBorderPosition, Checkbox, SpinnerLabel, SpinnerVariant, Tab, ToggleState,
-};
+use ui::{CalloutBorderPosition, Checkbox, SpinnerLabel, SpinnerVariant, Tab, ToggleState};
 use url::Url;
 use util::markdown::source_position_from_fragment;
 use workspace::{OpenOptions, notifications::NotifyTaskExt as _};
@@ -2461,7 +2459,6 @@ impl ThreadView {
         self.queued_message_editors.remove(&id);
         self.update_message_queue(cx, |queue| queue.remove(id))
     }
-
 
     fn validate_queued_entry(&mut self, id: QueueEntryId, cx: &mut Context<Self>) -> bool {
         let thread = self.thread.read(cx);
@@ -5079,9 +5076,14 @@ impl ThreadView {
                                     .gap_0p5()
                                     .child(self.render_add_context_button(cx))
                                     .child(self.render_follow_toggle(cx))
-                                    .when_some(self.config_options_view.as_ref(), |this, config_view| {
-                                        this.children(config_view.read(cx).response_controls(cx))
-                                    }),
+                                    .when_some(
+                                        self.config_options_view.as_ref(),
+                                        |this, config_view| {
+                                            this.children(
+                                                config_view.read(cx).response_controls(cx),
+                                            )
+                                        },
+                                    ),
                             )
                             .child(
                                 h_flex()
@@ -5744,7 +5746,6 @@ impl Render for TokenUsageTooltip {
                         .size(LabelSize::Small),
                 )
                 .child(
-                
                     h_flex()
                         .gap_0p5()
                         .child(Label::new(percentage.clone()))
@@ -11407,7 +11408,6 @@ impl ThreadView {
             config_options_view.update(cx, |view, cx| view.toggle_fast_mode(window, cx));
         }
     }
-
 }
 
 impl Render for ThreadView {
@@ -13266,4 +13266,3 @@ mod tests {
         });
     }
 }
-

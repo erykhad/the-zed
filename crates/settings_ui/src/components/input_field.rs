@@ -82,19 +82,15 @@ impl SettingsInputField {
         self
     }
 
-
     pub fn confirm_on_focus_out(mut self) -> Self {
         self.confirm_on_focus_out = true;
         self
     }
 
-
     pub(crate) fn tab_index(mut self, arg: isize) -> Self {
         self.tab_index = Some(arg);
         self
     }
-
-
 
     /// Sets the label announced by assistive technology.
     /// Defaults to the placeholder text, if any.

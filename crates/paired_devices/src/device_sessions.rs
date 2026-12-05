@@ -209,9 +209,7 @@ impl DeviceSessions {
                 Some(agent) => Task::ready(Some(agent)),
                 None => {
                     responder
-                        .respond_with_error(
-                            OpenThreadError::UnknownAgent(agent_id).to_rpc_error(),
-                        )
+                        .respond_with_error(OpenThreadError::UnknownAgent(agent_id).to_rpc_error())
                         .log_err();
                     return;
                 }
