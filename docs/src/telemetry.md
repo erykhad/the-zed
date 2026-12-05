@@ -1,14 +1,9 @@
----
-title: Telemetry
-description: "Zed does not collect or upload telemetry."
----
-
 # Telemetry in Zed
 
 Zed does not collect or upload usage metrics, crash reports, hang reports, or
 AI feedback.
 
-## What Still Leaves Your Machine {#network}
+## What Still Leaves Your Machine
 
 Requests to a model provider you configure go to that provider.
 
@@ -22,7 +17,7 @@ Connecting to a remote host downloads the remote server from this fork's GitHub
 releases, unless you build and upload it yourself. See
 [Remote Development](./remote-development.md).
 
-## Crash Reports {#crash-reports}
+## Crash Reports
 
 When Zed crashes, it writes a minidump and a metadata file to your logs folder.
 These files stay on your machine. See

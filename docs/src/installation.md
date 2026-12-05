@@ -1,8 +1,3 @@
----
-title: Install Zed - macOS, Linux, Windows
-description: Download and install this fork of Zed on macOS, Linux, or Windows from its GitHub releases.
----
-
 # Installing Zed
 
 ## Download Zed

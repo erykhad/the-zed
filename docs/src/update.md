@@ -1,8 +1,3 @@
----
-title: Update Zed
-description: "Zed downloads and installs new releases of this fork from its GitHub releases."
----
-
 # Update Zed
 
 Zed updates itself from this fork's [GitHub Releases](https://github.com/erykhad/the-zed/releases). It downloads and installs a newer release, then asks you to restart.
@@ -15,7 +10,7 @@ When a newer release includes an installer for your platform, Zed downloads it, 
 
 On macOS and Linux, updating requires `rsync`.
 
-To check right away, run {#action auto_update::Check} from the Command Palette.
+To check right away, run `auto update: check` from the Command Palette.
 
 ## How to check your current version
 
@@ -23,7 +18,7 @@ To check which version of Zed you're using:
 
 Open the Command Palette (Cmd+Shift+P on macOS, Ctrl+Shift+P on Linux/Windows).
 
-Type and select {#action zed::About}. A modal will appear with your version information.
+Type and select `zed: about`. A modal will appear with your version information.
 
 ## How to control update checks
 
