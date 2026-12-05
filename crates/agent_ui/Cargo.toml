@@ -141,5 +141,4 @@ semver.workspace = true
 shlex.workspace = true
 reqwest_client.workspace = true
 tempfile.workspace = true
-vim.workspace = true
 terminal = { workspace = true, features = ["test-support"] }
