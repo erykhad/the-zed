@@ -14757,6 +14757,12 @@ mod tests {
 
         cx.update(|_, cx| {
             load_default_keymap(cx);
+            // Only resolves when the list's `ChangesList` context is in the dispatch tree.
+            cx.bind_keys([gpui::KeyBinding::new(
+                "shift-x",
+                StageAll,
+                Some("GitPanel && ChangesList"),
+            )]);
         });
         mount_git_panel(&workspace, &panel, cx);
 
