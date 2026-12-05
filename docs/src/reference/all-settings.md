@@ -4060,7 +4060,7 @@ Positive `integer` values, or `0` to disable modeline parsing
 
 ```json [settings]
 {
-  "multi_cursor_modifier": "cmd_or_ctrl" // alias: "cmd", "ctrl"
+  "multi_cursor_modifier": "cmd_or_ctrl"
 }
 ```
 
