@@ -2298,27 +2298,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codestral"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "edit_prediction",
- "edit_prediction_types",
- "futures 0.3.34",
- "gpui",
- "http_client",
- "icons",
- "language",
- "language_model",
- "log",
- "serde",
- "serde_json",
- "text",
- "zed_credentials_provider",
- "zeta_prompt",
-]
-
-[[package]]
 name = "collections"
 version = "0.1.0"
 dependencies = [
@@ -3863,67 +3842,13 @@ checksum = "3b31a881d38439026e3d5dd938ab20328d36e23caca8fd5981c42e4b677f5842"
 name = "edit_prediction"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "clock",
  "collections",
  "copilot",
  "copilot_ui",
- "credentials_provider",
- "ctor",
- "db",
- "edit_prediction_context",
- "edit_prediction_types",
- "fs",
- "futures 0.3.34",
  "gpui",
- "heapless",
- "indoc",
- "language",
- "language_model",
- "log",
- "open_ai",
- "parking_lot",
- "pretty_assertions",
  "project",
- "release_channel",
- "serde",
- "serde_json",
  "settings",
- "text",
- "thiserror 2.0.21",
- "ui",
- "util",
- "uuid",
  "workspace",
- "zed_credentials_provider",
- "zeta_prompt",
- "zlog",
-]
-
-[[package]]
-name = "edit_prediction_context"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clock",
- "collections",
- "env_logger 0.11.8",
- "futures 0.3.34",
- "gpui",
- "indoc",
- "language",
- "log",
- "lsp",
- "parking_lot",
- "pretty_assertions",
- "project",
- "serde_json",
- "settings",
- "smallvec",
- "text",
- "tree-sitter",
- "util",
- "zeta_prompt",
 ]
 
 [[package]]
@@ -3941,32 +3866,23 @@ name = "edit_prediction_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "codestral",
- "command_palette_hooks",
  "copilot",
  "copilot_ui",
- "credentials_provider",
  "edit_prediction",
  "edit_prediction_types",
  "editor",
  "fs",
- "futures 0.3.34",
  "gpui",
  "indoc",
  "language",
- "language_model",
- "menu",
- "multi_buffer",
  "paths",
  "project",
  "release_channel",
  "settings",
- "text",
  "ui",
  "util",
  "workspace",
  "zed_actions",
- "zed_credentials_provider",
 ]
 
 [[package]]
@@ -9780,24 +9696,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "open_ai"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "collections",
- "futures 0.3.34",
- "http_client",
- "language_model_core",
- "log",
- "pretty_assertions",
- "schemars 1.0.4",
- "serde",
- "serde_json",
- "strum",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "open_path_prompt"
 version = "0.1.0"
 dependencies = [
@@ -13443,14 +13341,12 @@ dependencies = [
  "anyhow",
  "audio",
  "client",
- "codestral",
  "collections",
  "component",
  "context_server",
  "copilot",
  "copilot_ui",
  "cpal",
- "edit_prediction",
  "edit_prediction_ui",
  "editor",
  "extension",
@@ -13491,7 +13387,6 @@ dependencies = [
  "util",
  "workspace",
  "zed_actions",
- "zed_credentials_provider",
 ]
 
 [[package]]
@@ -18570,7 +18465,6 @@ dependencies = [
  "cli",
  "client",
  "clock",
- "codestral",
  "collections",
  "command_palette",
  "component_preview",
@@ -19022,16 +18916,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.3",
-]
-
-[[package]]
-name = "zeta_prompt"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "imara-diff",
- "indoc",
- "serde",
 ]
 
 [[package]]

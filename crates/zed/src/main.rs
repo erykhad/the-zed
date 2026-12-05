@@ -636,9 +636,8 @@ fn main() {
         );
         acp_tools::init(cx);
         zed::remote_debug::init(cx);
-        edit_prediction_ui::init(cx);
         snippet_provider::init(cx);
-        edit_prediction_registry::init(app_state.client.clone(), cx);
+        edit_prediction_registry::init(cx);
         let prompt_builder = PromptBuilder::load(app_state.fs.clone(), stdout_is_a_pty(), cx);
         project::AgentRegistryStore::init_global(
             cx,

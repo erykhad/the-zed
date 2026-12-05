@@ -87,7 +87,6 @@ claude_usage.workspace = true
 cli.workspace = true
 client.workspace = true
 clock = { workspace = true, optional = true }
-codestral.workspace = true
 collections.workspace = true
 command_palette.workspace = true
 component_preview.workspace = true
