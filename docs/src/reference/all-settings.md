@@ -6860,7 +6860,6 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `single_file_review`                   | `false`                                         | Show edit-review controls in individual files as well as the review multibuffer.                                  |
 | `auto_compact.enabled`                 | `true`                                          | Summarize earlier messages automatically at the configured context threshold.                                     |
 | `auto_compact.threshold`               | `"90%"`                                         | Percentage of context capacity, positive tokens-used count, or negative tokens-remaining count.                   |
-| `inline_assistant_use_streaming_tools` | `true`                                          | Use streaming tools for inline assists when supported by the selected model.                                      |
 | `notify_when_agent_waiting`            | `"always"`                                      | OS notifications when a hidden agent is done or needs confirmation: `"always"` or `"never"`.                      |
 | `play_sound_when_agent_done`           | `"never"`                                       | Completion and input-required sounds: `"never"`, `"when_hidden"`, or `"always"`.                                  |
 | `expand_edit_card`                     | `true`                                          | Expand new edit cards to show diffs.                                                                              |

@@ -238,4 +238,3 @@ Copilot can provide multiple completion alternatives, and these can be navigated
 ## See also
 
 - [Agent Panel](./agent-panel.md): Agentic editing with file read/write and terminal access
-- [Inline Assistant](./inline-assistant.md): Prompt-driven transformations on selected code
