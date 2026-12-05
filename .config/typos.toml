@@ -28,8 +28,6 @@ extend-exclude = [
     "crates/gpui_windows/src/events.rs",
     "crates/gpui_windows/src/direct_write.rs",
     "crates/gpui_windows/src/window.rs",
-    # Some typos in the base mdBook CSS.
-    "docs/theme/css/",
     # File type extensions are not typos
     "crates/zed/resources/windows/zed.iss",
     # typos-cli doesn't understand our `vˇariable` markup
