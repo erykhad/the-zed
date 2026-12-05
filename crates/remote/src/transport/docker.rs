@@ -63,7 +63,6 @@ pub(crate) struct DockerExecConnection {
     remote_binary_relpath: Option<Arc<RelPath>>,
     connection_options: DockerConnectionOptions,
     remote_platform: Option<RemotePlatform>,
-    os_version: Option<String>,
     path_style: Option<PathStyle>,
     shell: String,
 }
@@ -91,7 +90,6 @@ impl DockerExecConnection {
             remote_binary_relpath: None,
             connection_options,
             remote_platform: None,
-            os_version: None,
             path_style: None,
             shell: "sh".to_owned(),
         };
@@ -111,9 +109,6 @@ impl DockerExecConnection {
 
         this.remote_platform = Some(remote_platform);
         log::info!("Remote platform discovered: {:?}", this.remote_platform);
-
-        this.os_version = this.discover_os_version(remote_platform.os).await;
-        log::info!("Remote OS version discovered: {:?}", this.os_version);
 
         this.shell = this.discover_shell().await;
         log::info!("Remote shell discovered: {}", this.shell);
@@ -199,21 +194,6 @@ impl DockerExecConnection {
     async fn check_remote_platform(&self) -> Result<RemotePlatform> {
         let uname = self.run_docker_exec_delimited("uname -sm").await?;
         parse_platform(&uname)
-    }
-
-    /// Best-effort detection of the container's OS version for telemetry.
-    async fn discover_os_version(&self, os: RemoteOs) -> Option<String> {
-        let (program, args) = super::os_version_command(os);
-        match self
-            .run_docker_exec(program, None, &Default::default(), args)
-            .await
-        {
-            Ok(output) => super::parse_os_version(os, &output),
-            Err(error) => {
-                log::warn!("Failed to determine remote OS version: {error:#}");
-                None
-            }
-        }
     }
 
     async fn ensure_server_binary(
@@ -1021,10 +1001,6 @@ impl RemoteConnection for DockerExecConnection {
         })
     }
 
-    fn remote_os_version(&self) -> Option<String> {
-        self.os_version.clone()
-    }
-
     fn shell(&self) -> String {
         self.shell.clone()
     }
@@ -1560,7 +1536,6 @@ mod tests {
                     .collect(),
             },
             remote_platform: None,
-            os_version: None,
             path_style: None,
             shell: "/bin/sh".to_string(),
         }

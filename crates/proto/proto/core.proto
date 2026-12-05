@@ -6,7 +6,3 @@ message PeerId {
   uint32 id = 2;
 }
 
-message Nonce {
-  uint64 upper_half = 1;
-  uint64 lower_half = 2;
-}
