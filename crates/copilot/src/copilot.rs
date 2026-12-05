@@ -52,7 +52,6 @@ actions!(
     copilot_edit_predictions,
     [
         /// Reinstalls the Copilot Edit Predictions language server.
-        #[action(deprecated_aliases = ["copilot::Reinstall"])]
         Reinstall,
     ]
 );
