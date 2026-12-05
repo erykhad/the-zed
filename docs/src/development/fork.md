@@ -33,6 +33,7 @@ ADRs 0001 to 0003 record how Paired Devices work.
 | Inline assistant | The editor and terminal inline assistant, its prompt templates and prompt overrides folder, its actions and keybindings, its buttons in the quick action bar, terminal panel and diagnostics toolbar, and the `inline_assistant_model`, `inline_assistant_use_streaming_tools` and `inline_alternatives` settings | None |
 | Vim and Helix | Vim and Helix modes, the Vim keymap and the `vim` action namespace, the `vim_mode`, `helix_mode` and `vim` settings and their settings pages, the toggles in onboarding, the quick action bar and the extensions page, and the status bar mode indicator. The Vim marks tables stay in the database, unused | `vim`, `vim_mode_setting` |
 | Base keymaps | The VS Code, JetBrains, Sublime Text, Atom, TextMate, Emacs, Cursor and None base keymaps, the `base_keymap` setting, and its pickers in onboarding, the settings editor and the `zed::ToggleBaseKeymapSelector` action. The Zed keymap is always the base | None |
+| Crates that don't ship | The eval CLI and LLM unit evals (with their `unit-eval` features, fixtures and run script), the extension CLI, the settings schema generator, the theme importer and its script, the benchmark crates and the agent model search script, the web and iOS GPUI backends, and upstream's GLSL, HTML and Proto extension sources with their extraction runbook. Those extensions still install from the extension store | `eval_cli`, `eval_utils`, `extension_cli`, `schema_generator`, `theme_importer`, `benchmarks`, `agent_ui_benchmarks`, `editor_benchmarks`, `fs_benchmarks`, `project_benchmarks`, `worktree_benchmarks`, `gpui_web`, `gpui_ios`, `zed_glsl`, `zed_html`, `zed_proto` |
 
 Edit prediction works with GitHub Copilot only (`edit_predictions.provider` is `copilot` or `none`).
 
@@ -56,7 +57,7 @@ The extension store browses, installs and updates extensions through Zed's exten
 
 The toolchain is pinned in `rust-toolchain.toml`. Platform setup is in [macOS](./macos.md), [Linux](./linux.md) and [Windows](./windows.md).
 
-The workspace has over 230 crates. Build and check only the crates you change:
+The workspace has over 200 crates. Build and check only the crates you change:
 
 ```sh
 cargo run                                  # debug build of the editor
