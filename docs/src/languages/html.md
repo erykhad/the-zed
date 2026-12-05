@@ -5,7 +5,7 @@ description: "Configure HTML language support in Zed, including language servers
 
 # HTML
 
-HTML support is available through the [HTML extension](https://github.com/erykhad/the-zed/tree/main/extensions/html).
+HTML support is available through the [HTML extension](https://zed.dev/extensions/html).
 
 - Tree-sitter: [tree-sitter/tree-sitter-html](https://github.com/tree-sitter/tree-sitter-html)
 - Language Server: [microsoft/vscode-html-languageservice](https://github.com/microsoft/vscode-html-languageservice)

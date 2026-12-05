@@ -15,15 +15,12 @@ doctest = false
 [features]
 test-support = [
     "acp_thread/test-support",
-    "eval_utils",
     "gpui/test-support",
     "language/test-support",
-    "reqwest_client",
     "workspace/test-support",
     "agent/test-support",
 ]
 audio = ["dep:audio"]
-unit-eval = []
 
 [dependencies]
 acp_thread.workspace = true
@@ -48,7 +45,6 @@ component.workspace = true
 context_server.workspace = true
 db.workspace = true
 editor.workspace = true
-eval_utils = { workspace = true, optional = true }
 extension.workspace = true
 extension_host.workspace = true
 file_icons.workspace = true
@@ -113,7 +109,6 @@ workspace.workspace = true
 git_ui_core.workspace = true
 zed_actions.workspace = true
 image.workspace = true
-reqwest_client = { workspace = true, optional = true }
 
 [dev-dependencies]
 acp_thread = { workspace = true, features = ["test-support"] }
@@ -123,7 +118,6 @@ buffer_diff = { workspace = true, features = ["test-support"] }
 client = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
-eval_utils.workspace = true
 gpui = { workspace = true, "features" = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
 indoc.workspace = true
@@ -139,6 +133,5 @@ remote_connection = { workspace = true, features = ["test-support"] }
 search = { workspace = true, features = ["test-support"] }
 semver.workspace = true
 shlex.workspace = true
-reqwest_client.workspace = true
 tempfile.workspace = true
 terminal = { workspace = true, features = ["test-support"] }
