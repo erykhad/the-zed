@@ -1,6 +1,6 @@
 ---
 title: AI Coding Agent - Zed Agent Panel
-description: Use Zed's AI coding agent to generate, refactor, and debug code with tool calling and multi-model support.
+description: Use external AI coding agents in Zed's Agent Panel to generate, refactor, and debug code.
 ---
 
 # Agent Panel
@@ -22,7 +22,7 @@ If you're using the Agent Panel for the first time, set up an [External Agent](.
 With an External Agent configured, type in the message editor and press `enter` to submit.
 Expand the editor with {#kb agent::ExpandMessageEditor} if you need more room.
 
-Responses stream in with indicators showing [which tools](./tools.md) the model is using.
+Responses stream in with indicators showing which tools the agent is using.
 The sections below cover what you can do from here.
 
 > Note that some Agent Panel features may not be available for every External Agent. Restoring threads from history, token usage display, and similar features depend on the agent integration.
@@ -36,8 +36,7 @@ Start a new thread with {#kb agent::NewThread}, or open the "New Thread…" menu
 
 From the "New Thread…" menu you can:
 
-- Pick **Zed Agent** or any installed [External Agent](./external-agents.md) to start a new thread with that agent.
-- Choose **New From Summary** to start a fresh Zed Agent thread seeded with a summary of the current conversation — useful for compacting long threads as you approach the context window limit.
+- Pick any installed [External Agent](./external-agents.md) to start a new thread with that agent.
 - Choose **Terminal** to open a terminal thread directly in the Agent Panel — see [Terminal Threads](#terminal-threads) for details.
 
 {#action agent::NewExternalAgentThread} creates a new thread with the specified External Agent id.
@@ -63,7 +62,7 @@ You can click on the card that contains your message and re-submit it with an ad
 
 Messages sent while the agent is in the generating state get, by default, queued.
 
-By default, queued messages get sent once the agent finishes generating. If you want a queued message to reach the Zed Agent sooner—interrupting it at its next step (usually between a tool call and a response) rather than waiting for it to finish—toggle "Steer" on that message. Steering is only available for the Zed Agent, since Zed can't detect turn boundaries for external agents.
+Queued messages get sent once the agent finishes generating.
 
 You can edit or remove (an individual or all) queued messages.
 You can also still interrupt the agent immediately if you want by either clicking on the stop button or by clicking the "Send Now" (double-enter) on a queued message.
@@ -86,9 +85,7 @@ When focus is in the message editor, you can also use {#kb agent::ScrollOutputPa
 
 ### Thread titles {#thread-titles}
 
-Thread titles are auto-generated based on the content of the conversation.
-But you can also edit them manually by clicking the title and typing, or regenerate them by clicking the "Regenerate Thread Title" button in the ellipsis menu in the top right of the panel.
-To stop Zed Agent thread titles from being generated automatically, set `agent.auto_generate_thread_titles` to `false`. Threads then use the first line of your first message as their title.
+Agents can set a thread's title. You can also edit it by clicking the title and typing.
 
 ### Following the Agent {#following-the-agent}
 
@@ -139,7 +136,7 @@ The Agent Panel can host Terminal Threads alongside your agent threads. For open
 The agent can search your codebase to find relevant context, but providing it explicitly improves response quality and reduces latency.
 
 Add context by typing `@` in the message editor.
-You can mention files, directories, symbols, previous threads, [skills](./skills.md), diagnostics, branch diffs, and URLs to fetch.
+You can mention files, directories, symbols, [skills](./skills.md), diagnostics, branch diffs, and URLs to fetch.
 
 When you paste multi-line code selections copied from a buffer, Zed automatically formats them as @-mentions with the file context.
 To paste content without this automatic formatting, use {#kb agent::PasteRaw} to paste raw text directly.
@@ -150,60 +147,17 @@ Additionally, you can also select text in a buffer or terminal and add it as con
 
 ### Images as Context
 
-It's also possible to attach images in your prompt for providers that support vision models.
-OpenAI GPT-4o and later, Anthropic Claude 3 and later, Google Gemini 1.5 and 2.0, and Bedrock vision models (Claude 3+, Amazon Nova Pro and Lite, Meta Llama 3.2 Vision, Mistral Pixtral) all support image inputs.
+It's also possible to attach images in your prompt when the agent supports them.
 
 To add an image, you can either search in your project's folder by @-mentioning it, or drag it from your file system directly into the Agent Panel message editor.
 Copying an image and pasting it is also supported.
-
-## Token Usage and Compaction {#token-usage}
-
-Zed surfaces how many tokens you are consuming for your currently active thread near the profile selector in the panel's message editor.
-
-Zed automatically compacts long Zed Agent threads as they approach the configured token threshold. Compaction summarizes earlier messages and replaces them in the model context with that summary, leaving more room for the next turn. The thread shows a **Context Compacted** entry that you can expand to inspect the summary. You can compact manually by typing `/compact` in the message editor.
-
-If the selected model's context window is too small for automatic compaction (less than 80000 tokens), a banner appears above the message editor as you approach the token limit. Use **Start New Thread** from that banner, or choose **New From Summary** from the New Thread menu (the `+` button on the top right), to continue in a new thread seeded with a summary. You can also @-mention a past thread in a new one.
-
-Configure automatic compaction with `agent.auto_compact`. See [Agent Settings](./agent-settings.md#automatic-compaction) for options.
 
 ## Changing Models {#changing-models}
 
 You can switch between the models an agent offers by clicking on the model selector on the message editor or by using the {#kb agent::ToggleModelSelector} keybinding.
 
-Picking a model in the Zed Agent also saves it as `agent.default_model`, so new threads start with it. Thinking, effort, and fast mode changes are saved too when the thread is on your default model.
-
-To change the model, profile, or thinking effort for the current thread only, pick it with {#kb menu::SecondaryConfirm} instead of `Enter`, or hold `Cmd` on macOS (`Ctrl` on Linux and Windows) while you click it. The thread is then thread-only: nothing you change in it is saved as a default, and a dot appears next to the selectors. To leave thread-only mode, click the dot and choose Reset to Defaults ({#action agent::ResetThreadToDefaults}) to go back to your defaults, or Save as Default ({#action agent::SaveThreadAsDefaults}) to make what the thread is on your new defaults.
-
-> The same model can be offered via multiple providers - for example, Claude Sonnet 4.5 is available via OpenRouter, Anthropic directly, and more.
-> Make sure you've selected the correct model **_provider_** for the model you'd like to use, delineated by the logo to the left of the model in the model selector.
-
-### Favoriting Models
-
-You can mark specific models as favorites either through the model selector, by clicking on the star icon button that appears as you hover the model, or through your settings via the `agent.favorite_models` settings key.
-
-Cycle through your favorites with {#kb agent::CycleFavoriteModels} without opening the model selector. This also saves the model as your default, unless the thread is thread-only.
-
-## Using Tools and Profiles {#using-tools}
-
-The Agent Panel supports tool calling, which enables agentic editing. Zed includes [built-in tools](./tools.md) for searching your codebase, editing files, running terminal commands, and more.
-
-Use [Agent Profiles](./agent-profiles.md) to choose which built-in tools and MCP tools are available in a Zed Agent thread. Use [Tool Permissions](./tool-permissions.md) to control whether permission-gated tool calls are allowed, denied, or confirmed.
-
-You can add external tools with [MCP Servers](./mcp.md).
-
-### Model Support {#model-support}
-
-Tool calling needs to be individually supported by each model and model provider.
-Therefore, despite the presence of built-in tools, some models may not have the ability to pick them up.
-You should see a "No tools" label if you select a model that falls into this case.
-
-### MCP Servers {#mcp-servers}
-
-Similarly to the built-in tools, some models may not support all tools included in a given MCP Server.
-Zed's UI will inform you about this via a warning icon that appears close to the model selector.
-
 ## Errors and Debugging {#errors-and-debugging}
 
-If you hit an error or unusual LLM behavior, open the thread as Markdown with {#action agent::OpenActiveThreadAsMarkdown} and attach it to your GitHub issue.
+If you hit an error or unusual agent behavior, open the thread as Markdown with {#action agent::OpenActiveThreadAsMarkdown} and attach it to your GitHub issue.
 
 You can also open threads as Markdown by clicking on the file icon button at the end of a response.

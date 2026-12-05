@@ -1,4 +1,3 @@
-mod prompts;
 pub mod rules_to_skills_migration;
 
 use anyhow::{Result, anyhow};
@@ -13,7 +12,6 @@ use heed::{
     types::{SerdeBincode, SerdeJson, Str},
 };
 use parking_lot::RwLock;
-pub use prompts::*;
 
 use serde::{Deserialize, Serialize};
 use std::{future::Future, path::PathBuf, sync::Arc};

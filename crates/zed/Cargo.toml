@@ -46,7 +46,6 @@ visual-tests = [
     "action_log/test-support",
     "agent_ui/test-support",
     "db/test-support",
-    "agent/test-support",
     "language_model/test-support",
     "fs/test-support",
     "recent_projects/test-support",
@@ -68,7 +67,6 @@ acp_tools.workspace = true
 action_log = { workspace = true, optional = true }
 activity_indicator.workspace = true
 agent-client-protocol.workspace = true
-agent.workspace = true
 agent_servers = { workspace = true, optional = true }
 agent_settings.workspace = true
 agent_skills.workspace = true

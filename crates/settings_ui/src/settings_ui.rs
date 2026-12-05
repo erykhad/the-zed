@@ -587,7 +587,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::CursorShapeContent>(render_dropdown)
         .add_basic_renderer::<settings::EditPredictionPromptFormatContent>(render_dropdown)
         .add_basic_renderer::<f32>(render_editable_number_field)
-        .add_basic_renderer::<settings::AutoCompactThreshold>(render_text_field)
         .add_basic_renderer::<u16>(render_editable_number_field)
         .add_basic_renderer::<u32>(render_editable_number_field)
         .add_basic_renderer::<u64>(render_editable_number_field)
@@ -955,8 +954,6 @@ pub struct SettingsWindow {
     list_state: ListState,
     bottom_spacer_height: Pixels,
     pub(crate) hidden_deleted_skills: HashSet<crate::pages::DeletedSkill>,
-    pub(crate) regex_validation_error: Option<String>,
-    pub(crate) sandbox_host_validation_error: Option<String>,
     last_copied_link_path: Option<&'static str>,
     /// Directory path of the skill whose share link was most recently copied,
     /// used to show a transient "copied" checkmark on its share button.
@@ -1948,8 +1945,6 @@ impl SettingsWindow {
                 .tab_stop(false),
             search_index: None,
             hidden_deleted_skills: HashSet::default(),
-            regex_validation_error: None,
-            sandbox_host_validation_error: None,
             list_state,
             bottom_spacer_height: px(0.),
             last_copied_link_path: None,
@@ -4229,7 +4224,6 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<SettingsWindow>,
     ) {
-        self.sandbox_host_validation_error = None;
         self.sub_page_stack
             .push(SubPage::new(sub_page_link, section_header));
         self.content_focus_handle.focus_handle(cx).focus(window, cx);
@@ -4253,7 +4247,6 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<SettingsWindow>,
     ) {
-        self.regex_validation_error = None;
         let sub_page_link = SubPageLink {
             title: title.into(),
             r#type: SubPageType::default(),
@@ -4393,8 +4386,6 @@ impl SettingsWindow {
     }
 
     pub(crate) fn pop_sub_page(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
-        self.regex_validation_error = None;
-        self.sandbox_host_validation_error = None;
         if let Some(popped) = self.sub_page_stack.pop()
             && popped.link.r#type == SubPageType::SkillCreator
         {
@@ -5287,8 +5278,6 @@ pub mod test {
                 list_state: ListState::new(0, gpui::ListAlignment::Top, px(0.0)),
                 bottom_spacer_height: px(0.),
                 hidden_deleted_skills: HashSet::default(),
-                regex_validation_error: None,
-                sandbox_host_validation_error: None,
                 last_copied_link_path: None,
                 last_copied_skill_directory_path: None,
                 mcp_server_form: None,
@@ -5421,8 +5410,6 @@ pub mod test {
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(0.0)),
             bottom_spacer_height: px(0.),
             hidden_deleted_skills: HashSet::default(),
-            regex_validation_error: None,
-            sandbox_host_validation_error: None,
             last_copied_link_path: None,
             last_copied_skill_directory_path: None,
             mcp_server_form: None,

@@ -4,7 +4,6 @@ use std::{
     sync::Arc,
 };
 
-use agent::{ThreadStore, ZED_AGENT_ID};
 use agent_client_protocol::v2::schema as acp;
 use anyhow::Context as _;
 use chrono::{DateTime, Utc};
@@ -94,106 +93,8 @@ pub(crate) fn run_thread_metadata_migrations(connection: &db::sqlez::connection:
 
 pub fn init(cx: &mut App) {
     ThreadMetadataStore::init_global(cx);
-    let migration_task = migrate_thread_metadata(cx);
-    migrate_thread_remote_connections(cx, migration_task);
+    migrate_thread_remote_connections(cx);
     migrate_thread_ids(cx);
-}
-
-/// Migrate existing thread metadata from native agent thread store to the new metadata storage.
-/// We skip migrating threads that do not have a project.
-///
-/// TODO: Remove this after N weeks of shipping the sidebar
-fn migrate_thread_metadata(cx: &mut App) -> Task<anyhow::Result<()>> {
-    let store = ThreadMetadataStore::global(cx);
-    let db = store.read(cx).db.clone();
-    let thread_store = ThreadStore::global(cx);
-    let thread_store_ready = thread_store.read(cx).reload_task();
-
-    cx.spawn(async move |cx| {
-        // Wait for `ThreadStore`'s initial reload to complete. Without this,
-        // reading `entries()` races with the store's async population from
-        // disk and usually observes an empty iterator, silently skipping the
-        // migration on every launch. The regression test
-        // `test_migration_awaits_thread_store_reload` pins this behavior.
-        thread_store_ready.await;
-
-        let existing_list = db.list()?;
-        let existing_session_ids: HashSet<Arc<str>> = existing_list
-            .into_iter()
-            .filter_map(|m| m.session_id.map(|s| s.0))
-            .collect();
-
-        let mut to_migrate = thread_store.read_with(cx, |store, _cx| {
-            store
-                .entries()
-                .filter_map(|entry| {
-                    if existing_session_ids.contains(&entry.id.0) {
-                        return None;
-                    }
-
-                    Some(ThreadMetadata {
-                        thread_id: ThreadId::new(),
-                        session_id: Some(entry.id),
-                        agent_id: ZED_AGENT_ID.clone(),
-                        title: if entry.title.is_empty()
-                            || entry.title.as_ref() == DEFAULT_THREAD_TITLE
-                        {
-                            None
-                        } else {
-                            Some(entry.title)
-                        },
-                        title_override: None,
-                        updated_at: entry.updated_at,
-                        created_at: entry.created_at,
-                        interacted_at: None,
-                        worktree_paths: WorktreePaths::from_folder_paths(&entry.folder_paths),
-                        remote_connection: None,
-                        archived: true,
-                    })
-                })
-                .collect::<Vec<_>>()
-        });
-
-        if to_migrate.is_empty() {
-            return anyhow::Ok(());
-        }
-
-        // For each batch of newly-migrated threads, keep the 5 most recent
-        // per project unarchived. Previously this was gated on
-        // `is_first_migration` (an empty `sidebar_threads`), which meant any
-        // subsequent batch of newly-discovered legacy threads got migrated as
-        // fully archived. Running the rescue per-batch keeps the behavior
-        // idempotent across partial migrations and re-runs.
-        let mut per_project: HashMap<PathList, Vec<&mut ThreadMetadata>> = HashMap::default();
-        for entry in &mut to_migrate {
-            if entry.worktree_paths.is_empty() {
-                continue;
-            }
-            per_project
-                .entry(entry.worktree_paths.folder_path_list().clone())
-                .or_default()
-                .push(entry);
-        }
-        for entries in per_project.values_mut() {
-            entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
-            for entry in entries.iter_mut().take(5) {
-                entry.archived = false;
-            }
-        }
-
-        log::info!("Migrating {} thread store entries", to_migrate.len());
-
-        // Manually save each entry to the database and call reload, otherwise
-        // we'll end up triggering lots of reloads after each save
-        for entry in to_migrate {
-            db.save(entry).await?;
-        }
-
-        log::info!("Finished migrating thread store entries");
-
-        let _ = store.update(cx, |store, cx| store.reload(cx));
-        anyhow::Ok(())
-    })
 }
 
 pub(crate) type WorktreePathColumns = (
@@ -231,7 +132,7 @@ pub(crate) fn worktree_paths_from_columns(
     .with_serialized_delta_clones(delta_clones.as_deref())
 }
 
-fn migrate_thread_remote_connections(cx: &mut App, migration_task: Task<anyhow::Result<()>>) {
+fn migrate_thread_remote_connections(cx: &mut App) {
     let store = ThreadMetadataStore::global(cx);
     let db = store.read(cx).db.clone();
     let kvp = KeyValueStore::global(cx);
@@ -239,8 +140,6 @@ fn migrate_thread_remote_connections(cx: &mut App, migration_task: Task<anyhow::
     let fs = <dyn Fs>::global(cx);
 
     cx.spawn(async move |cx| -> anyhow::Result<()> {
-        migration_task.await?;
-
         if kvp
             .read_kvp(THREAD_REMOTE_CONNECTION_MIGRATION_KEY)?
             .is_some()
@@ -1698,12 +1597,14 @@ impl ThreadMetadataDb {
         created_at, interacted_at, folder_paths, folder_paths_order, archived, main_worktree_paths, \
         main_worktree_paths_order, remote_connection, title_override, delta_clones \
         FROM sidebar_threads \
+        WHERE agent_id IS NOT NULL \
         ORDER BY updated_at DESC";
 
     const LIST_QUERY_WITHOUT_DELTA_CLONES: &str = "SELECT thread_id, session_id, agent_id, \
         title, updated_at, created_at, interacted_at, folder_paths, folder_paths_order, archived, \
         main_worktree_paths, main_worktree_paths_order, remote_connection, title_override, NULL \
         FROM sidebar_threads \
+        WHERE agent_id IS NOT NULL \
         ORDER BY updated_at DESC";
 
     /// List all sidebar thread metadata, ordered by updated_at descending.
@@ -1720,11 +1621,7 @@ impl ThreadMetadataDb {
     /// then flow through this same upsert path.
     pub async fn save(&self, row: ThreadMetadata) -> anyhow::Result<()> {
         let session_id = row.session_id.as_ref().map(|s| s.0.clone());
-        let agent_id = if row.agent_id.as_ref() == ZED_AGENT_ID.as_ref() {
-            None
-        } else {
-            Some(row.agent_id.to_string())
-        };
+        let agent_id = row.agent_id.to_string();
         let title = row
             .title
             .as_ref()
@@ -1932,7 +1829,7 @@ impl Column for ThreadMetadata {
     fn column(statement: &mut Statement, start_index: i32) -> anyhow::Result<(Self, i32)> {
         let (thread_id_uuid, next): (uuid::Uuid, i32) = Column::column(statement, start_index)?;
         let (id, next): (Option<Arc<str>>, i32) = Column::column(statement, next)?;
-        let (agent_id, next): (Option<String>, i32) = Column::column(statement, next)?;
+        let (agent_id, next): (String, i32) = Column::column(statement, next)?;
         let (title, next): (String, i32) = Column::column(statement, next)?;
         let (updated_at_str, next): (String, i32) = Column::column(statement, next)?;
         let (created_at_str, next): (Option<String>, i32) = Column::column(statement, next)?;
@@ -1950,9 +1847,7 @@ impl Column for ThreadMetadata {
         let (title_override, next): (Option<String>, i32) = Column::column(statement, next)?;
         let (delta_clones, next): (Option<String>, i32) = Column::column(statement, next)?;
 
-        let agent_id = agent_id
-            .map(|id| AgentId::new(id))
-            .unwrap_or(ZED_AGENT_ID.clone());
+        let agent_id = AgentId::new(agent_id);
 
         let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)?.with_timezone(&Utc);
         let created_at = created_at_str
@@ -2038,7 +1933,6 @@ mod tests {
     use super::*;
     use acp_thread::StubAgentConnection;
     use action_log::ActionLog;
-    use agent::DbThread;
     use agent_client_protocol::{v1::schema as acp_v1, v2::schema as acp};
     use gpui::{TestAppContext, VisualTestContext};
     use project::FakeFs;
@@ -2047,30 +1941,6 @@ mod tests {
     use std::path::Path;
     use std::rc::Rc;
     use workspace::MultiWorkspace;
-
-    fn make_db_thread(title: &str, updated_at: DateTime<Utc>) -> DbThread {
-        DbThread {
-            title: title.to_string().into(),
-            messages: Vec::new(),
-            updated_at,
-            detailed_summary: None,
-            initial_project_snapshot: None,
-            cumulative_token_usage: Default::default(),
-            request_token_usage: Default::default(),
-            model: None,
-            profile: None,
-            subagent_context: None,
-            speed: None,
-            thinking_enabled: false,
-            thinking_effort: None,
-            thread_only: false,
-            profile_downgraded_for_restricted_workspace: false,
-            draft_prompt: None,
-            ui_scroll_position: None,
-            sandboxed_terminal_temp_dir: None,
-            sandbox_grants: Default::default(),
-        }
-    }
 
     fn make_metadata(
         session_id: &str,
@@ -2109,7 +1979,6 @@ mod tests {
             prompt_store::init(cx);
             <dyn Fs>::set_global(fs, cx);
             ThreadMetadataStore::init_global(cx);
-            ThreadStore::init_global(cx);
             language_model::LanguageModelRegistry::test(cx);
         });
         cx.run_until_parked();
@@ -2135,15 +2004,6 @@ mod tests {
         let kvp = cx.update(|cx| KeyValueStore::global(cx));
         gpui::block_on(kvp.delete_kvp("thread-metadata-remote-connection-backfill".to_string()))
             .unwrap();
-    }
-
-    fn run_store_migrations(cx: &mut TestAppContext) {
-        clear_thread_metadata_remote_connection_backfill(cx);
-        cx.update(|cx| {
-            let migration_task = migrate_thread_metadata(cx);
-            migrate_thread_remote_connections(cx, migration_task);
-        });
-        cx.run_until_parked();
     }
 
     #[test]
@@ -2177,8 +2037,8 @@ mod tests {
             move |connection| {
                 connection.exec_bound::<(ThreadId, Arc<str>)>(
                     "INSERT INTO sidebar_threads \
-                     (thread_id, session_id, title, updated_at, archived) \
-                     VALUES (?1, ?2, 'Legacy thread', '2025-01-15T10:00:00Z', 0)",
+                     (thread_id, session_id, agent_id, title, updated_at, archived) \
+                     VALUES (?1, ?2, 'stub', 'Legacy thread', '2025-01-15T10:00:00Z', 0)",
                 )?((thread_id, session_id))
             }
         })
@@ -2501,193 +2361,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_migrate_thread_metadata_migrates_only_missing_threads(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let project_a_paths = PathList::new(&[Path::new("/project-a")]);
-        let project_b_paths = PathList::new(&[Path::new("/project-b")]);
-        let now = Utc::now();
-
-        let existing_metadata = ThreadMetadata {
-            thread_id: ThreadId::new(),
-            session_id: Some(acp::SessionId::new("a-session-0")),
-            agent_id: agent::ZED_AGENT_ID.clone(),
-            title: Some("Existing Metadata".into()),
-            title_override: None,
-            updated_at: now - chrono::Duration::seconds(10),
-            created_at: Some(now - chrono::Duration::seconds(10)),
-            interacted_at: None,
-            worktree_paths: WorktreePaths::from_folder_paths(&project_a_paths),
-            remote_connection: None,
-            archived: false,
-        };
-
-        cx.update(|cx| {
-            let store = ThreadMetadataStore::global(cx);
-            store.update(cx, |store, cx| {
-                store.save(existing_metadata, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        let threads_to_save = vec![
-            (
-                "a-session-0",
-                "Thread A0 From Native Store",
-                project_a_paths.clone(),
-                now,
-            ),
-            (
-                "a-session-1",
-                "Thread A1",
-                project_a_paths.clone(),
-                now + chrono::Duration::seconds(1),
-            ),
-            (
-                "b-session-0",
-                "Thread B0",
-                project_b_paths.clone(),
-                now + chrono::Duration::seconds(2),
-            ),
-            (
-                "projectless",
-                "Projectless",
-                PathList::default(),
-                now + chrono::Duration::seconds(3),
-            ),
-        ];
-
-        for (session_id, title, paths, updated_at) in &threads_to_save {
-            let save_task = cx.update(|cx| {
-                let thread_store = ThreadStore::global(cx);
-                let session_id = session_id.to_string();
-                let title = title.to_string();
-                let paths = paths.clone();
-                thread_store.update(cx, |store, cx| {
-                    store.save_thread(
-                        acp::SessionId::new(session_id),
-                        make_db_thread(&title, *updated_at),
-                        paths,
-                        cx,
-                    )
-                })
-            });
-            save_task.await.unwrap();
-            cx.run_until_parked();
-        }
-
-        run_store_migrations(cx);
-
-        let list = cx.update(|cx| {
-            let store = ThreadMetadataStore::global(cx);
-            store.read(cx).entries().cloned().collect::<Vec<_>>()
-        });
-
-        assert_eq!(list.len(), 4);
-        assert!(
-            list.iter()
-                .all(|metadata| metadata.agent_id.as_ref() == agent::ZED_AGENT_ID.as_ref())
-        );
-
-        let existing_metadata = list
-            .iter()
-            .find(|metadata| {
-                metadata
-                    .session_id
-                    .as_ref()
-                    .is_some_and(|s| s.0.as_ref() == "a-session-0")
-            })
-            .unwrap();
-        assert_eq!(existing_metadata.display_title(), "Existing Metadata");
-        assert!(!existing_metadata.archived);
-
-        let migrated_session_ids: Vec<_> = list
-            .iter()
-            .filter_map(|metadata| metadata.session_id.as_ref().map(|s| s.0.to_string()))
-            .collect();
-        assert!(migrated_session_ids.iter().any(|s| s == "a-session-1"));
-        assert!(migrated_session_ids.iter().any(|s| s == "b-session-0"));
-        assert!(migrated_session_ids.iter().any(|s| s == "projectless"));
-
-        // The per-batch top-5 rescue applies: each migrated thread that has
-        // a project becomes the most-recent-in-its-project within this batch
-        // and is unarchived. Only the projectless thread stays archived,
-        // because the rescue only applies to threads with a folder path.
-        let migrated_by_session: HashMap<String, &ThreadMetadata> = list
-            .iter()
-            .filter_map(|metadata| {
-                let session_id = metadata.session_id.as_ref()?.0.to_string();
-                (session_id != "a-session-0").then_some((session_id, metadata))
-            })
-            .collect();
-        assert!(!migrated_by_session["a-session-1"].archived);
-        assert!(!migrated_by_session["b-session-0"].archived);
-        assert!(migrated_by_session["projectless"].archived);
-    }
-
-    #[gpui::test]
-    async fn test_migrate_thread_metadata_noops_when_all_threads_already_exist(
-        cx: &mut TestAppContext,
-    ) {
-        init_test(cx);
-
-        let project_paths = PathList::new(&[Path::new("/project-a")]);
-        let existing_updated_at = Utc::now();
-
-        let existing_metadata = ThreadMetadata {
-            thread_id: ThreadId::new(),
-            session_id: Some(acp::SessionId::new("existing-session")),
-            agent_id: agent::ZED_AGENT_ID.clone(),
-            title: Some("Existing Metadata".into()),
-            title_override: None,
-            updated_at: existing_updated_at,
-            created_at: Some(existing_updated_at),
-            interacted_at: None,
-            worktree_paths: WorktreePaths::from_folder_paths(&project_paths),
-            remote_connection: None,
-            archived: false,
-        };
-
-        cx.update(|cx| {
-            let store = ThreadMetadataStore::global(cx);
-            store.update(cx, |store, cx| {
-                store.save(existing_metadata, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        let save_task = cx.update(|cx| {
-            let thread_store = ThreadStore::global(cx);
-            thread_store.update(cx, |store, cx| {
-                store.save_thread(
-                    acp::SessionId::new("existing-session"),
-                    make_db_thread(
-                        "Updated Native Thread Title",
-                        existing_updated_at + chrono::Duration::seconds(1),
-                    ),
-                    project_paths.clone(),
-                    cx,
-                )
-            })
-        });
-        save_task.await.unwrap();
-        cx.run_until_parked();
-
-        run_store_migrations(cx);
-
-        let list = cx.update(|cx| {
-            let store = ThreadMetadataStore::global(cx);
-            store.read(cx).entries().cloned().collect::<Vec<_>>()
-        });
-
-        assert_eq!(list.len(), 1);
-        assert_eq!(
-            list[0].session_id.as_ref().unwrap().0.as_ref(),
-            "existing-session"
-        );
-    }
-
-    #[gpui::test]
     async fn test_migrate_thread_remote_connections_backfills_from_workspace_db(
         cx: &mut TestAppContext,
     ) {
@@ -2741,7 +2414,7 @@ mod tests {
 
         clear_thread_metadata_remote_connection_backfill(cx);
         cx.update(|cx| {
-            migrate_thread_remote_connections(cx, Task::ready(Ok(())));
+            migrate_thread_remote_connections(cx);
         });
         cx.run_until_parked();
 
@@ -2760,160 +2433,6 @@ mod tests {
                 distro_name: "Ubuntu".to_string(),
                 user: Some("anth".to_string()),
             }))
-        );
-    }
-
-    #[gpui::test]
-    async fn test_migrate_thread_metadata_archives_beyond_five_most_recent_per_project(
-        cx: &mut TestAppContext,
-    ) {
-        init_test(cx);
-
-        let project_a_paths = PathList::new(&[Path::new("/project-a")]);
-        let project_b_paths = PathList::new(&[Path::new("/project-b")]);
-        let now = Utc::now();
-
-        // Create 7 threads for project A and 3 for project B
-        let mut threads_to_save = Vec::new();
-        for i in 0..7 {
-            threads_to_save.push((
-                format!("a-session-{i}"),
-                format!("Thread A{i}"),
-                project_a_paths.clone(),
-                now + chrono::Duration::seconds(i as i64),
-            ));
-        }
-        for i in 0..3 {
-            threads_to_save.push((
-                format!("b-session-{i}"),
-                format!("Thread B{i}"),
-                project_b_paths.clone(),
-                now + chrono::Duration::seconds(i as i64),
-            ));
-        }
-
-        for (session_id, title, paths, updated_at) in &threads_to_save {
-            let save_task = cx.update(|cx| {
-                let thread_store = ThreadStore::global(cx);
-                let session_id = session_id.to_string();
-                let title = title.to_string();
-                let paths = paths.clone();
-                thread_store.update(cx, |store, cx| {
-                    store.save_thread(
-                        acp::SessionId::new(session_id),
-                        make_db_thread(&title, *updated_at),
-                        paths,
-                        cx,
-                    )
-                })
-            });
-            save_task.await.unwrap();
-            cx.run_until_parked();
-        }
-
-        run_store_migrations(cx);
-
-        let list = cx.update(|cx| {
-            let store = ThreadMetadataStore::global(cx);
-            store.read(cx).entries().cloned().collect::<Vec<_>>()
-        });
-
-        assert_eq!(list.len(), 10);
-
-        // Project A: 5 most recent should be unarchived, 2 oldest should be archived
-        let mut project_a_entries: Vec<_> = list
-            .iter()
-            .filter(|m| *m.folder_paths() == project_a_paths)
-            .collect();
-        assert_eq!(project_a_entries.len(), 7);
-        project_a_entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
-
-        for entry in &project_a_entries[..5] {
-            assert!(
-                !entry.archived,
-                "Expected {:?} to be unarchived (top 5 most recent)",
-                entry.session_id
-            );
-        }
-        for entry in &project_a_entries[5..] {
-            assert!(
-                entry.archived,
-                "Expected {:?} to be archived (older than top 5)",
-                entry.session_id
-            );
-        }
-
-        // Project B: all 3 should be unarchived (under the limit)
-        let project_b_entries: Vec<_> = list
-            .iter()
-            .filter(|m| *m.folder_paths() == project_b_paths)
-            .collect();
-        assert_eq!(project_b_entries.len(), 3);
-        assert!(project_b_entries.iter().all(|m| !m.archived));
-    }
-
-    // Regression test for the race between `ThreadStore::reload` and
-    // `migrate_thread_metadata`. `ThreadStore::new` constructs with an empty
-    // in-memory cache and kicks off `reload()` as a fire-and-forget task. If
-    // `migrate_thread_metadata` reads `ThreadStore::entries()` before that
-    // reload completes, it observes an empty iterator and no-ops, even though
-    // the on-disk legacy DB has threads to migrate. In production this
-    // manifests as "my old threads disappeared after upgrading": the threads
-    // are still in the legacy `threads.db`, but never make it into
-    // `sidebar_threads`, so the new sidebar UI can't see them.
-    #[gpui::test]
-    async fn test_migration_awaits_thread_store_reload(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        // Seed the legacy threads DB via the ThreadStore (the only public
-        // save path in this crate), then park to make sure the rows are on
-        // disk and `ThreadStore`'s in-memory cache is populated.
-        let project_paths = PathList::new(&[Path::new("/project-a")]);
-        let now = Utc::now();
-        for i in 0..3 {
-            let save_task = cx.update(|cx| {
-                let thread_store = ThreadStore::global(cx);
-                let session_id = format!("legacy-session-{i}");
-                let title = format!("Legacy Thread {i}");
-                let updated_at = now + chrono::Duration::seconds(i as i64);
-                let paths = project_paths.clone();
-                thread_store.update(cx, |store, cx| {
-                    store.save_thread(
-                        acp::SessionId::new(session_id),
-                        make_db_thread(&title, updated_at),
-                        paths,
-                        cx,
-                    )
-                })
-            });
-            save_task.await.unwrap();
-            cx.run_until_parked();
-        }
-
-        // Re-initialize `ThreadStore` so its in-memory cache is freshly empty
-        // and a new async `reload` task is kicked off. This reproduces the
-        // cold-boot state where the migration runs before the store has
-        // populated itself from disk. The on-disk legacy DB still has the
-        // three threads we saved above.
-        cx.update(|cx| ThreadStore::init_global(cx));
-
-        // Crucially: do NOT run_until_parked here. If we parked, the reload
-        // would complete, ThreadStore::entries() would return the 3 rows, and
-        // the race would be hidden. We want the migration to run with
-        // `ThreadStore::entries()` still returning an empty iterator.
-        run_store_migrations(cx);
-
-        let list = cx.update(|cx| {
-            let store = ThreadMetadataStore::global(cx);
-            store.read(cx).entries().cloned().collect::<Vec<_>>()
-        });
-
-        assert_eq!(
-            list.len(),
-            3,
-            "Expected migration to pick up all 3 legacy threads even when \
-             ThreadStore::reload has not yet completed, but got {} entries",
-            list.len()
         );
     }
 
@@ -3950,8 +3469,8 @@ mod tests {
             .unwrap();
         connection
             .exec_bound::<(uuid::Uuid, &str, &str, &str)>(
-                "INSERT INTO sidebar_threads (thread_id, session_id, title, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO sidebar_threads (thread_id, session_id, agent_id, title, updated_at) \
+                 VALUES (?1, ?2, 'stub', ?3, ?4)",
             )
             .unwrap()((
             uuid::Uuid::new_v4(),
@@ -3968,6 +3487,33 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(titles, [Some("Saved by an older build".into())]);
+    }
+
+    #[gpui::test]
+    async fn test_threads_without_an_agent_are_not_listed(_cx: &mut TestAppContext) {
+        let db = ThreadMetadataDb(gpui::block_on(db::open_test_db::<ThreadMetadataDb>(
+            "THREAD_METADATA_DB_THREADS_WITHOUT_AN_AGENT",
+        )));
+
+        // Zed Agent stored its Threads without an agent ID.
+        db.write(|connection| {
+            connection.exec_bound::<(ThreadId, ThreadId)>(
+                "INSERT INTO sidebar_threads \
+                 (thread_id, session_id, agent_id, title, updated_at, archived) \
+                 VALUES (?1, 'zed-agent-session', NULL, 'Zed Agent thread', '2025-01-15T10:00:00Z', 0), \
+                        (?2, 'external-session', 'claude-acp', 'Claude thread', '2025-01-15T10:00:00Z', 0)",
+            )?((ThreadId::new(), ThreadId::new()))
+        })
+        .await
+        .unwrap();
+
+        let titles = db
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|thread| thread.title())
+            .collect::<Vec<_>>();
+        assert_eq!(titles, [Some("Claude thread".into())]);
     }
 
     #[gpui::test]

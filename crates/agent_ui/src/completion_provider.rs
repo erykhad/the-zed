@@ -1510,18 +1510,13 @@ impl<T: PromptCompletionProviderDelegate> CompletionProvider for PromptCompletio
                                     command.requires_argument && argument.is_none();
                                 let group = show_section_headers.then(|| command.group());
 
-                                let icon_path = (command.category
-                                    == Some(acp_thread::CommandCategory::Native)
-                                    && command.name.as_ref() == agent::COMPACT_COMMAND_NAME)
-                                    .then(|| IconName::Compact.path().into());
-
                                 Completion {
                                     replace_range: source_range.clone(),
                                     new_text,
                                     label,
                                     documentation: Some(command.documentation),
                                     source: project::CompletionSource::Custom,
-                                    icon_path,
+                                    icon_path: None,
                                     icon_color: None,
                                     match_start: None,
                                     snippet_deduplication_key: None,
@@ -2328,7 +2323,7 @@ fn collect_session_matches(cx: &App) -> Vec<SessionMatch> {
     let mut entries: Vec<&ThreadMetadata> = store
         .read(cx)
         .entries()
-        .filter(|t| !t.archived && t.agent_id == *agent::ZED_AGENT_ID)
+        .filter(|t| !t.archived)
         .collect();
     entries.sort_by_key(|t| Reverse(t.updated_at));
     entries

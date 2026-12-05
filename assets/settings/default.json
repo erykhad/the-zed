@@ -1188,156 +1188,8 @@
     // Maximum content width in pixels when limit_content_width is enabled.
     // Content will be centered within the panel.
     "max_content_width": 850,
-    // The default model to use when creating new threads.
-    "default_model": {
-      // The provider to use.
-      "provider": "anthropic",
-      // The model to use.
-      "model": "claude-sonnet-5-5",
-      // Whether thinking is enabled.
-      "enable_thinking": false,
-    },
-    // Additional parameters for language model requests. When making a request to a model, parameters will be taken
-    // from the last entry in this list that matches the model's provider and name. In each entry, both provider
-    // and model are optional, so that you can specify parameters for either one.
-    "model_parameters": [
-      // To set parameters for all requests to OpenAI models:
-      // {
-      //   "provider": "openai",
-      //   "temperature": 0.5
-      // }
-      //
-      // To set parameters for all requests in general:
-      // {
-      //   "temperature": 0
-      // }
-      //
-      // To set parameters for a specific provider and model:
-      // {
-      //   "provider": "anthropic",
-      //   "model": "claude-sonnet-5-5",
-      //   "temperature": 1.0
-      // }
-    ],
-    // Permission rules for tool actions.
-    //
-    // The "default" setting applies when no tool-specific rules match.
-    // For external agents that define their own permission modes,
-    // "deny" and "confirm" still take precedence — the external agent's
-    // permission system is only used when Zed would allow the action.
-    //
-    // Per-tool regex patterns ("tools" below) match against tool input text
-    // (commands, paths, URLs, etc.). For `copy_path` and `move_path`,
-    // patterns are matched independently against each path (source and
-    // destination).
-    "tool_permissions": {
-      // Global default permission when no tool-specific rules match.
-      // "allow" - Auto-approve without prompting
-      // "deny" - Auto-reject
-      // "confirm" - Prompt for approval (default). The edit_file and
-      //   write_file tools don't prompt for files inside the project unless
-      //   an "always_confirm" pattern matches.
-      "default": "confirm",
-      // Per-tool permission rules. Regex patterns match against tool input text.
-      // The per-tool "default" also applies to MCP tools.
-      // Each tool can have its own default and regex patterns.
-      "tools": {
-        // "terminal": {
-        //   "default": "confirm",
-        //   "always_confirm": [
-        //     // Destructive git operations
-        //     { "pattern": "git\\s+(reset|clean)\\s+--hard" },
-        //     { "pattern": "git\\s+push\\s+(-f|--force)" },
-        //   ],
-        // },
-        // "edit_file": {
-        //   "default": "confirm",
-        //   "always_deny": [
-        //     // Secrets and credentials
-        //     { "pattern": "\\.env($|\\.)" },
-        //     { "pattern": "secrets?/" },
-        //     { "pattern": "\\.pem$" },
-        //     { "pattern": "\\.key$" },
-        //   ],
-        // },
-      },
-    },
     // When enabled, agent edits will be displayed in single-file editors for review
     "single_file_review": false,
-    // Settings for automatic agent context compaction, which summarizes earlier
-    // messages to free up room in the model's context window once it grows too
-    // large.
-    "auto_compact": {
-      // Whether to automatically compact the agent's context near the limit.
-      "enabled": true,
-      // The threshold at which auto-compaction runs. One of:
-      //   - A percentage string ending in "%" (e.g. "90%"), measured against
-      //     the model's context window. Decimals are allowed (e.g. "95.5%").
-      //   - A positive integer: compact after that many tokens have been used
-      //     (e.g. 100000 compacts after 100,000 tokens are used).
-      //   - A negative integer: compact once that many tokens remain in the
-      //     context window (e.g. -20000 compacts once fewer than 20,000 remain).
-      // 0 is not a valid threshold.
-      "threshold": "90%",
-    },
-    "default_profile": "write",
-    "profiles": {
-      "write": {
-        "name": "Write",
-        "enable_all_context_servers": true,
-        "tools": {
-          "apply_code_action": true,
-          "ask_user": false,
-          "copy_path": true,
-          "create_directory": true,
-          "create_thread": true,
-          "delete_path": true,
-          "diagnostics": true,
-          "edit_file": true,
-          "fetch": true,
-          "find_path": true,
-          "find_references": true,
-          "get_code_actions": true,
-          "go_to_definition": true,
-          "grep": true,
-          "list_agents_and_models": true,
-          "list_directory": true,
-          "move_path": true,
-          "read_file": true,
-          "rename_symbol": true,
-          "skill": true,
-          "spawn_agent": true,
-          "terminal": true,
-          "write_file": true,
-        },
-      },
-      "ask": {
-        "name": "Ask",
-        // We don't know which of the context server tools are safe for the "Ask" profile, so we don't enable them by default.
-        // "enable_all_context_servers": true,
-        "tools": {
-          "ask_user": false,
-          "create_thread": true,
-          "diagnostics": true,
-          "fetch": true,
-          "find_path": true,
-          "find_references": true,
-          "get_code_actions": true,
-          "go_to_definition": true,
-          "grep": true,
-          "list_agents_and_models": true,
-          "list_directory": true,
-          "read_file": true,
-          "skill": true,
-          "spawn_agent": true,
-        },
-      },
-      "minimal": {
-        "name": "Minimal",
-        "enable_all_context_servers": false,
-        "tools": {},
-      },
-    },
     // Whether to show operating system notifications when a hidden agent has completed
     // its response, or else needs confirmation before it can run a
     // tool action.
@@ -1371,14 +1223,6 @@
     //
     // Example: "terminal_init_command": "claude"
     "terminal_init_command": "",
-    // Maximum size in bytes of a terminal tool command's output that is sent
-    // to the agent, when the command didn't request specific head/tail lines.
-    // Output beyond this limit is truncated; a value of 0 discards all
-    // command output. Larger values give the agent more context from verbose
-    // commands, but use more of the model's context window per tool call.
-    //
-    // Default: 16384
-    "terminal_output_limit_bytes": 16384,
     // How thinking blocks should be displayed by default in the agent panel.
     //
     // Default: auto
@@ -1405,12 +1249,6 @@
     //
     // Default: true
     "show_merge_conflict_indicator": true,
-    // Whether to automatically generate a title for Zed Agent threads using the
-    // summary model. When disabled, titles are only created when manually
-    // requested (e.g. via the thread's "Regenerate Thread Title" action).
-    //
-    // Default: true
-    "auto_generate_thread_titles": true,
   },
   // Whether to use language servers to provide code intelligence.
   "enable_language_server": true,

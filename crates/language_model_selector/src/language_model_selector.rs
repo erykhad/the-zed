@@ -1,6 +1,5 @@
 use std::{cmp::Reverse, sync::Arc};
 
-use agent_settings::AgentSettings;
 use collections::{HashMap, HashSet, IndexMap};
 use fuzzy::{StringMatch, StringMatchCandidate, match_strings};
 use gpui::{
@@ -14,14 +13,11 @@ use language_model::{
 use ordered_float::OrderedFloat;
 use picker::popover_menu::PickerPopoverMenu;
 use picker::{Picker, PickerDelegate};
-use settings::Settings;
 use ui::{PopoverMenuHandle, Tooltip, prelude::*};
 use zed_actions::agent::OpenSettings;
 
-mod favorite_models;
 mod model_selector_components;
 
-pub use favorite_models::toggle_in_settings;
 pub use model_selector_components::{
     ModelSelectorFooter, ModelSelectorHeader, ModelSelectorListItem, ModelSelectorTooltip,
 };
@@ -67,14 +63,7 @@ fn all_models(cx: &App) -> GroupedModels {
     let lm_registry = LanguageModelRegistry::global(cx).read(cx);
     let providers = lm_registry.visible_providers();
 
-    let mut favorites_index = FavoritesIndex::default();
-
-    for sel in &AgentSettings::get_global(cx).favorite_models {
-        favorites_index
-            .entry(sel.provider.0.clone().into())
-            .or_default()
-            .insert(sel.model.clone().into());
-    }
+    let favorites_index = FavoritesIndex::default();
 
     let recommended = providers
         .iter()

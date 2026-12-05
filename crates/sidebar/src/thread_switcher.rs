@@ -26,7 +26,6 @@ pub(crate) struct ThreadSwitcherThreadEntry {
     pub worktrees: Vec<ThreadItemWorktreeInfo>,
     pub diff_stats: DiffStats,
     pub is_draft: bool,
-    pub is_title_generating: bool,
     pub notified: bool,
     pub timestamp: SharedString,
 }
@@ -140,13 +139,6 @@ impl ThreadSwitcherEntry {
     fn is_draft(&self) -> bool {
         match self {
             Self::Thread(entry) => entry.is_draft,
-            Self::Terminal(_) => false,
-        }
-    }
-
-    fn is_title_generating(&self) -> bool {
-        match self {
-            Self::Thread(entry) => entry.is_title_generating,
             Self::Terminal(_) => false,
         }
     }
@@ -426,7 +418,6 @@ impl Render for ThreadSwitcher {
                             .when_some(entry.project_name(), |this, name| this.project_name(name))
                             .worktrees(entry.worktrees())
                             .timestamp(entry.timestamp())
-                            .title_generating(entry.is_title_generating())
                             .notified(entry.notified())
                             .when(diff_stats.lines_added > 0, |this| {
                                 this.added(diff_stats.lines_added as usize)

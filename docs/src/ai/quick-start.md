@@ -7,24 +7,6 @@ description: Choose the right Zed AI setup path for agents, edit prediction, and
 
 Use this page to choose the right AI setup path in Zed. If you already know the company, agent, or CLI you want to use, start with [AI by Company](./by-company.md).
 
-## Use the Zed Agent {#zed-agent}
-
-Use [Zed Agent](./zed-agent.md) when you want Zed's native agent to read, edit, search, and run code in your project.
-
-Zed Agent uses Zed's built-in tools, [Agent Profiles](./agent-profiles.md), [Skills](./skills.md), [Instructions](./instructions.md), and [MCP servers](./mcp.md).
-
-Start in the [Agent Panel](./agent-panel.md) to prompt the agent, add context, review changes, and manage threads.
-
-### Configure the Zed Agent {#configure-zed-agent}
-
-| If you want to...                         | Use                                       |
-| ----------------------------------------- | ----------------------------------------- |
-| Control tools and permissions             | [Agent Profiles](./agent-profiles.md)     |
-| Approve or deny individual tools          | [Tool Permissions](./tool-permissions.md) |
-| Add reusable task instructions            | [Skills](./skills.md)                     |
-| Add always-on personal or project context | [Instructions](./instructions.md)         |
-| Connect external tools and context        | [Model Context Protocol](./mcp.md)        |
-
 ## Use Another Coding Agent in Zed {#agent-cli}
 
 Use this path for Claude, Codex, OpenCode, Copilot, Cursor, Pi Coding Agent, Gemini CLI, or another coding agent.
@@ -40,8 +22,8 @@ External Agents and Terminal Threads usually own their own auth, model configura
 
 | If you want to...                                                           | Go to                                                                    |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Configure External Agents or MCP servers                                    | [Agent Settings](./agent-settings.md) with {#action agent::OpenSettings} |
-| Disable AI, configure tool permissions, or set up edit prediction providers | Settings Editor with {#action zed::OpenSettings}                         |
+| Configure External Agents, MCP servers, or Skills                           | [Agent Settings](./agent-settings.md) with {#action agent::OpenSettings} |
+| Disable AI or set up edit prediction providers                              | Settings Editor with {#action zed::OpenSettings}                         |
 | Edit advanced JSON-only settings                                            | Settings file with {#action zed::OpenSettingsFile}                       |
 
 For general settings mechanics, see [Configuring Zed](../configuring-zed.md).

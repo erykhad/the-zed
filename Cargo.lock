@@ -242,84 +242,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent"
-version = "0.1.0"
-dependencies = [
- "acp_thread",
- "action_log",
- "agent-client-protocol",
- "agent_servers",
- "agent_settings",
- "agent_skills",
- "anyhow",
- "async-channel 2.5.0",
- "async-io",
- "chrono",
- "client",
- "clock",
- "collections",
- "const_format",
- "context_server",
- "ctor",
- "db",
- "dunce",
- "editor",
- "env_logger 0.11.8",
- "eval_utils",
- "fs",
- "futures 0.3.34",
- "git",
- "gpui",
- "gpui_tokio",
- "handlebars 4.5.0",
- "heck 0.5.0",
- "html_to_markdown",
- "http_client",
- "http_proxy",
- "indoc",
- "itertools 0.14.0",
- "language",
- "language_model",
- "log",
- "lsp",
- "parking_lot",
- "paths",
- "pretty_assertions",
- "project",
- "prompt_store",
- "proptest",
- "quick-xml 0.41.0",
- "rand 0.9.4",
- "regex",
- "reqwest_client",
- "sandbox",
- "schemars 1.0.4",
- "serde",
- "serde_json",
- "settings",
- "shell_command_parser",
- "smallvec",
- "sqlez",
- "streaming_diff",
- "strsim",
- "task",
- "tempfile",
- "text",
- "theme",
- "theme_settings",
- "thiserror 2.0.21",
- "ui",
- "unindent",
- "url",
- "util",
- "uuid",
- "watch",
- "zed_env_vars",
- "zlog",
- "zstd",
-]
-
-[[package]]
 name = "agent-client-protocol"
 version = "5.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -409,22 +331,14 @@ name = "agent_settings"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "collections",
- "convert_case 0.11.0",
  "fs",
  "futures 0.3.34",
  "gpui",
- "language_model",
- "log",
  "paths",
  "project",
- "regex",
- "schemars 1.0.4",
- "serde",
  "serde_json",
  "serde_json_lenient",
  "settings",
- "util",
 ]
 
 [[package]]
@@ -438,6 +352,7 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "gpui",
+ "log",
  "paths",
  "project",
  "proto",
@@ -445,6 +360,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "settings",
  "url",
  "util",
 ]
@@ -455,7 +371,6 @@ version = "0.1.0"
 dependencies = [
  "acp_thread",
  "action_log",
- "agent",
  "agent-client-protocol",
  "agent_servers",
  "agent_settings",
@@ -1461,27 +1376,19 @@ dependencies = [
 name = "benchmarks"
 version = "0.1.0"
 dependencies = [
- "action_log",
- "agent",
- "agent_settings",
  "assets",
  "criterion",
  "editor",
- "futures 0.3.34",
  "gpui",
  "gpui_platform",
  "indoc",
  "itertools 0.14.0",
  "language",
- "language_model",
- "lsp",
  "markdown",
  "multi_buffer",
  "project",
- "prompt_store",
  "rand 0.9.4",
  "rpc",
- "serde_json",
  "settings",
  "text",
  "theme",
@@ -4358,48 +4265,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eval_cli"
-version = "0.1.0"
-dependencies = [
- "acp_thread",
- "agent",
- "agent-client-protocol",
- "agent_ui",
- "anyhow",
- "clap",
- "client",
- "ctrlc",
- "db",
- "debug_adapter_extension",
- "env_logger 0.11.8",
- "extension",
- "fs",
- "futures 0.3.34",
- "gpui",
- "gpui_platform",
- "gpui_tokio",
- "language",
- "language_extension",
- "language_model",
- "languages",
- "node_runtime",
- "paths",
- "project",
- "prompt_store",
- "release_channel",
- "reqwest_client",
- "serde",
- "serde_json",
- "settings",
- "shellexpand",
- "terminal_view",
- "theme",
- "theme_settings",
- "util",
- "watch",
-]
-
-[[package]]
 name = "eval_utils"
 version = "0.1.0"
 dependencies = [
@@ -6071,21 +5936,6 @@ dependencies = [
 
 [[package]]
 name = "handlebars"
-version = "4.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "faa67bab9ff362228eb3d00bd024a4965d8231bbb7921167f0cfa66c6626b225"
-dependencies = [
- "log",
- "pest",
- "pest_derive",
- "rust-embed",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "handlebars"
 version = "5.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d08485b96a0e6393e9e4d1b8d48cf74ad6c063cd905eb33f42c1ce3f0377539b"
@@ -7645,7 +7495,6 @@ dependencies = [
 name = "language_model_selector"
 version = "0.1.0"
 dependencies = [
- "agent_settings",
  "collections",
  "fs",
  "fuzzy",
@@ -8421,7 +8270,7 @@ dependencies = [
  "clap_complete",
  "elasticlunr-rs",
  "env_logger 0.11.8",
- "handlebars 5.1.2",
+ "handlebars",
  "log",
  "memchr",
  "once_cell",
@@ -9953,7 +9802,6 @@ version = "0.1.0"
 dependencies = [
  "acp_thread",
  "action_log",
- "agent",
  "agent-client-protocol",
  "agent_servers",
  "agent_ui",
@@ -12320,10 +12168,6 @@ dependencies = [
 name = "remote_server"
 version = "0.1.0"
 dependencies = [
- "acp_thread",
- "action_log",
- "agent",
- "agent-client-protocol",
  "agent_servers",
  "agent_skills",
  "anyhow",
@@ -12351,7 +12195,6 @@ dependencies = [
  "json_schema_store",
  "language",
  "language_extension",
- "language_model",
  "languages",
  "libc",
  "log",
@@ -13429,8 +13272,6 @@ dependencies = [
 name = "settings_ui"
 version = "0.1.0"
 dependencies = [
- "agent",
- "agent_settings",
  "agent_skills",
  "anyhow",
  "audio",
@@ -13563,7 +13404,6 @@ version = "0.1.0"
 dependencies = [
  "acp_thread",
  "action_log",
- "agent",
  "agent-client-protocol",
  "agent_settings",
  "agent_ui",
@@ -18541,7 +18381,6 @@ dependencies = [
  "acp_tools",
  "action_log",
  "activity_indicator",
- "agent",
  "agent-client-protocol",
  "agent_servers",
  "agent_settings",

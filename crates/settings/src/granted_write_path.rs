@@ -45,8 +45,7 @@ impl GrantedWritePath {
 
 // Hand-written serde so grants round-trip with legacy persisted data: a bare
 // JSON string deserializes to `{ requested, resolved: None }`, and a `None`
-// resolved serializes back as a bare string. This mirrors the string-or-object
-// approach used by `GrantedWritePathContent` in `settings_content`.
+// resolved serializes back as a bare string.
 impl serde::Serialize for GrantedWritePath {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match &self.resolved {

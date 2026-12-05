@@ -6905,23 +6905,12 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `max_idle_retained_threads`            | `5`                                             | Maximum eligible idle, reloadable threads retained in memory; `0` unloads every eligible idle thread.             |
 | `limit_content_width`                  | `true`                                          | Constrain and center panel content using `max_content_width`.                                                     |
 | `max_content_width`                    | `850`                                           | Content-width limit in pixels when `limit_content_width` is enabled.                                              |
-| `default_model.provider`               | `"anthropic"`                                   | Provider of the default model for new threads.                                                                    |
-| `default_model.model`                  | `"claude-sonnet-5-5"`                           | Default model for new threads.                                                                                    |
-| `default_model.enable_thinking`        | `false`                                         | Enable thinking for the default model.                                                                            |
-| `model_parameters`                     | `[]`                                            | Temperature overrides with optional provider/model filters; the last matching entry wins.                         |
-| `tool_permissions.default`             | `"confirm"`                                     | Fallback tool permission: `"allow"`, `"deny"`, or `"confirm"`.                                                    |
-| `tool_permissions.tools`               | `{}`                                            | Per-tool permissions and input-matching rules.                                                                    |
-| `default_profile`                      | `"write"`                                       | Default Zed Agent profile.                                                                                        |
-| `profiles`                             | Built-in `write`, `ask`, and `minimal` profiles | Named profiles controlling models and available tools.                                                            |
 | `single_file_review`                   | `false`                                         | Show edit-review controls in individual files as well as the review multibuffer.                                  |
-| `auto_compact.enabled`                 | `true`                                          | Summarize earlier messages automatically at the configured context threshold.                                     |
-| `auto_compact.threshold`               | `"90%"`                                         | Percentage of context capacity, positive tokens-used count, or negative tokens-remaining count.                   |
 | `notify_when_agent_waiting`            | `"always"`                                      | OS notifications when a hidden agent is done or needs confirmation: `"always"` or `"never"`.                      |
 | `play_sound_when_agent_done`           | `"never"`                                       | Completion and input-required sounds: `"never"`, `"when_hidden"`, or `"always"`.                                  |
 | `expand_edit_card`                     | `true`                                          | Expand new edit cards to show diffs.                                                                              |
 | `expand_terminal_card`                 | `true`                                          | Expand new terminal cards to show output.                                                                         |
 | `terminal_init_command`                | `""`                                            | Command run when creating or recreating a Terminal Thread shell, or an empty string to disable.                   |
-| `terminal_output_limit_bytes`          | `16384`                                         | Maximum bytes of terminal tool command output sent to the agent; `head_lines` or `tail_lines` bypasses the limit. |
 | `thinking_display`                     | `"auto"`                                        | Thinking-block presentation: `"auto"`, `"preview"`, `"always_expanded"`, or `"always_collapsed"`.                 |
 | `cancel_generation_on_terminal_stop`   | `true`                                          | Cancel generation when clicking the terminal tool's Stop button.                                                  |
 | `use_modifier_to_send`                 | `false`                                         | Require the platform's primary modifier with Enter to send messages.                                              |
@@ -6929,7 +6918,7 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `show_turn_stats`                      | `false`                                         | Show generation time and completed-turn duration.                                                                 |
 | `show_merge_conflict_indicator`        | `true`                                          | Show the status-bar merge-conflict indicator for agent-assisted resolution.                                       |
 
-Several of these settings have their own documentation with complete examples: [Model Temperature](../ai/agent-settings.md#model-temperature), [Automatic Compaction](../ai/agent-settings.md#automatic-compaction), [Agent Profiles](../ai/agent-profiles.md#settings), [Tool Permissions](../ai/tool-permissions.md#configuration), [Notifications](../ai/agent-panel.md#get-notified), and [Terminal Thread Initialization](../ai/terminal-threads.md#terminal-thread-init-command).
+Some of these settings have their own documentation with complete examples: [Notifications](../ai/agent-panel.md#get-notified) and [Terminal Thread Initialization](../ai/terminal-threads.md#terminal-thread-init-command).
 
 ### Prevent Idle Sleep
 
@@ -6940,11 +6929,6 @@ Several of these settings have their own documentation with complete examples: [
 **Options**
 
 `boolean` values
-
-### Subagent Model {#agent-subagent-model}
-
-- Description: The model, reasoning, and speed settings for new Zed Agent subagents. This setting does not configure external agents. See [Subagent Models](../ai/agent-settings.md#subagent-models).
-- Setting: `agent.subagent_model`
 
 ## Context Servers {#context-servers}
 

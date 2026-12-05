@@ -2,14 +2,13 @@ mod thread_switcher;
 
 use acp_thread::ThreadStatus;
 use action_log::DiffStats;
-use agent::{ThreadStore, ZED_AGENT_ID};
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::{AgentSettings, THREADS_LIST_MAX_WIDTH, THREADS_LIST_MIN_WIDTH};
 use agent_ui::terminal_thread_metadata_store::{
     TerminalThreadMetadata, TerminalThreadMetadataStore, terminal_title_prefix,
 };
 use agent_ui::thread_metadata_store::{
-    ThreadMetadata, ThreadMetadataStore, ThreadTitleChanged, WorktreePaths,
+    ThreadMetadata, ThreadMetadataStore, WorktreePaths,
     worktree_info_from_thread_paths,
 };
 use agent_ui::threads_archive_view::{
@@ -19,7 +18,7 @@ use agent_ui::threads_archive_view::{
 use agent_ui::{
     AcpThreadImportOnboarding, Agent, AgentPanel, AgentPanelEvent, ArchiveSelectedThread,
     CrossChannelImportOnboarding, DEFAULT_THREAD_TITLE, NewTerminalThread, NewThread,
-    RenameSelectedThread, TerminalId, ThreadId, ThreadImportModal, ThreadTitleRegenerationResult,
+    RenameSelectedThread, TerminalId, ThreadId, ThreadImportModal,
     channels_with_threads, import_threads_from_other_channels,
 };
 use agent_ui::{MessageEditorEvent, StateChange, thread_worktree_archive};
@@ -32,11 +31,9 @@ use gpui::{
     linear_gradient, list, prelude::*, px,
 };
 use itertools::Itertools;
-use language_model::LanguageModelRegistry;
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
 };
-use notifications::status_toast::StatusToast;
 use platform_title_bar::{SidebarWindowControls, TitleBarSettings, apply_title_bar_insets};
 use project::project_settings::ProjectSettings;
 use project::{AgentId, AgentRegistryStore, Event as ProjectEvent, WorktreeId};
@@ -211,7 +208,6 @@ struct ActiveThreadInfo {
     icon: IconName,
     icon_from_external_svg: Option<SharedString>,
     is_background: bool,
-    is_title_generating: bool,
     diff_stats: DiffStats,
 }
 
@@ -348,7 +344,6 @@ struct ThreadEntry {
     workspace: ThreadEntryWorkspace,
     is_live: bool,
     is_background: bool,
-    is_title_generating: bool,
     draft: Option<DraftKind>,
     highlight_positions: Vec<usize>,
     worktrees: Vec<ThreadItemWorktreeInfo>,
@@ -377,7 +372,6 @@ impl ThreadEntry {
         self.icon_from_external_svg = info.icon_from_external_svg.clone();
         self.is_live = true;
         self.is_background = info.is_background;
-        self.is_title_generating = info.is_title_generating;
         self.diff_stats = info.diff_stats;
     }
 }
@@ -931,9 +925,6 @@ pub struct Sidebar {
     active_entry: Option<ActiveEntry>,
     hovered_thread_index: Option<usize>,
     rename_target: Option<RenameTarget>,
-    /// Threads in the database-backed regeneration path need their own loading
-    /// state because they do not have a live `agent::Thread` to report it.
-    regenerating_titles: HashMap<ThreadId, Task<()>>,
     /// Starting a rename must seed the current title into the title editor,
     /// so this prevents that BufferEdited event from being interpreted as user input.
     suppress_next_rename_edit: bool,
@@ -1064,23 +1055,6 @@ impl Sidebar {
             this.schedule_update_entries(false, cx);
         })
         .detach();
-        cx.subscribe(
-            &ThreadMetadataStore::global(cx),
-            |this, _, event: &ThreadTitleChanged, cx| {
-                if event.stored_title.is_none()
-                    && this.regenerating_titles.remove(&event.thread_id).is_some()
-                {
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
-        cx.on_release(|this, _| {
-            for (_, generation) in this.regenerating_titles.drain() {
-                generation.detach();
-            }
-        })
-        .detach();
 
         cx.observe(
             &TerminalThreadMetadataStore::global(cx),
@@ -1125,7 +1099,6 @@ impl Sidebar {
             active_entry: None,
             hovered_thread_index: None,
             rename_target: None,
-            regenerating_titles: HashMap::default(),
             suppress_next_rename_edit: false,
 
             thread_last_accessed: HashMap::new(),
@@ -1620,7 +1593,6 @@ impl Sidebar {
         let resolve_agent_icon = |agent_id: &AgentId| -> (IconName, Option<SharedString>) {
             let agent = Agent::from(agent_id.clone());
             let icon = match agent {
-                Agent::NativeAgent => IconName::ZedAgent,
                 Agent::Custom { .. } => IconName::Terminal,
 
                 _ => IconName::ZedAgent,
@@ -1821,7 +1793,6 @@ impl Sidebar {
                             workspace,
                             is_live: false,
                             is_background: false,
-                            is_title_generating: false,
                             draft,
                             highlight_positions: Vec::new(),
                             worktrees,
@@ -3769,9 +3740,6 @@ impl Sidebar {
             return;
         };
         let agent = Agent::from(metadata.agent_id.clone());
-        if agent.is_native() {
-            return;
-        }
         let workspace =
             find_workspace_for_thread(multi_workspace.read(cx), metadata, cx).or_else(|| {
                 self.find_open_workspace_for_thread(metadata, cx)
@@ -3782,7 +3750,7 @@ impl Sidebar {
             return;
         };
         let connections = panel.read(cx).connection_store().clone();
-        let server = agent.server(<dyn fs::Fs>::global(cx), cx);
+        let server = agent.server();
         let entry = connections.update(cx, |connections, cx| {
             connections.request_connection(agent, server, cx)
         });
@@ -4022,171 +3990,6 @@ impl Sidebar {
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
-    }
-
-    fn open_closed_native_thread_as_markdown(
-        session_id: &acp::SessionId,
-        title: Option<SharedString>,
-        workspace: &Entity<Workspace>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let thread_store = ThreadStore::global(cx);
-        let load_task =
-            thread_store.update(cx, |store, cx| store.load_thread(session_id.clone(), cx));
-
-        let thread_title = title
-            .map(|t| t.to_string())
-            .unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_string());
-
-        let workspace = workspace.clone();
-
-        window
-            .spawn(cx, async move |cx| {
-                let db_thread = load_task.await?;
-                let Some(db_thread) = db_thread else {
-                    anyhow::bail!("Thread not found in database");
-                };
-
-                let markdown = db_thread.to_markdown();
-
-                cx.update(|window, cx| {
-                    agent_ui::open_markdown_in_workspace(
-                        thread_title,
-                        markdown,
-                        workspace,
-                        window,
-                        cx,
-                    )
-                })?
-                .await
-            })
-            .detach_and_log_err(cx);
-    }
-
-    fn show_thread_title_toast(workspace: Entity<Workspace>, message: &'static str, cx: &mut App) {
-        workspace.update(cx, |workspace, cx| {
-            let toast = StatusToast::new(message, cx, |this, _cx| {
-                this.icon(
-                    Icon::new(IconName::Warning)
-                        .size(IconSize::Small)
-                        .color(Color::Warning),
-                )
-                .dismiss_button(true)
-            });
-            workspace.toggle_status_toast(toast, cx);
-        });
-    }
-
-    fn show_no_thread_summary_model_toast(workspace: Entity<Workspace>, cx: &mut App) {
-        Self::show_thread_title_toast(
-            workspace,
-            "No model is configured for summarizing thread titles.",
-            cx,
-        );
-    }
-
-    fn regenerate_thread_title(
-        &mut self,
-        session_id: &acp::SessionId,
-        thread_id: ThreadId,
-        folder_paths: PathList,
-        thread_workspace: Option<Entity<Workspace>>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(panel) = thread_workspace
-            .as_ref()
-            .and_then(|w| w.read(cx).panel::<AgentPanel>(cx))
-        {
-            match panel.update(cx, |panel, cx| panel.regenerate_thread_title(thread_id, cx)) {
-                ThreadTitleRegenerationResult::Started
-                | ThreadTitleRegenerationResult::AlreadyGenerating => return,
-                ThreadTitleRegenerationResult::NoModel => {
-                    if let Some(workspace) = self.active_workspace(cx) {
-                        Self::show_no_thread_summary_model_toast(workspace, cx);
-                    }
-                    return;
-                }
-                ThreadTitleRegenerationResult::NotOpen => {}
-            }
-        }
-
-        let Some(model) = LanguageModelRegistry::read_global(cx).thread_summary_model(cx) else {
-            if let Some(workspace) = self.active_workspace(cx) {
-                Self::show_no_thread_summary_model_toast(workspace, cx);
-            }
-            return;
-        };
-
-        if self.regenerating_titles.contains_key(&thread_id) {
-            return;
-        }
-
-        let temperature = AgentSettings::temperature_for_model(&model, cx);
-
-        let thread_store = ThreadStore::global(cx);
-        let load_task =
-            thread_store.update(cx, |store, cx| store.load_thread(session_id.clone(), cx));
-        let session_id = session_id.clone();
-
-        cx.notify();
-
-        let generation = cx.spawn(async move |this, cx| {
-            let result: anyhow::Result<SharedString> = async {
-                let Some(db_thread) = load_task.await? else {
-                    anyhow::bail!("Thread not found in database");
-                };
-
-                let request = agent::build_thread_title_request(
-                    &session_id,
-                    &db_thread.messages,
-                    temperature,
-                );
-                let title =
-                    SharedString::from(agent::stream_thread_title(model, request, cx).await?);
-
-                let Some(mut db_thread) = thread_store
-                    .update(cx, |store, cx| store.load_thread(session_id.clone(), cx))
-                    .await?
-                else {
-                    anyhow::bail!("Thread not found in database");
-                };
-                db_thread.title = title.clone();
-
-                thread_store
-                    .update(cx, |store, cx| {
-                        store.save_thread(session_id, db_thread, folder_paths, cx)
-                    })
-                    .await?;
-
-                anyhow::Ok(title)
-            }
-            .await;
-
-            let title = result.log_err();
-            this.update(cx, |this, cx| {
-                this.regenerating_titles.remove(&thread_id);
-                match title {
-                    Some(title) => {
-                        ThreadMetadataStore::global(cx).update(cx, |store, cx| {
-                            store.set_generated_title(thread_id, title, cx);
-                        });
-                    }
-                    None => {
-                        if let Some(workspace) = this.active_workspace(cx) {
-                            Self::show_thread_title_toast(
-                                workspace,
-                                "Failed to regenerate thread title.",
-                                cx,
-                            );
-                        }
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        });
-        self.regenerating_titles.insert(thread_id, generation);
     }
 
     fn is_thread_active_in_workspace(
@@ -6186,7 +5989,6 @@ impl Sidebar {
                             .collect(),
                         diff_stats: thread.diff_stats,
                         is_draft: thread.draft.is_some(),
-                        is_title_generating: thread.is_title_generating,
                         notified,
                         timestamp,
                     }))
@@ -6567,11 +6369,6 @@ impl Sidebar {
             (thread.icon, thread.icon_from_external_svg.clone())
         };
 
-        let title_generating = thread.is_title_generating
-            || self
-                .regenerating_titles
-                .contains_key(&thread.metadata.thread_id);
-
         let thread_item = ThreadItem::new(id, title.clone())
             .base_bg(sidebar_bg)
             .icon(icon)
@@ -6585,7 +6382,6 @@ impl Sidebar {
             .worktrees(worktrees)
             .timestamp(timestamp)
             .highlight_positions(thread.highlight_positions.to_vec())
-            .title_generating(title_generating)
             .notified(has_notification)
             .when(thread.diff_stats.lines_added > 0, |this| {
                 this.added(thread.diff_stats.lines_added as usize)
@@ -6747,30 +6543,23 @@ impl Sidebar {
         let context_menu_id = SharedString::from(format!("thread-context-menu-{}", ix));
         let sidebar = cx.weak_entity();
 
-        let active_workspace = self.active_workspace(cx);
         let thread_workspace = match &thread_workspace {
             ThreadEntryWorkspace::Open(workspace) => Some(workspace.clone()),
             ThreadEntryWorkspace::Closed { .. } => None,
         };
 
-        let is_zed_thread = thread.metadata.agent_id.as_ref() == ZED_AGENT_ID.as_ref();
-        let can_open_as_markdown = thread.is_live || is_zed_thread;
-        let folder_paths = thread.metadata.folder_paths().clone();
+        let can_open_as_markdown = thread.is_live;
 
         right_click_menu(context_menu_id)
             .trigger(move |_, _, _| thread_item)
             .menu({
                 let thread_id = thread.metadata.thread_id;
-                let markdown_title = Some(thread.metadata.display_title());
                 let rename_title = title;
                 move |_window, cx| {
                     let session_id = session_id.clone();
                     let sidebar = sidebar.clone();
-                    let active_workspace = active_workspace.clone();
                     let thread_workspace = thread_workspace.clone();
-                    let markdown_title = markdown_title.clone();
                     let rename_title = rename_title.clone();
-                    let folder_paths = folder_paths.clone();
                     ContextMenu::build(_window, cx, move |mut menu, _window, _cx| {
                         menu = menu.entry("Rename Title", None, {
                             let sidebar = sidebar.clone();
@@ -6790,39 +6579,15 @@ impl Sidebar {
                             }
                         });
 
-                        if is_zed_thread {
-                            menu = menu.entry("Regenerate Thread Title", None, {
-                                let session_id = session_id.clone();
-                                let sidebar = sidebar.clone();
-                                let thread_workspace = thread_workspace.clone();
-                                let folder_paths = folder_paths.clone();
-                                move |_window, cx| {
-                                    sidebar
-                                        .update(cx, |sidebar, cx| {
-                                            sidebar.regenerate_thread_title(
-                                                &session_id,
-                                                thread_id,
-                                                folder_paths.clone(),
-                                                thread_workspace.clone(),
-                                                cx,
-                                            );
-                                        })
-                                        .ok();
-                                }
-                            });
-                        }
-
                         if can_open_as_markdown {
                             menu = menu.entry("Open Thread as Markdown", None, {
-                                let session_id = session_id.clone();
-                                let markdown_title = markdown_title.clone();
                                 let thread_workspace = thread_workspace.clone();
                                 move |window, cx| {
                                     if let Some(thread_workspace) = thread_workspace.as_ref()
                                         && let Some(panel) =
                                             thread_workspace.read(cx).panel::<AgentPanel>(cx)
                                     {
-                                        let opened = panel.update(cx, |panel, cx| {
+                                        panel.update(cx, |panel, cx| {
                                             panel.open_thread_as_markdown(
                                                 thread_id,
                                                 thread_workspace.clone(),
@@ -6830,21 +6595,6 @@ impl Sidebar {
                                                 cx,
                                             )
                                         });
-                                        if opened {
-                                            return;
-                                        }
-                                    }
-
-                                    if is_zed_thread
-                                        && let Some(active_workspace) = &active_workspace
-                                    {
-                                        Self::open_closed_native_thread_as_markdown(
-                                            &session_id,
-                                            markdown_title.clone(),
-                                            active_workspace,
-                                            window,
-                                            cx,
-                                        );
                                     }
                                 }
                             });
@@ -8413,9 +8163,6 @@ fn all_thread_infos_for_workspace(
             let title = thread
                 .title()
                 .unwrap_or_else(|| DEFAULT_THREAD_TITLE.into());
-            let is_title_generating = thread_view_ref
-                .as_native_thread(cx)
-                .is_some_and(|native_thread| native_thread.read(cx).is_generating_title());
             let session_id = thread.session_id().clone();
             let is_background = agent_panel.is_retained_thread(&conversation_thread_id);
 
@@ -8440,7 +8187,6 @@ fn all_thread_infos_for_workspace(
                 icon,
                 icon_from_external_svg,
                 is_background,
-                is_title_generating,
                 diff_stats,
             })
         });

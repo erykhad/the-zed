@@ -205,7 +205,7 @@ impl DeviceSessions {
         };
         let project_id = meta_string("projectId");
         let agent = match meta_string("agent") {
-            Some(agent_id) => match agent_by_id(Some(agent_id.as_str()), cx) {
+            Some(agent_id) => match agent_by_id(&agent_id, cx) {
                 Some(agent) => Task::ready(Some(agent)),
                 None => {
                     responder
