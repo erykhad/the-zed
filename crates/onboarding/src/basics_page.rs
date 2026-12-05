@@ -11,7 +11,7 @@ use theme::{Appearance, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeAppearanceMode, ThemeName, ThemeSelection, ThemeSettings};
 use ui::{
     AgentSetupButton, StatefulInteractiveElement, SwitchField, TintColor, ToggleButtonGroup,
-    ToggleButtonGroupSize, ToggleButtonSimple, ToggleButtonWithIcon, Tooltip, prelude::*,
+    ToggleButtonGroupSize, ToggleButtonSimple, Tooltip, prelude::*,
 };
 
 use crate::{
