@@ -55,7 +55,6 @@
   - [Instructions](./ai/instructions.md)
 - [Parallel Agents](./ai/parallel-agents.md)
 - [Paired Devices](./ai/paired-devices.md)
-- [Inline Assistant](./ai/inline-assistant.md)
 - [Edit Prediction](./ai/edit-prediction.md)
 - [AI Privacy](./ai/privacy-and-security.md)
   - [Feedback and Training Data](./ai/ai-improvement.md)

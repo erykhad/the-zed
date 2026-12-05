@@ -3523,7 +3523,6 @@ dependencies = [
 name = "diagnostics"
 version = "0.1.0"
 dependencies = [
- "agent_settings",
  "anyhow",
  "collections",
  "ctor",
@@ -11425,16 +11424,13 @@ version = "0.1.0"
 dependencies = [
  "agent_skills",
  "anyhow",
- "assets",
  "chrono",
  "collections",
  "db",
  "fs",
  "futures",
  "gpui",
- "handlebars 4.5.0",
  "heed",
- "language",
  "log",
  "parking_lot",
  "paths",
