@@ -339,15 +339,36 @@ enum AgentPanelEntryKind {
 
 #[derive(Serialize, Deserialize, Debug)]
 struct SerializedAgentPanel {
+    #[serde(default, deserialize_with = "none_if_unknown")]
     selected_agent: Option<Agent>,
     #[serde(default)]
     last_created_entry_kind: AgentPanelEntryKind,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "none_if_unknown")]
     last_active_thread: Option<SerializedActiveThread>,
     #[serde(default)]
     last_active_terminal_id: Option<String>,
     #[serde(default)]
     new_draft_thread_id: Option<ThreadId>,
+}
+
+/// Reads a value this build can't read as `None`, so that the rest of the saved panel survives.
+/// Upstream Zed, which shares the database, saves its own agent as `"native_agent"`.
+fn none_if_unknown<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum KnownOrUnknown<T> {
+        Known(Option<T>),
+        Unknown(serde::de::IgnoredAny),
+    }
+
+    Ok(match KnownOrUnknown::deserialize(deserializer)? {
+        KnownOrUnknown::Known(value) => value,
+        KnownOrUnknown::Unknown(_) => None,
+    })
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -11124,6 +11145,59 @@ mod tests {
             Some(Agent::Stub),
             "a saved agent that's gone should give way to the first agent in `agent_servers`"
         );
+    }
+
+    #[gpui::test]
+    async fn test_restored_panel_naming_an_unknown_agent_keeps_the_draft(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+        cx.update(|cx| install_custom_agent("stub", cx));
+        let (workspace, panel, mut cx) = load_panel_in_new_window(cx).await;
+        crate::test_support::open_draft_with_connection(
+            &panel,
+            StubAgentConnection::new(),
+            &mut cx,
+        );
+        crate::test_support::type_draft_prompt(&panel, "Unsent draft", &mut cx);
+        let draft_thread_id = active_thread_id(&panel, &mut cx);
+        panel.update(&mut cx, |panel, cx| panel.serialize(cx));
+        cx.run_until_parked();
+
+        // Upstream Zed saves its built-in agent as `"native_agent"`, which the fork can't read.
+        let workspace_id = workspace
+            .read_with(&cx, |workspace, _cx| workspace.database_id())
+            .expect("the workspace should have a database id");
+        let kvp = cx.update(|_window, cx| KeyValueStore::global(cx));
+        let scope = kvp.scoped(AGENT_PANEL_KEY);
+        let key = i64::from(workspace_id).to_string();
+        let mut saved_panel: serde_json::Value = serde_json::from_str(
+            &scope
+                .read(&key)
+                .expect("the panel should be readable")
+                .expect("the panel should be saved"),
+        )
+        .expect("the saved panel should be JSON");
+        saved_panel["selected_agent"] = json!("native_agent");
+        scope
+            .write(key, saved_panel.to_string())
+            .await
+            .expect("the panel should be writable");
+
+        let restored_panel = load_panel(&workspace, &mut cx).await;
+
+        restored_panel.read_with(&cx, |panel, cx| {
+            let draft = panel
+                .draft_thread
+                .as_ref()
+                .expect("an unknown saved agent should not lose the draft");
+            assert_eq!(draft.read(cx).thread_id, draft_thread_id);
+            assert_eq!(
+                panel.selected_agent,
+                Some(Agent::Stub),
+                "an unknown saved agent should give way to the first agent in `agent_servers`"
+            );
+        });
     }
 
     #[gpui::test]
