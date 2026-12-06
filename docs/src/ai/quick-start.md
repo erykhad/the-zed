@@ -22,8 +22,8 @@ External Agents and Terminal Threads usually own their own auth, model configura
 
 | If you want to...                                                           | Go to                                                                    |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Configure External Agents, MCP servers, or Skills                           | [Agent Settings](./agent-settings.md) with {#action agent::OpenSettings} |
-| Disable AI or set up edit prediction providers                              | Settings Editor with {#action zed::OpenSettings}                         |
+| Configure External Agents, MCP servers, or Skills                           | [Agent Settings](./agent-settings.md) with `agent: open settings`        |
+| Disable AI or set up edit prediction providers                              | Settings Editor with `zed: open settings`                                |
 | Edit advanced JSON-only settings                                            | Settings file with {#action zed::OpenSettingsFile}                       |
 
 For general settings mechanics, see [Configuring Zed](../configuring-zed.md).

@@ -196,7 +196,7 @@ To completely turn off edit prediction, explicitly set the provider to `none`, l
 }
 ```
 
-## GitHub Copilot {#github-copilot}
+## GitHub Copilot
 
 To use GitHub Copilot as your provider, set this in your settings file ([how to edit](../configuring-zed.md#settings-files)):
 
