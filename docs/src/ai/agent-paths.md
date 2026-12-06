@@ -1,9 +1,4 @@
----
-title: AI Agents in Zed
-description: Compare External Agents and Terminal Threads.
----
-
-# Agents
+# Agent Paths
 
 Zed supports two agent paths. Choose the path based on how you want agentic work to run.
 
@@ -14,7 +9,7 @@ Zed supports two agent paths. Choose the path based on how you want agentic work
 
 An agent path is sometimes called a harness. It is the way agentic work is started, displayed, configured, and controlled in Zed.
 
-## Thread Types {#thread-types}
+## Thread Types
 
 Threads are the units shown in the [Threads Sidebar](./parallel-agents.md#threads-sidebar). Thread types include:
 

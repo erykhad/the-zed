@@ -23,7 +23,7 @@ Agent paths decide how agentic work runs in Zed.
 
 The [Threads Sidebar](./parallel-agents.md#threads-sidebar) is where you organize agent work. You can run multiple agent threads and Terminal Threads at once, each using a different agent and working against different projects.
 
-See [Agents](./agents.md) for a comparison.
+See [Agent Paths](./agent-paths.md) for a comparison.
 
 ## AI Features {#ai-features}
 
@@ -37,4 +37,4 @@ Zed has several AI-powered workflows:
 
 Use [AI Quick Start](./quick-start.md) to choose the right setup path, add agents or MCP servers, and turn AI off.
 
-For privacy, data boundaries, and opt-in data sharing, see [AI Privacy](./privacy-and-security.md) and [Feedback and Training Data](./ai-improvement.md).
+For privacy and data boundaries, see [AI Privacy](./privacy-and-security.md).

@@ -250,8 +250,7 @@ On macOS, you can launch a specific release channel by passing the channel name 
 
 ```sh
 zed --stable myfile.txt
-zed --preview myfile.txt
-zed --nightly myfile.txt
+zed --dev myfile.txt
 ```
 
 ## WSL Integration (Windows)

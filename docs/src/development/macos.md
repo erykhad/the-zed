@@ -119,7 +119,7 @@ This fork's release workflows don't archive the `zed.dwarf` that `script/bundle-
 
 ### During the incident
 
-- Run `sample Zed 10 -f zed-sample.txt` (adjust the process name for Preview or Nightly).
+- Run `sample Zed 10 -f zed-sample.txt`.
 - Get the exact build: type {#action zed::About} in the command palette and copy the version and commit.
 
 Keep the `zed-sample.txt` file together with the exact version.

@@ -1522,9 +1522,9 @@
   //
   // Default: false
   "disable_ai": false,
-  // Whether to periodically check for a newer Zed version. Updates are not
-  // downloaded or installed. This setting may be ignored on Linux if installed
-  // through a package manager.
+  // Whether to download and install updates from this fork's GitHub releases.
+  // Zed checks when it starts and then every hour. This setting may be ignored
+  // on Linux if installed through a package manager.
   "auto_update": true,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
@@ -2619,21 +2619,6 @@
   // The server to connect to. If the environment variable
   // ZED_SERVER_URL is set, it will override this setting.
   "server_url": "https://zed.dev",
-  // Settings overrides to use when using Zed Preview.
-  // Mostly useful for developers who are managing multiple instances of Zed.
-  "preview": {
-    // "theme": "Andromeda"
-  },
-  // Settings overrides to use when using Zed Nightly.
-  // Mostly useful for developers who are managing multiple instances of Zed.
-  "nightly": {
-    // "theme": "Andromeda"
-    "instrumentation": {
-      "performance_profiler": {
-        "enabled": true,
-      },
-    },
-  },
   // Settings overrides to use when using Zed Stable.
   // Mostly useful for developers who are managing multiple instances of Zed.
   "stable": {

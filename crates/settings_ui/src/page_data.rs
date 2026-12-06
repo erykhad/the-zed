@@ -392,7 +392,7 @@ fn general_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SectionHeader("Auto Update"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Auto Update",
-                description: "Whether to periodically check for a newer version of Zed. Updates are not downloaded or installed.",
+                description: "Whether to download and install updates from this fork's GitHub releases. Zed checks when it starts and then every hour.",
                 field: Box::new(SettingField {
                     json_path: Some("auto_update"),
                     pick: |settings_content| settings_content.auto_update.as_ref(),
