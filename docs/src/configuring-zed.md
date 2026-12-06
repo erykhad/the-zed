@@ -75,27 +75,23 @@ Zed has some compatibility support for Emacs and Vim [modelines](./modelines.md)
 
 ## Per-Release Channel Overrides
 
-Use different settings for Stable, Preview, or Nightly builds by adding top-level channel keys:
+Use different settings for release builds and development builds by adding top-level `stable` and `dev` keys:
 
 ```json [settings]
 {
   "theme": "One Dark",
   "buffer_font_size": 15,
-  "nightly": {
+  "dev": {
     "theme": "Rosé Pine",
     "buffer_font_size": 18
-  },
-  "preview": {
-    "theme": "Catppuccin Mocha"
   }
 }
 ```
 
 With this configuration:
 
-- **Stable** uses One Dark with a 15px buffer font
-- **Preview** uses Catppuccin Mocha with a 15px buffer font
-- **Nightly** uses Rosé Pine with an 18px buffer font
+- **Stable** (release builds) uses One Dark with a 15px buffer font
+- **Dev** (builds from source) uses Rosé Pine with an 18px buffer font
 
 Changes made in the Settings Editor apply across all channels.
 

@@ -72,16 +72,6 @@ Zed includes built-in AI assistance. Open the Agent Panel with `Cmd+Shift+A` (ma
 
 See [AI Overview](./ai/overview.md) to set up agents and learn what's possible.
 
-## Coming from Another Editor?
-
-We have dedicated guides for switching from other editors:
-
-- [VS Code](./migrate/vs-code.md) — Import settings, map keybindings, find equivalent features
-- [IntelliJ IDEA](./migrate/intellij.md) — Adapt to Zed's approach to navigation and refactoring
-- [PyCharm](./migrate/pycharm.md) — Set up Python development in Zed
-- [WebStorm](./migrate/webstorm.md) — Configure JavaScript/TypeScript workflows
-- [RustRover](./migrate/rustrover.md) — Rust development in Zed
-
 ## Report a Problem
 
 This is a personal fork of Zed. To report a bug, [file an issue](https://github.com/erykhad/the-zed/issues/new/choose). If it also happens in official Zed, report it [upstream](https://github.com/zed-industries/zed/issues) instead.
