@@ -8,12 +8,6 @@ const ELAPSED_DISPLAY_THRESHOLD: Duration = Duration::from_secs(10);
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-pub struct TerminalSandboxWarning {
-    pub title: SharedString,
-    pub detail: SharedString,
-    pub docs_url: SharedString,
-}
-
 #[derive(IntoElement, RegisterComponent)]
 pub struct TerminalToolHeader {
     id: SharedString,
@@ -25,7 +19,6 @@ pub struct TerminalToolHeader {
     truncated_tooltip: Option<SharedString>,
     failed: bool,
     exit_code: Option<i64>,
-    sandbox_warning: Option<TerminalSandboxWarning>,
     on_toggle_expand: Option<ClickHandler>,
     on_stop: Option<ClickHandler>,
     stop_description: SharedString,
@@ -51,7 +44,6 @@ impl TerminalToolHeader {
             truncated_tooltip: None,
             failed: false,
             exit_code: None,
-            sandbox_warning: None,
             on_toggle_expand: None,
             on_stop: None,
             stop_description: "Also possible by placing your cursor inside the terminal and using regular terminal bindings.".into(),
@@ -85,11 +77,6 @@ impl TerminalToolHeader {
     pub fn failed(mut self, exit_code: Option<i64>) -> Self {
         self.failed = true;
         self.exit_code = exit_code;
-        self
-    }
-
-    pub fn sandbox_warning(mut self, warning: TerminalSandboxWarning) -> Self {
-        self.sandbox_warning = Some(warning);
         self
     }
 
@@ -136,7 +123,6 @@ impl RenderOnce for TerminalToolHeader {
             truncated_tooltip,
             failed,
             exit_code,
-            sandbox_warning,
             on_toggle_expand,
             on_stop,
             stop_description,
@@ -240,26 +226,6 @@ impl RenderOnce for TerminalToolHeader {
                                 this.tooltip(Tooltip::text(format!("Exited with code {code}")))
                             }),
                     )
-            })
-            .when_some(sandbox_warning, |header, warning| {
-                let TerminalSandboxWarning {
-                    title,
-                    detail,
-                    docs_url,
-                } = warning;
-                header.child(
-                    IconButton::new(child_id("sandbox-not-applied"), IconName::LockOff)
-                        .icon_size(IconSize::Small)
-                        .tooltip(move |_window, cx| {
-                            Tooltip::with_meta(
-                                title.clone(),
-                                None,
-                                format!("{detail} Click to learn more about sandboxing."),
-                                cx,
-                            )
-                        })
-                        .on_click(move |_, _, cx| cx.open_url(&docs_url)),
-                )
             });
 
         v_flex()
@@ -350,12 +316,6 @@ impl Component for TerminalToolHeader {
                 .into_any_element()
         };
 
-        let sandbox_warning = || TerminalSandboxWarning {
-            title: "Ran without sandbox".into(),
-            detail: "Unsandboxed execution is allowed for the rest of this thread.".into(),
-            docs_url: client::zed_urls::sandboxing_docs(None).into(),
-        };
-
         v_flex()
             .gap_4()
             .child(example_group(vec![
@@ -415,19 +375,6 @@ impl Component for TerminalToolHeader {
                     ),
                 ),
                 single_example(
-                    "Ran without sandbox",
-                    card(
-                        "sandbox",
-                        TerminalToolHeader::new(
-                            "sandbox",
-                            "preview-terminal-header-group-sandbox",
-                            working_dir,
-                            false,
-                        )
-                        .sandbox_warning(sandbox_warning()),
-                    ),
-                ),
-                single_example(
                     "Long path (truncated from the start)",
                     div()
                         .w_80()
@@ -454,8 +401,7 @@ impl Component for TerminalToolHeader {
                         )
                         .elapsed(Duration::from_secs(3671))
                         .truncated("Output was truncated")
-                        .failed(Some(1))
-                        .sandbox_warning(sandbox_warning()),
+                        .failed(Some(1)),
                     ),
                 ),
             ]))

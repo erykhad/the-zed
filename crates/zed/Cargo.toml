@@ -173,7 +173,6 @@ remote.workspace = true
 repl.workspace = true
 reqwest_client.workspace = true
 rope.workspace = true
-sandbox.workspace = true
 search.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -224,9 +223,6 @@ gpui = { workspace = true, features = ["profiler", "windows-manifest"] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 windows_resources.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-sandbox_linux.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 gpui = { workspace = true, features = ["profiler", "wayland", "x11"] }

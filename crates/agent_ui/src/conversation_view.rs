@@ -621,15 +621,6 @@ fn permission_option_for_action(
     options: &PermissionOptions,
     kind: acp_v2::PermissionOptionKind,
 ) -> Option<&acp_v2::PermissionOption> {
-    if kind == acp_v2::PermissionOptionKind::AllowAlways
-        && let PermissionOptions::Flat(options) = options
-        && let Some(option) = options.iter().find(|option| {
-            option.option_id.0.as_ref() == acp_thread::SandboxPermission::AllowAlways.as_id()
-        })
-    {
-        return Some(option);
-    }
-
     options.first_option_of_kind(kind)
 }
 
@@ -16452,44 +16443,6 @@ pub(crate) mod tests {
                 acp_v2::PermissionOptionKind::RejectOnce,
             ),
         ])
-    }
-
-    fn sandbox_permission_options() -> PermissionOptions {
-        PermissionOptions::Flat(vec![
-            acp_v2::PermissionOption::new(
-                acp_v2::PermissionOptionId::new("allow"),
-                "Allow once",
-                acp_v2::PermissionOptionKind::AllowOnce,
-            ),
-            acp_v2::PermissionOption::new(
-                acp_v2::PermissionOptionId::new("allow_thread"),
-                "Allow for this thread",
-                acp_v2::PermissionOptionKind::AllowAlways,
-            ),
-            acp_v2::PermissionOption::new(
-                acp_v2::PermissionOptionId::new("allow_always"),
-                "Allow always",
-                acp_v2::PermissionOptionKind::AllowAlways,
-            ),
-            acp_v2::PermissionOption::new(
-                acp_v2::PermissionOptionId::new("deny"),
-                "Deny",
-                acp_v2::PermissionOptionKind::RejectOnce,
-            ),
-        ])
-    }
-
-    #[test]
-    fn permission_option_for_action_prefers_explicit_sandbox_allow_always() {
-        let options = sandbox_permission_options();
-
-        let option = super::permission_option_for_action(
-            &options,
-            acp_v2::PermissionOptionKind::AllowAlways,
-        )
-        .unwrap();
-
-        assert_eq!(option.option_id.0.as_ref(), "allow_always");
     }
 
     #[test]

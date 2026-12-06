@@ -277,8 +277,8 @@ mod tests {
     #[test]
     fn test_docs_url() {
         assert_eq!(
-            docs_url("ai/sandboxing"),
-            "https://github.com/erykhad/the-zed/blob/main/docs/src/ai/sandboxing.md"
+            docs_url("ai/external-agents"),
+            "https://github.com/erykhad/the-zed/blob/main/docs/src/ai/external-agents.md"
         );
         assert_eq!(
             docs_url("linux#could-not-start-inotify"),

@@ -165,151 +165,6 @@ pub fn command_category_from_meta(meta: Option<&acp_v2::Meta>) -> Option<Command
 /// Key used in ACP ToolCall meta to store the session id and message indexes
 pub const SUBAGENT_SESSION_INFO_META_KEY: &str = "subagent_session_info";
 
-pub const SANDBOX_AUTHORIZATION_META_KEY: &str = "sandbox_authorization";
-
-/// Stable `PermissionOption` ids for the sandbox-escalation approval prompt.
-///
-/// These are shared across the option construction (in the agent), the outcome
-/// dispatch, and the UI so the distinct grant lifetimes stay in sync. Note
-/// that `AllowThread` and `AllowAlways` both use
-/// `PermissionOptionKind::AllowAlways`; the id is what distinguishes them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SandboxPermission {
-    AllowOnce,
-    AllowThread,
-    AllowAlways,
-    Deny,
-}
-
-impl SandboxPermission {
-    pub fn as_id(self) -> &'static str {
-        match self {
-            Self::AllowOnce => "allow",
-            Self::AllowThread => "allow_thread",
-            Self::AllowAlways => "allow_always",
-            Self::Deny => "deny",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "allow" => Some(Self::AllowOnce),
-            "allow_thread" => Some(Self::AllowThread),
-            "allow_always" => Some(Self::AllowAlways),
-            "deny" => Some(Self::Deny),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct SandboxAuthorizationDetails {
-    #[serde(default)]
-    pub command: Option<String>,
-    /// Specific hosts the command requested network access to, in canonical
-    /// form (`github.com`, `*.npmjs.org`). Empty when no specific hosts were
-    /// requested (see `network_all_hosts`).
-    #[serde(default)]
-    pub network_hosts: Vec<String>,
-    /// Whether the command requested access to any host ("arbitrary network
-    /// access"). The `network` alias deserializes the field this replaced —
-    /// a plain bool meaning "network access" — so details persisted by older
-    /// builds still render the network request.
-    #[serde(default, alias = "network")]
-    pub network_all_hosts: bool,
-
-    #[serde(default)]
-    pub allow_fs_write_all: bool,
-    #[serde(default)]
-    pub unsandboxed: bool,
-    #[serde(default)]
-    pub write_paths: Vec<settings::GrantedWritePath>,
-    /// The agent-provided justification for requesting these permissions,
-    /// shown to the user (attributed to the agent) in the approval prompt.
-    #[serde(default)]
-    pub reason: String,
-}
-
-pub fn meta_with_sandbox_authorization(details: SandboxAuthorizationDetails) -> acp_v2::Meta {
-    acp_v2::Meta::from_iter([(
-        SANDBOX_AUTHORIZATION_META_KEY.into(),
-        serde_json::to_value(details).unwrap_or_default(),
-    )])
-}
-
-pub fn sandbox_authorization_details_from_meta(
-    meta: &Option<acp_v2::Meta>,
-) -> Option<SandboxAuthorizationDetails> {
-    meta.as_ref()
-        .and_then(|m| m.get(SANDBOX_AUTHORIZATION_META_KEY))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-}
-
-pub const SANDBOX_FALLBACK_AUTHORIZATION_META_KEY: &str = "sandbox_fallback_authorization";
-
-/// Stable `PermissionOption` id for the "Retry" choice in the sandbox
-/// *fallback* prompt (shown when the OS sandbox can't be created on this
-/// system). The remaining choices reuse the [`SandboxPermission`] ids.
-pub const SANDBOX_FALLBACK_RETRY_OPTION_ID: &str = "retry";
-
-/// Details shown when the OS sandbox could not be created for a command and
-/// the user is asked whether to run it without a sandbox. Distinct from
-/// [`SandboxAuthorizationDetails`] (a model-requested *escalation*): here the
-/// sandbox itself failed, so the prompt explains why and offers a retry.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct SandboxFallbackAuthorizationDetails {
-    #[serde(default)]
-    pub command: Option<String>,
-    /// Human-readable reason the OS sandbox could not be created (for example,
-    /// "bwrap not found on PATH"), shown to the user so they can decide
-    /// whether to run the command without a sandbox.
-    #[serde(default)]
-    pub reason: String,
-    /// Slug of the sandboxing docs section that best explains how to fix this
-    /// failure (see [`crate::SandboxCreationError::docs_section`]), rendered as a
-    /// "Learn more" link. `None` when the cause is unknown.
-    #[serde(default)]
-    pub docs_section: Option<String>,
-}
-
-pub fn meta_with_sandbox_fallback_authorization(
-    details: SandboxFallbackAuthorizationDetails,
-) -> acp_v2::Meta {
-    acp_v2::Meta::from_iter([(
-        SANDBOX_FALLBACK_AUTHORIZATION_META_KEY.into(),
-        serde_json::to_value(details).unwrap_or_default(),
-    )])
-}
-
-pub fn sandbox_fallback_authorization_details_from_meta(
-    meta: &Option<acp_v2::Meta>,
-) -> Option<SandboxFallbackAuthorizationDetails> {
-    meta.as_ref()
-        .and_then(|m| m.get(SANDBOX_FALLBACK_AUTHORIZATION_META_KEY))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-}
-
-/// Meta key recording why the OS sandbox was not applied to a terminal tool
-/// call, even though sandboxing was active for the thread. The value is a
-/// serialized [`SandboxNotAppliedReason`]. Surfaced as a warning in the UI and
-/// used to explain the situation to both the user and the agent.
-pub const SANDBOX_NOT_APPLIED_META_KEY: &str = "sandbox_not_applied";
-
-pub fn meta_with_sandbox_not_applied(reason: &SandboxNotAppliedReason) -> acp_v2::Meta {
-    acp_v2::Meta::from_iter([(
-        SANDBOX_NOT_APPLIED_META_KEY.into(),
-        serde_json::to_value(reason).unwrap_or_default(),
-    )])
-}
-
-pub fn sandbox_not_applied_from_meta(
-    meta: &Option<acp_v2::Meta>,
-) -> Option<SandboxNotAppliedReason> {
-    meta.as_ref()
-        .and_then(|m| m.get(SANDBOX_NOT_APPLIED_META_KEY))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SubagentSessionInfo {
     /// The session id of the subagent sessiont that was spawned
@@ -1204,12 +1059,6 @@ pub struct ToolCall {
     advertises_cancel: bool,
     pub tool_name: Option<SharedString>,
     pub subagent_session_info: Option<SubagentSessionInfo>,
-    pub sandbox_authorization_details: Option<SandboxAuthorizationDetails>,
-    pub sandbox_fallback_authorization_details: Option<SandboxFallbackAuthorizationDetails>,
-    /// Why this terminal command ran without the OS sandbox even though
-    /// sandboxing was active (see [`SANDBOX_NOT_APPLIED_META_KEY`]). `None` when
-    /// the command was sandboxed normally (or sandboxing was off).
-    pub sandbox_not_applied: Option<SandboxNotAppliedReason>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1475,10 +1324,6 @@ impl ToolCall {
         };
         let tool_name = name.clone().or_else(|| tool_name_from_meta(&meta));
         let subagent_session_info = subagent_session_info_from_meta(&meta);
-        let sandbox_authorization_details = sandbox_authorization_details_from_meta(&meta);
-        let sandbox_fallback_authorization_details =
-            sandbox_fallback_authorization_details_from_meta(&meta);
-        let sandbox_not_applied = sandbox_not_applied_from_meta(&meta);
         let label = Self::new_label(
             origin,
             title.as_ref().filter(|title| !title.trim().is_empty()),
@@ -1513,9 +1358,6 @@ impl ToolCall {
                 .is_some_and(|capabilities| capabilities.cancel.is_some()),
             tool_name,
             subagent_session_info,
-            sandbox_authorization_details,
-            sandbox_fallback_authorization_details,
-            sandbox_not_applied,
         };
         result.update_raw_output_content(&language_registry, cx);
         Ok(result)
@@ -1676,15 +1518,6 @@ impl ToolCall {
                 if let Some(value) = subagent_session_info_from_meta(&meta) {
                     self.subagent_session_info = Some(value);
                 }
-                if let Some(value) = sandbox_authorization_details_from_meta(&meta) {
-                    self.sandbox_authorization_details = Some(value);
-                }
-                if let Some(value) = sandbox_fallback_authorization_details_from_meta(&meta) {
-                    self.sandbox_fallback_authorization_details = Some(value);
-                }
-                if let Some(value) = sandbox_not_applied_from_meta(&meta) {
-                    self.sandbox_not_applied = Some(value);
-                }
                 if meta.is_some() {
                     self.meta = meta;
                 }
@@ -1694,11 +1527,6 @@ impl ToolCall {
                 let meta_changed = MetadataUpdate::V2(meta).apply(&mut self.meta) || cleared;
                 if meta_changed {
                     self.subagent_session_info = subagent_session_info_from_meta(&self.meta);
-                    self.sandbox_authorization_details =
-                        sandbox_authorization_details_from_meta(&self.meta);
-                    self.sandbox_fallback_authorization_details =
-                        sandbox_fallback_authorization_details_from_meta(&self.meta);
-                    self.sandbox_not_applied = sandbox_not_applied_from_meta(&self.meta);
                 }
                 if name_changed || meta_changed {
                     self.tool_name = self
@@ -8454,7 +8282,6 @@ impl AcpThread {
         extra_env: Vec<(String, String)>,
         cwd: Option<PathBuf>,
         output_byte_limit: Option<u64>,
-        sandbox_wrap: Option<SandboxWrap>,
         shell: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
@@ -8492,27 +8319,12 @@ impl AcpThread {
                 let env = env.await;
 
                 let mut builder = ShellBuilder::new(&Shell::Program(shell), is_windows);
-                if headless
-                    || (cfg!(any(target_os = "linux", target_os = "windows"))
-                        && sandbox_wrap.is_some())
-                {
+                if headless {
                     builder = builder.non_interactive();
                 }
                 let (task_command, task_args) = builder
                     .redirect_stdin_to_dev_null()
                     .build(Some(command.clone()), &args);
-                // The sandbox owns the network proxy (for restricted-network
-                // policies) and injects the child's proxy env vars, returning
-                // the env to spawn with.
-                let (task_command, task_args, task_env, sandbox) = cx
-                    .background_spawn(prepare_sandbox_wrap(
-                        task_command,
-                        task_args,
-                        cwd.clone(),
-                        sandbox_wrap,
-                        env,
-                    ))
-                    .await?;
                 let terminal = project
                     .update(cx, |project, cx| {
                         project.create_terminal_task(
@@ -8520,7 +8332,7 @@ impl AcpThread {
                                 command: Some(task_command),
                                 args: task_args,
                                 cwd: cwd.clone(),
-                                env: task_env,
+                                env,
                                 ..Default::default()
                             },
                             cx,
@@ -8536,7 +8348,6 @@ impl AcpThread {
                         output_byte_limit.map(|l| l as usize),
                         terminal,
                         language_registry,
-                        sandbox,
                         cx,
                     )
                 }))
@@ -8628,9 +8439,6 @@ impl AcpThread {
                 output_byte_limit.map(|l| l as usize),
                 terminal,
                 language_registry,
-                // External terminal providers manage their own sandboxing
-                // (if any). We don't wrap their commands.
-                None,
                 cx,
             )
         });
@@ -11020,21 +10828,6 @@ mod tests {
             );
             assert_eq!(invalid.to_markdown(cx), "tool://preview.png");
         });
-    }
-
-    #[test]
-    fn sandbox_authorization_details_deserialize_legacy_network_bool() {
-        // Older builds persisted `network: bool`; the `alias` on
-        // `network_all_hosts` must keep those details rendering as a
-        // network request rather than silently dropping it.
-        let details: SandboxAuthorizationDetails =
-            serde_json::from_value(json!({ "network": true })).unwrap();
-        assert!(details.network_all_hosts);
-        assert!(details.network_hosts.is_empty());
-
-        let details: SandboxAuthorizationDetails =
-            serde_json::from_value(json!({ "network": false })).unwrap();
-        assert!(!details.network_all_hosts);
     }
 
     #[gpui::test]
@@ -17119,7 +16912,6 @@ mod tests {
                     ],
                     None,
                     None,
-                    None,
                     util::get_default_system_shell_preferring_bash(),
                     cx,
                 )
@@ -17147,7 +16939,6 @@ mod tests {
                     "echo native-output".into(),
                     Vec::new(),
                     Vec::new(),
-                    None,
                     None,
                     None,
                     util::get_default_system_shell_preferring_bash(),

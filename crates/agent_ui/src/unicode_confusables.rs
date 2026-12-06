@@ -1,12 +1,12 @@
-//! Detection of "surprising" Unicode characters in the domains and paths shown
-//! in sandbox privilege-escalation prompts.
+//! Detection of "surprising" Unicode characters in the domains shown in
+//! elicitation prompts.
 //!
 //! Homoglyph/confusable attacks (a Cyrillic `а` standing in for a Latin `a`),
 //! invisible characters (zero-width spaces), and bidirectional overrides can
 //! make a requested domain or path look like something it is not, tricking the
 //! user into granting access to the wrong target. Domains reach the prompt in
 //! Punycode (`xn--…`) ASCII form, so a lookalike host is decoded back to
-//! Unicode before scanning; paths are scanned as they are displayed.
+//! Unicode before scanning.
 
 use unicode_script::UnicodeScript as _;
 
