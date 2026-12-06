@@ -102,9 +102,6 @@ alias zed="/Applications/Zed.app/Contents/MacOS/cli"
 
 # User install (Zed in ~/Applications)
 alias zed="$HOME/Applications/Zed.app/Contents/MacOS/cli"
-
-# Preview build (Zed Preview in ~/Applications)
-alias zed="$HOME/Applications/Zed Preview.app/Contents/MacOS/cli"
 ```
 
 Add the line that matches your install to your shell configuration file. Use `~/.zshrc` for Zsh (the default on modern macOS) or `~/.bashrc` for Bash.

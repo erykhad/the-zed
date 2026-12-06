@@ -10,9 +10,7 @@ As you type, Zed requests predictions from the edit prediction provider, which r
 
 The provider is [GitHub Copilot](#github-copilot), the only edit prediction provider in this fork.
 
-For privacy and training data details, see
-[AI Privacy](./privacy-and-security.md) and
-[Feedback and Training Data](./ai-improvement.md#edit-predictions).
+For privacy details, see [AI Privacy](./privacy-and-security.md).
 
 ## Getting Started {#getting-started}
 

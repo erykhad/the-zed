@@ -404,8 +404,8 @@ pub fn init(cx: &mut App) {
                     let Some(update) = rate_limit.and_then(LiveUpdate::parse) else {
                         return;
                     };
-                    // Zed only knows a connection's account when ACP beta
-                    // features are on. Unverified updates are ignored.
+                    // Zed only knows a connection's account when the agent
+                    // reports its auth status. Unverified updates are ignored.
                     let Some(account) = thread.connection().auth_status().and_then(|mut status| {
                         status.borrow().as_ref().and_then(Account::from_auth_status)
                     }) else {

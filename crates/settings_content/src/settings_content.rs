@@ -211,8 +211,8 @@ pub struct SettingsContent {
     /// Configuration of audio in Zed.
     pub audio: Option<AudioSettingsContent>,
 
-    /// Whether to periodically check for a newer version of Zed. Updates are
-    /// not downloaded or installed.
+    /// Whether to download and install updates from this fork's GitHub
+    /// releases. Zed checks when it starts and then every hour.
     ///
     /// Default: true
     pub auto_update: Option<bool>,
