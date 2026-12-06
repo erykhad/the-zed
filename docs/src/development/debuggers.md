@@ -16,7 +16,7 @@ GDB is not supported on Apple Silicon Macs.
 
 ## Release build profile considerations
 
-By default, builds using the release profile (the profile used for nightly, preview, and stable) include limited debug info.
+By default, builds using the release profile (the profile used for releases) include limited debug info.
 
 This is done by setting the `profile.(release).debug` field in the root `Cargo.toml` field to `"limited"`.
 

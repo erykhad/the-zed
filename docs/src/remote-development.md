@@ -18,8 +18,6 @@ Remote development requires two computers, your local machine that runs the Zed 
 
 On your local machine, Zed runs its UI, talks to language models, uses Tree-sitter to parse and syntax-highlight code, and stores unsaved changes and recent projects. The source code, language servers, tasks, and the terminal all run on the remote server. [AI features](./ai/overview.md) work in remote sessions, including the Agent Panel.
 
-> **Note:** The original version of remote development sent traffic via Zed's servers. As of Zed v0.157 you can no longer use that mode.
-
 ## Setup
 
 1. Install Zed. See [Installing Zed](./installation.md).
