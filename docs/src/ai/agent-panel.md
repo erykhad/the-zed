@@ -114,7 +114,6 @@ These notifications can be used together or individually, and you can use the `a
 In the Settings Editor, set **Notify When Agent Waiting** to **Always** or **Never**.
 Notifications appear only when the agent's status is not visible in the active window.
 Your operating system controls their placement and whether they are allowed to appear.
-The older `primary_screen` and `all_screens` values still enable notifications, but no longer control which screen displays them.
 
 ### Reviewing Changes {#reviewing-changes}
 

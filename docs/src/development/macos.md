@@ -115,7 +115,7 @@ How to get a symbolicated CPU profile from a released (non-dev) Zed instance.
 Use this when Zed is using a lot of CPU.
 
 Released macOS binaries are stripped of local symbols, so `sample` and Instruments show raw addresses for most frames.
-This fork's release workflows don't set `SENTRY_AUTH_TOKEN`, so `script/bundle-mac` doesn't archive `zed.dwarf` for published releases. The steps below need the `zed.dwarf` written by the same `script/bundle-mac` run that built the binary you are sampling. A rebuild of the same commit has a different binary UUID.
+This fork's release workflows don't archive the `zed.dwarf` that `script/bundle-mac` extracts. The steps below need the `zed.dwarf` written by the same `script/bundle-mac` run that built the binary you are sampling. A rebuild of the same commit has a different binary UUID.
 
 ### During the incident
 

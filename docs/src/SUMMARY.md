@@ -182,7 +182,6 @@
 # Reference
 
 - [All Settings](./reference/all-settings.md)
-- [All Actions](./all-actions.md)
 - [CLI Reference](./reference/cli.md)
 
 # Developing Zed
@@ -193,7 +192,6 @@
   - [macOS](./development/macos.md)
   - [Linux](./development/linux.md)
   - [Windows](./development/windows.md)
-  - [FreeBSD](./development/freebsd.md)
   - [Using Debuggers](./development/debuggers.md)
   - [Performance](./performance.md)
   - [UI/UX Checklist](./development/ui-checklist.md)

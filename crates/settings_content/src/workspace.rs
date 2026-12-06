@@ -518,7 +518,6 @@ pub enum DefaultOpenBehavior {
 #[serde(rename_all = "snake_case")]
 pub enum RestoreOnStartupBehavior {
     /// Always start with an empty editor tab
-    #[serde(alias = "none")]
     EmptyTab,
     /// Restore the workspace that was closed last.
     LastWorkspace,
@@ -1201,11 +1200,9 @@ impl DocumentFoldingRanges {
 pub enum DocumentSymbols {
     /// Use tree-sitter queries to compute document symbols for outlines and breadcrumbs (default).
     #[default]
-    #[serde(alias = "tree_sitter")]
     Off,
     /// Use the language server's `textDocument/documentSymbol` LSP response for outlines and
     /// breadcrumbs. When enabled, tree-sitter is not used for document symbols.
-    #[serde(alias = "language_server")]
     On,
 }
 

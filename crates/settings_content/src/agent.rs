@@ -141,21 +141,6 @@ pub struct AgentSettingsContent {
     ///
     /// Default: true
     pub flexible: Option<bool>,
-    /// The deprecated version of `threads_sidebar.position`.
-    ///
-    /// Don't use this field.
-    #[schemars(skip)]
-    pub sidebar_side: Option<SidebarDockPosition>,
-    /// The deprecated version of `threads_sidebar.default_width`.
-    ///
-    /// Don't use this field.
-    #[schemars(skip)]
-    pub threads_sidebar_default_width: Option<crate::PixelSetting>,
-    /// The deprecated version of `threads_sidebar.auto_open`.
-    ///
-    /// Don't use this field.
-    #[schemars(skip)]
-    pub threads_sidebar_auto_open: Option<bool>,
     /// Maximum number of idle threads with loadable sessions to retain in the
     /// agent panel. Set to 0 to unload every eligible idle thread when it is
     /// no longer active.
@@ -249,7 +234,6 @@ impl AgentSettingsContent {
     }
 
     pub fn set_threads_sidebar_position(&mut self, position: Option<SidebarDockPosition>) {
-        self.sidebar_side = None;
         self.threads_sidebar.get_or_insert_default().position = position;
     }
 
@@ -257,12 +241,10 @@ impl AgentSettingsContent {
         &mut self,
         default_width: Option<crate::PixelSetting>,
     ) {
-        self.threads_sidebar_default_width = None;
         self.threads_sidebar.get_or_insert_default().default_width = default_width;
     }
 
     pub fn set_threads_sidebar_auto_open(&mut self, auto_open: Option<bool>) {
-        self.threads_sidebar_auto_open = None;
         self.threads_sidebar.get_or_insert_default().auto_open = auto_open;
     }
 
@@ -287,7 +269,6 @@ impl AgentSettingsContent {
 #[serde(rename_all = "snake_case")]
 pub enum NotifyWhenAgentWaiting {
     #[default]
-    #[serde(alias = "primary_screen", alias = "all_screens")]
     Always,
     Never,
 }
@@ -487,8 +468,6 @@ pub enum CustomAgentServerSettings {
         #[serde(default, skip_serializing_if = "HashMap::is_empty")]
         favorite_config_option_values: HashMap<String, Vec<String>>,
     },
-    // Used for the ACP extension migration
-    #[serde(alias = "extension")]
     Registry {
         /// Additional environment variables to pass to the agent.
         ///

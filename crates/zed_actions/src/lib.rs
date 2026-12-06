@@ -39,13 +39,10 @@ actions!(
     zed,
     [
         /// Opens the settings editor.
-        #[action(deprecated_aliases = ["zed_actions::OpenSettingsEditor"])]
         OpenSettings,
         /// Opens the settings JSON file.
-        #[action(deprecated_aliases = ["zed_actions::OpenSettings"])]
         OpenSettingsFile,
         /// Opens project-specific settings.
-        #[action(deprecated_aliases = ["zed_actions::OpenProjectSettings"])]
         OpenProjectSettings,
         /// Opens the project tasks configuration.
         OpenProjectTasks,
@@ -54,10 +51,8 @@ actions!(
         /// Opens the default keymap file.
         OpenDefaultKeymap,
         /// Opens the user keymap file.
-        #[action(deprecated_aliases = ["zed_actions::OpenKeymap"])]
         OpenKeymapFile,
         /// Opens the keymap editor.
-        #[action(deprecated_aliases = ["zed_actions::OpenKeymapEditor"])]
         OpenKeymap,
         /// Opens server settings.
         OpenServerSettings,
@@ -271,12 +266,9 @@ pub mod workspace {
     actions!(
         workspace,
         [
-            #[action(deprecated_aliases = ["editor::CopyPath", "outline_panel::CopyPath", "project_panel::CopyPath"])]
             CopyPath,
-            #[action(deprecated_aliases = ["editor::CopyRelativePath", "outline_panel::CopyRelativePath", "project_panel::CopyRelativePath"])]
             CopyRelativePath,
             /// Opens the selected file with the system's default application.
-            #[action(deprecated_aliases = ["project_panel::OpenWithSystem"])]
             OpenWithSystem,
         ]
     );
@@ -345,7 +337,6 @@ pub mod git {
             /// Create a git remote.
             CreateRemote,
             /// Opens the git branch selector.
-            #[action(deprecated_aliases = ["branches::OpenRecent"])]
             Branch,
             /// Shows uncommitted changes across the project.
             ViewUncommittedChanges,
@@ -576,12 +567,10 @@ pub mod agent {
         agent,
         [
             /// Opens the agent settings UI.
-            #[action(deprecated_aliases = ["agent::OpenConfiguration"])]
             OpenSettings,
             /// Starts a chat conversation with the agent.
             Chat,
             /// Toggles the language model selector dropdown.
-            #[action(deprecated_aliases = ["assistant::ToggleModelSelector", "assistant2::ToggleModelSelector"])]
             ToggleModelSelector,
             /// Cycles through favorited models in the ACP model selector.
             CycleFavoriteModels,
@@ -590,7 +579,6 @@ pub mod agent {
             /// Logs out of the current external agent
             LogoutAgent,
             /// Add the current selection as context for threads in the agent panel.
-            #[action(deprecated_aliases = ["assistant::QuoteSelection", "agent::QuoteSelection"])]
             AddSelectionToThread,
             /// Resets the agent panel zoom levels (agent UI and buffer font sizes).
             ResetAgentZoom,
@@ -657,7 +645,6 @@ pub mod assistant {
         [
             /// Toggles the agent panel.
             Toggle,
-            #[action(deprecated_aliases = ["assistant::ToggleFocus"])]
             ToggleFocus,
             FocusAgent,
             /// Opens the skill creator window for creating a new skill.
@@ -668,7 +655,6 @@ pub mod assistant {
             #[action(name = "OpenProjectAGENTS.mdRules")]
             OpenProjectAgentsMdRules,
             /// Opens the skills manager in the settings window.
-            #[action(deprecated_aliases = ["agent::OpenRulesLibrary", "assistant::OpenRulesLibrary", "assistant::DeployPromptLibrary"])]
             ManageSkills,
         ]
     );
