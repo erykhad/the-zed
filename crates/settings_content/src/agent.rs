@@ -1,8 +1,8 @@
 use collections::HashMap;
-use schemars::{JsonSchema, json_schema};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings_macros::{MergeFrom, with_fallible_options};
-use std::{borrow::Cow, path::PathBuf};
+use std::path::PathBuf;
 
 use crate::DockPosition;
 
@@ -301,68 +301,6 @@ impl PlaySoundWhenAgentDone {
             PlaySoundWhenAgentDone::WhenHidden => !visible,
             PlaySoundWhenAgentDone::Always => true,
         }
-    }
-}
-
-#[with_fallible_options]
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct LanguageModelSelection {
-    pub provider: LanguageModelProviderSetting,
-    pub model: String,
-    #[serde(default)]
-    pub enable_thinking: bool,
-    pub effort: Option<String>,
-    pub speed: Option<language_model_core::Speed>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, MergeFrom)]
-pub struct LanguageModelProviderSetting(pub String);
-
-impl JsonSchema for LanguageModelProviderSetting {
-    fn schema_name() -> Cow<'static, str> {
-        "LanguageModelProviderSetting".into()
-    }
-
-    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        // list the builtin providers as a subset so that we still auto complete them in the settings
-        json_schema!({
-            "anyOf": [
-                {
-                    "type": "string",
-                    "enum": [
-                        "amazon-bedrock",
-                        "anthropic",
-                        "deepseek",
-                        "google",
-                        "lmstudio",
-                        "mistral",
-                        "ollama",
-                        "openai",
-                        "openai-subscribed",
-                        "opencode",
-                        "openrouter",
-                        "vercel_ai_gateway",
-                        "x_ai",
-                        "x_ai_subscribed"
-                    ]
-                },
-                {
-                    "type": "string",
-                }
-            ]
-        })
-    }
-}
-
-impl From<String> for LanguageModelProviderSetting {
-    fn from(provider: String) -> Self {
-        Self(provider)
-    }
-}
-
-impl From<&str> for LanguageModelProviderSetting {
-    fn from(provider: &str) -> Self {
-        Self(provider.to_string())
     }
 }
 

@@ -31,7 +31,6 @@ use gpui::{
     Window, div, img, linear_color_stop, linear_gradient, list, pulsating_between,
 };
 use language::{Buffer, Language};
-use language_model::{LanguageModelCompletionError, ProviderErrorCategory};
 use markdown::{
     CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle,
 };
@@ -113,33 +112,7 @@ pub use thread_view::*;
 pub(crate) enum ThreadError {
     Refusal,
     AuthenticationRequired(SharedString),
-    RateLimitExceeded {
-        provider: SharedString,
-    },
-    ServerOverloaded {
-        provider: SharedString,
-    },
-    PromptTooLarge,
-    NoCredentials {
-        provider: SharedString,
-    },
-    StreamError {
-        provider: SharedString,
-    },
-    AuthenticationFailed {
-        provider: SharedString,
-    },
-    PermissionDenied {
-        provider: SharedString,
-        message: Option<SharedString>,
-    },
-    ProviderRejection {
-        message: SharedString,
-    },
     MaxOutputTokens,
-    ApiError {
-        provider: SharedString,
-    },
     Other {
         message: SharedString,
     },
@@ -163,56 +136,6 @@ impl From<&anyhow::Error> for ThreadError {
                     .unwrap_or_else(|| auth_error.to_string())
                     .into(),
             )
-        } else if let Some(lm_error) = error.downcast_ref::<LanguageModelCompletionError>() {
-            use LanguageModelCompletionError::*;
-            match lm_error {
-                ProviderRejection {
-                    provider,
-                    message,
-                    category,
-                    ..
-                } => match category {
-                    ProviderErrorCategory::RateLimit => Self::RateLimitExceeded {
-                        provider: provider.to_string().into(),
-                    },
-                    ProviderErrorCategory::Overloaded => Self::ServerOverloaded {
-                        provider: provider.to_string().into(),
-                    },
-                    ProviderErrorCategory::PromptTooLarge { .. } => Self::PromptTooLarge,
-                    ProviderErrorCategory::Authentication => Self::AuthenticationFailed {
-                        provider: provider.to_string().into(),
-                    },
-                    ProviderErrorCategory::Permission => Self::PermissionDenied {
-                        provider: provider.to_string().into(),
-                        message: Some(message.clone().into()),
-                    },
-                    ProviderErrorCategory::EndpointNotFound => Self::ApiError {
-                        provider: provider.to_string().into(),
-                    },
-                    ProviderErrorCategory::InvalidEncryptedContent
-                    | ProviderErrorCategory::ContentPolicy
-                    | ProviderErrorCategory::PaymentRequired
-                    | ProviderErrorCategory::InvalidRequest
-                    | ProviderErrorCategory::Conflict
-                    | ProviderErrorCategory::Timeout
-                    | ProviderErrorCategory::InternalServer
-                    | ProviderErrorCategory::Other => Self::ProviderRejection {
-                        message: message.clone().into(),
-                    },
-                },
-                NoApiKey { provider } => Self::NoCredentials {
-                    provider: provider.to_string().into(),
-                },
-                StreamEndedUnexpectedly { provider }
-                | ApiReadResponseError { provider, .. }
-                | DeserializeResponse { provider, .. }
-                | HttpSend { provider, .. } => Self::StreamError {
-                    provider: provider.to_string().into(),
-                },
-                _ => Self::Other {
-                    message: format!("{:#}", error).into(),
-                },
-            }
         } else {
             Self::Other {
                 message: format!("{:#}", error).into(),
@@ -4297,79 +4220,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn test_thread_error_preserves_native_error_precedence() {
-        let provider_error = LanguageModelCompletionError::from_provider_response(
-            language_model::OPEN_AI_PROVIDER_NAME,
-            None,
-            None,
-            "Try again later".to_string(),
-            None,
-            ProviderErrorCategory::RateLimit,
-        );
-        let error = anyhow!(acp_v2::Error::internal_error()).context(provider_error);
-        assert!(matches!(
-            ThreadError::from(&error),
-            ThreadError::RateLimitExceeded { provider }
-                if provider.as_ref() == language_model::OPEN_AI_PROVIDER_NAME.to_string().as_str()
-        ));
-        assert!(matches!(
-            ThreadError::from(&error.context(MaxOutputTokensError)),
-            ThreadError::MaxOutputTokens
-        ));
-    }
-
-    #[test]
-    fn test_provider_rejection_preserves_provider_message() {
-        let provider_error = LanguageModelCompletionError::from_provider_response(
-            language_model::OPEN_AI_PROVIDER_NAME,
-            None,
-            Some("cyber_policy".to_string()),
-            "This content was flagged as potentially violating our terms of use.".to_string(),
-            None,
-            ProviderErrorCategory::Other,
-        );
-
-        let error = ThreadError::from(anyhow!(provider_error));
-
-        assert!(matches!(
-            error,
-            ThreadError::ProviderRejection { message }
-                if message == "This content was flagged as potentially violating our terms of use."
-        ));
-    }
-
-    #[test]
-    fn test_payment_required_preserves_provider_message() {
-        for provider in [
-            language_model::LanguageModelProviderName::new("OpenRouter"),
-            language_model::OPEN_AI_PROVIDER_NAME,
-            language_model::ANTHROPIC_PROVIDER_NAME,
-        ] {
-            for status in [None, Some(http_client::StatusCode::PAYMENT_REQUIRED)] {
-                let provider_error = LanguageModelCompletionError::from_provider_response(
-                    provider.clone(),
-                    status,
-                    Some("402".to_string()),
-                    "Insufficient credits. Add credits to your account.".to_string(),
-                    None,
-                    ProviderErrorCategory::PaymentRequired,
-                );
-
-                let error = ThreadError::from(anyhow!(provider_error));
-
-                assert!(
-                    matches!(
-                        &error,
-                        ThreadError::ProviderRejection { message }
-                            if message == "Insufficient credits. Add credits to your account."
-                    ),
-                    "expected provider billing message for {provider}, got: {error:?}"
-                );
-            }
-        }
-    }
-
     #[gpui::test]
     async fn test_drop(cx: &mut TestAppContext) {
         init_test(cx);
@@ -6114,7 +5964,6 @@ pub(crate) mod tests {
     #[gpui::test]
     async fn test_cancel_failure_preserves_draft_and_queued_messages(cx: &mut TestAppContext) {
         init_test(cx);
-        cx.update(language_model::init);
         for action in ["stop", "interrupt", "queued"] {
             let connection = StubAgentConnection::new().with_receipt_submissions(true);
             let (conversation_view, cx) =
@@ -6295,7 +6144,6 @@ pub(crate) mod tests {
     #[gpui::test]
     async fn test_reported_error_after_acceptance_pauses_queue(cx: &mut TestAppContext) {
         init_test(cx);
-        cx.update(language_model::init);
         let connection = StubAgentConnection::new().with_receipt_submissions(true);
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
@@ -6326,22 +6174,17 @@ pub(crate) mod tests {
                 .expect("running local work");
             thread
                 .report_local_execution_error(
-                    Arc::new(anyhow!(LanguageModelCompletionError::NoApiKey {
-                        provider: language_model::ANTHROPIC_PROVIDER_NAME,
-                    })),
+                    Arc::new(anyhow!("local work failed")),
                     cx,
                 )
                 .expect("failed local work");
         });
         cx.run_until_parked();
         thread_view.read_with(cx, |view, cx| {
-            let Some(ThreadError::NoCredentials { provider }) = &view.thread_error else {
-                panic!("local provider error classification should be retained");
+            let Some(ThreadError::Other { message }) = &view.thread_error else {
+                panic!("the local error should be shown");
             };
-            assert_eq!(
-                provider.to_string(),
-                language_model::ANTHROPIC_PROVIDER_NAME.to_string()
-            );
+            assert_eq!(message.as_ref(), "local work failed");
             assert_eq!(view.message_queue(cx).len(), 1);
             assert!(view.message_queue(cx).auto_send_candidate(false).is_none());
         });

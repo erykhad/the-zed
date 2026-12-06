@@ -4,7 +4,6 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use collections::{HashMap, HashSet, IndexMap};
 use gpui::{Context, Entity, SharedString, Task};
-use language_model::DisabledReason;
 use project::{AgentId, Project};
 use serde::{Deserialize, Serialize};
 use std::{any::Any, error::Error, fmt, path::PathBuf, rc::Rc};
@@ -747,6 +746,15 @@ pub enum AgentModelIcon {
     Named(IconName),
     /// Path to a custom SVG icon file.
     Path(SharedString),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisabledReason(pub SharedString);
+
+impl DisabledReason {
+    pub fn new(reason: impl Into<SharedString>) -> Self {
+        Self(reason.into())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

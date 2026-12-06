@@ -623,11 +623,6 @@ fn main() {
         );
         command_palette::init(cx);
         copilot_ui::init(&app_state, cx);
-        language_model::init(cx);
-        language_model::set_credentials_read_gate::<SettingsStore>(
-            |cx| project::DisableAiSettings::get_global(cx).disable_ai,
-            cx,
-        );
         acp_tools::init(cx);
         zed::remote_debug::init(cx);
         snippet_provider::init(cx);

@@ -6330,7 +6330,6 @@ mod tests {
         init_test(cx);
         cx.update(|cx| {
             TerminalThreadMetadataStore::init_global(cx);
-            language_model::LanguageModelRegistry::test(cx);
         });
 
         let fs = FakeFs::new(cx.executor());
@@ -6773,7 +6772,6 @@ mod tests {
         init_test(cx);
         cx.update(|cx| {
             TerminalThreadMetadataStore::init_global(cx);
-            language_model::LanguageModelRegistry::test(cx);
         });
 
         let fs = FakeFs::new(cx.executor());

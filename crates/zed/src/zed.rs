@@ -6172,7 +6172,6 @@ mod tests {
             outline_panel::init(cx);
             terminal_view::init(cx);
             image_viewer::init(cx);
-            language_model::init(cx);
             project::AgentRegistryStore::init_global(
                 cx,
                 app_state.fs.clone(),

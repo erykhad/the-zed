@@ -1979,7 +1979,6 @@ mod tests {
             prompt_store::init(cx);
             <dyn Fs>::set_global(fs, cx);
             ThreadMetadataStore::init_global(cx);
-            language_model::LanguageModelRegistry::test(cx);
         });
         cx.run_until_parked();
     }
