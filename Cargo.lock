@@ -100,7 +100,6 @@ dependencies = [
  "file_icons",
  "futures",
  "gpui",
- "http_proxy",
  "image",
  "indoc",
  "itertools 0.14.0",
@@ -114,7 +113,6 @@ dependencies = [
  "project",
  "rand 0.9.4",
  "regex",
- "sandbox",
  "serde",
  "serde_json",
  "settings",
@@ -429,7 +427,6 @@ dependencies = [
  "remote",
  "remote_connection",
  "rope",
- "sandbox",
  "schemars 1.0.4",
  "search",
  "semver",
@@ -447,7 +444,6 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
- "unicode-script",
  "unicode-segmentation",
  "url",
  "util",
@@ -2001,7 +1997,6 @@ dependencies = [
  "plist",
  "rayon",
  "release_channel",
- "sandbox",
  "serde",
  "serde_json",
  "tempfile",
@@ -4338,16 +4333,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d674e81391d1e1ab681a28d99df07927c6d4aa5b027d7da16ba32d1d21ecd99"
 
 [[package]]
-name = "flatbuffers"
-version = "25.12.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35f6839d7b3b98adde531effaf34f0c2badc6f4735d26fe74709d8e513a96ef3"
-dependencies = [
- "bitflags 2.13.1",
- "rustc_version",
-]
-
-[[package]]
 name = "flate2"
 version = "1.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5837,22 +5822,6 @@ dependencies = [
  "rustls",
  "rustls-platform-verifier",
  "webpki-roots",
-]
-
-[[package]]
-name = "http_proxy"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "futures",
- "httparse",
- "idna",
- "log",
- "percent-encoding",
- "proxyvars",
- "thiserror 2.0.21",
- "url",
 ]
 
 [[package]]
@@ -8253,7 +8222,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
- "memoffset",
 ]
 
 [[package]]
@@ -10792,16 +10760,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proxyvars"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7285bf1ae9f4d28cd9b1100c9a3aab55263ec0aa44e4d439593e528fc1dc1e05"
-dependencies = [
- "http",
- "ipnet",
-]
-
-[[package]]
 name = "psm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11938,41 +11896,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sandbox"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "dunce",
- "flatbuffers",
- "futures",
- "gpui",
- "http_proxy",
- "libc",
- "log",
- "nix",
- "seccompiler",
- "tempfile",
- "util",
- "windows 0.62.2",
- "windows-core 0.62.2",
-]
-
-[[package]]
-name = "sandbox_linux"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "libc",
- "log",
- "nix",
- "proptest",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "scc"
 version = "3.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12131,15 +12054,6 @@ dependencies = [
  "workspace",
  "zed_actions",
  "ztracing",
-]
-
-[[package]]
-name = "seccompiler"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
-dependencies = [
- "libc",
 ]
 
 [[package]]
@@ -12506,7 +12420,6 @@ dependencies = [
  "gpui",
  "heck 0.5.0",
  "http_client",
- "http_proxy",
  "itertools 0.14.0",
  "language",
  "log",
@@ -17418,8 +17331,6 @@ dependencies = [
  "repl",
  "reqwest_client",
  "rope",
- "sandbox",
- "sandbox_linux",
  "search",
  "semver",
  "serde",

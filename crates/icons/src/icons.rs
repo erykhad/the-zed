@@ -143,7 +143,6 @@ pub enum IconName {
     LoadCircle,
     LocationEdit,
     Lock,
-    LockOff,
     MagnifyingGlass,
     Maximize,
     MaximizeAlt,

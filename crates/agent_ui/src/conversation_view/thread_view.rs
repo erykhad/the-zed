@@ -10,16 +10,14 @@ use std::{cell::RefCell, path::Path};
 
 use acp_thread::{
     Elicitation, ElicitationEntryId, ElicitationStatus, ForegroundActivity, MessageQueue,
-    OutputTokensUpdate, QueueEntry, QueueEntryId, SandboxAuthorizationDetails,
-    SandboxFallbackAuthorizationDetails, SandboxNotAppliedReason, SessionMessageSide, SubmissionId,
+    OutputTokensUpdate, QueueEntry, QueueEntryId, SessionMessageSide, SubmissionId,
     SubmissionResponse, SubmissionState, ToolCallLocation, decode_path_escapes,
 };
 use editor::actions::OpenExcerpts;
 
 use crate::completion_provider::AvailableSkill;
 use crate::message_editor::SharedSessionCapabilities;
-use crate::ui::{TerminalSandboxWarning, TerminalToolHeader};
-use crate::unicode_confusables;
+use crate::ui::TerminalToolHeader;
 
 use gpui::List;
 use gpui::Stateful;
@@ -27,7 +25,7 @@ use gpui::TaskExt;
 use heapless::Vec as ArrayVec;
 use itertools::Itertools;
 use project::ResolvedPath;
-use ui::{CalloutBorderPosition, Checkbox, SpinnerLabel, SpinnerVariant, Tab, ToggleState};
+use ui::{CalloutBorderPosition, SpinnerLabel, SpinnerVariant, Tab};
 use url::Url;
 use util::markdown::source_position_from_fragment;
 use workspace::{OpenOptions, notifications::NotifyTaskExt as _};
@@ -584,12 +582,6 @@ pub struct ThreadView {
     pub list_state: ListState,
     pub session_capabilities: SharedSessionCapabilities,
     pub expanded_tool_call_raw_inputs: HashSet<acp_v2::ToolCallId>,
-    collapsed_sandbox_authorization_details: HashSet<acp_v2::ToolCallId>,
-    collapsed_sandbox_network_details: HashSet<acp_v2::ToolCallId>,
-    /// Sandbox escalation prompts whose "surprising Unicode" warning the user
-    /// has explicitly acknowledged. Until a prompt's tool call is in this set,
-    /// its allow buttons stay disabled. See [`Self::sandbox_confusable_findings`].
-    acknowledged_confusable_warnings: HashSet<acp_v2::ToolCallId>,
     pub subagent_scroll_handles: RefCell<HashMap<acp_v2::SessionId, ScrollHandle>>,
     pub edits_expanded: bool,
     pub plan_expanded: bool,
@@ -1086,9 +1078,6 @@ impl ThreadView {
             thread_error_markdown: None,
             token_limit_callout_dismissed: false,
             expanded_tool_call_raw_inputs: HashSet::default(),
-            collapsed_sandbox_authorization_details: HashSet::default(),
-            collapsed_sandbox_network_details: HashSet::default(),
-            acknowledged_confusable_warnings: HashSet::default(),
             subagent_scroll_handles: RefCell::new(HashMap::default()),
             edits_expanded: false,
             plan_expanded: false,
@@ -2829,38 +2818,11 @@ impl ThreadView {
     }
 
     pub fn allow_always(&mut self, _: &AllowAlways, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_allow_blocked_by_confusables(cx) {
-            return;
-        }
         self.authorize_pending_tool_call(acp_v2::PermissionOptionKind::AllowAlways, window, cx);
     }
 
     pub fn allow_once(&mut self, _: &AllowOnce, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_allow_blocked_by_confusables(cx) {
-            return;
-        }
         self.authorize_pending_with_granularity(true, window, cx);
-    }
-
-    /// Whether the currently pending permission prompt is blocked by an
-    /// unacknowledged surprising-Unicode warning, so the keyboard allow
-    /// shortcuts must be ignored (mirroring the disabled allow buttons).
-    fn pending_allow_blocked_by_confusables(&self, cx: &Context<Self>) -> bool {
-        let session_id = self.thread.read(cx).session_id().clone();
-        let Some((_, tool_call_id, _)) = self
-            .conversation
-            .read(cx)
-            .pending_tool_call(&session_id, cx)
-        else {
-            return false;
-        };
-        self.thread.read(cx).entries().iter().any(|entry| {
-            matches!(
-                entry,
-                AgentThreadEntry::ToolCall(call)
-                    if call.id == tool_call_id && self.sandbox_confusables_block_allow(call)
-            )
-        })
     }
 
     pub fn reject_once(&mut self, _: &RejectOnce, window: &mut Window, cx: &mut Context<Self>) {
@@ -7720,9 +7682,6 @@ impl ThreadView {
         .when(tool_failed || command_failed, |header| {
             header.failed(output.and_then(|output| output.exit_status.exit_code))
         })
-        .when_some(tool_call.sandbox_not_applied.as_ref(), |header, reason| {
-            header.sandbox_warning(self.sandbox_not_applied_warning(reason, cx))
-        })
         .command_slot(command_element);
 
         let terminal_content = terminal_view.filter(|_| is_expanded).map(|terminal_view| {
@@ -7786,14 +7745,12 @@ impl ThreadView {
             })
             .when_some(permission_request, |this, request| {
                 let is_first = self.is_first_tool_call(active_session_id, &tool_call.id, cx);
-                let allow_disabled = self.sandbox_confusables_block_allow(tool_call);
                 this.child(self.render_permission_buttons(
                     self.thread.read(cx).session_id().clone(),
                     is_first,
                     request,
                     entry_ix,
                     focus_handle,
-                    allow_disabled,
                     cx,
                 ))
             })
@@ -7801,61 +7758,6 @@ impl ThreadView {
                 generic_permissions.filter(|_| tool_call.terminals().next() == Some(terminal)),
             )
             .into_any()
-    }
-
-    fn sandbox_not_applied_warning(
-        &self,
-        reason: &SandboxNotAppliedReason,
-        cx: &Context<Self>,
-    ) -> TerminalSandboxWarning {
-        // (title, detail line, docs section slug)
-        let (title, detail, docs_section): (SharedString, SharedString, Option<&'static str>) =
-            match reason {
-                SandboxNotAppliedReason::CreationFailed(error) => (
-                    "Couldn't create a sandbox".into(),
-                    error.user_facing_message().into(),
-                    Some(error.docs_section()),
-                ),
-                SandboxNotAppliedReason::DisabledForThisThread => {
-                    // The grant only exists because an earlier command failed to
-                    // create a sandbox; surface that same explanation here.
-                    let thread_error = self.find_thread_sandbox_error(cx);
-                    let detail = thread_error
-                        .as_ref()
-                        .map(|error| {
-                            SharedString::from(format!(
-                                "Allowed for this thread after the sandbox failed: {}",
-                                error.user_facing_message()
-                            ))
-                        })
-                        .unwrap_or_else(|| {
-                            "Unsandboxed execution is allowed for the rest of this thread.".into()
-                        });
-                    let docs_section = thread_error.as_ref().map(|error| error.docs_section());
-                    ("Ran without sandbox".into(), detail, docs_section)
-                }
-            };
-
-        TerminalSandboxWarning {
-            title,
-            detail,
-            docs_url: zed_urls::sandboxing_docs(docs_section).into(),
-        }
-    }
-
-    /// Find the first terminal tool call in the thread whose sandbox couldn't be
-    /// created, so a later "disabled for this thread" warning can reuse the same
-    /// explanation of *why* the sandbox failed.
-    fn find_thread_sandbox_error(&self, cx: &App) -> Option<acp_thread::SandboxCreationError> {
-        self.thread.read(cx).entries().iter().find_map(|entry| {
-            if let AgentThreadEntry::ToolCall(tool_call) = entry
-                && let Some(SandboxNotAppliedReason::CreationFailed(error)) =
-                    &tool_call.sandbox_not_applied
-            {
-                return Some(error.clone());
-            }
-            None
-        })
     }
 
     fn is_first_tool_call(
@@ -8048,26 +7950,6 @@ impl ThreadView {
                                     .into_any_element()
                             },
                         ))
-                        .when_some(
-                            tool_call.sandbox_authorization_details.as_ref(),
-                            |this, details| {
-                                this.child(self.render_sandbox_authorization_details(
-                                    entry_ix,
-                                    &tool_call.id,
-                                    details,
-                                    window,
-                                    cx,
-                                ))
-                            },
-                        )
-                        .when_some(
-                            tool_call.sandbox_fallback_authorization_details.as_ref(),
-                            |this, details| {
-                                this.child(
-                                    self.render_sandbox_fallback_authorization_details(details, cx),
-                                )
-                            },
-                        )
                         .when(should_show_raw_input, |this| {
                             let is_raw_input_expanded =
                                 self.expanded_tool_call_raw_inputs.contains(&tool_call.id);
@@ -8239,7 +8121,6 @@ impl ThreadView {
                 request,
                 entry_ix,
                 focus_handle,
-                self.sandbox_confusables_block_allow(tool_call),
                 cx,
             ))
         } else {
@@ -8494,529 +8375,6 @@ impl ThreadView {
             .children(generic_permissions)
     }
 
-    /// A small "Learn more" link to the sandboxing docs. Shared by the sandbox
-    /// warning and the two sandbox approval prompts so the user can always
-    /// reach an explanation of what they're being asked about.
-    fn render_sandbox_docs_link(&self, id: &'static str, section: Option<&str>) -> AnyElement {
-        let url = zed_urls::sandboxing_docs(section);
-
-        Button::new(id, "View Sandboxing Docs")
-            .label_size(LabelSize::Small)
-            .color(Color::Muted)
-            .end_icon(
-                Icon::new(IconName::ArrowUpRight)
-                    .color(Color::Muted)
-                    .size(IconSize::XSmall),
-            )
-            .tooltip({
-                let url = url.clone();
-                move |_, cx| Tooltip::with_meta("Open Docs", None, url.clone(), cx)
-            })
-            .on_click(move |_, _, cx| cx.open_url(&url))
-            .into_any_element()
-    }
-
-    fn render_sandbox_authorization_details(
-        &self,
-        entry_ix: usize,
-        tool_call_id: &acp_v2::ToolCallId,
-        details: &SandboxAuthorizationDetails,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let has_network = details.network_all_hosts || !details.network_hosts.is_empty();
-        let has_write = details.allow_fs_write_all || !details.write_paths.is_empty();
-        if !has_network && !has_write && !details.unsandboxed && details.reason.is_empty() {
-            return Empty.into_any_element();
-        }
-
-        let confusable_findings = Self::sandbox_confusable_findings(details);
-
-        let network_section = has_network.then(|| {
-            let summary = if details.network_all_hosts {
-                "any host".to_string()
-            } else {
-                format!(
-                    "{} {}",
-                    details.network_hosts.len(),
-                    if details.network_hosts.len() == 1 {
-                        "host"
-                    } else {
-                        "hosts"
-                    }
-                )
-            };
-            let has_host_list = !details.network_all_hosts && !details.network_hosts.is_empty();
-            let is_open = !self
-                .collapsed_sandbox_network_details
-                .contains(tool_call_id);
-            let mut hosts = details.network_hosts.clone();
-            hosts.sort();
-
-            v_flex()
-                .child(
-                    h_flex()
-                        .id(("sandbox-network-details-header", entry_ix))
-                        // Align text with the allow/deny button icons below,
-                        // which sit at p_1 (container) + Base04 (button) ≈ px_2.
-                        .px_2()
-                        .py_1()
-                        .justify_between()
-                        .when(has_host_list, |this| {
-                            this.cursor_pointer()
-                                .hover(|style| style.bg(cx.theme().colors().element_hover))
-                                .on_click(cx.listener({
-                                    let tool_call_id = tool_call_id.clone();
-                                    move |this, _event, _window, cx| {
-                                        if this
-                                            .collapsed_sandbox_network_details
-                                            .remove(&tool_call_id)
-                                        {
-                                            cx.notify();
-                                            return;
-                                        }
-
-                                        this.collapsed_sandbox_network_details
-                                            .insert(tool_call_id.clone());
-                                        cx.notify();
-                                    }
-                                }))
-                        })
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Label::new("Network access")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                )
-                                .child(
-                                    Label::new("•")
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Disabled),
-                                )
-                                .child(
-                                    Label::new(summary)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
-                        )
-                        .when(has_host_list, |this| {
-                            this.child(
-                                Disclosure::new(("sandbox-network-details", entry_ix), is_open)
-                                    .opened_icon(IconName::ChevronUp)
-                                    .closed_icon(IconName::ChevronDown),
-                            )
-                        }),
-                )
-                .when(has_host_list && is_open, |this| {
-                    this.child(v_flex().children(hosts.iter().enumerate().map(
-                        |(host_ix, host)| {
-                            h_flex()
-                                .min_w_0()
-                                .px_2()
-                                .py_1p5()
-                                .bg(cx.theme().colors().editor_background)
-                                .when(host_ix < hosts.len() - 1, |this| {
-                                    this.border_b_1().border_color(cx.theme().colors().border)
-                                })
-                                .child(
-                                    Label::new(host.clone())
-                                        .size(LabelSize::XSmall)
-                                        .buffer_font(cx),
-                                )
-                        },
-                    )))
-                })
-        });
-
-        let write_section = has_write.then(|| {
-            let summary = if details.allow_fs_write_all {
-                "unrestricted except Git metadata".to_string()
-            } else {
-                format!(
-                    "{} {}",
-                    details.write_paths.len(),
-                    if details.write_paths.len() == 1 {
-                        "path"
-                    } else {
-                        "paths"
-                    }
-                )
-            };
-            let has_path_list = !details.allow_fs_write_all && !details.write_paths.is_empty();
-            let is_open = !self
-                .collapsed_sandbox_authorization_details
-                .contains(tool_call_id);
-            let mut paths = details.write_paths.clone();
-            // Sort by the path that is actually granted (the resolved canonical
-            // when present, else the requested path).
-            paths.sort_by(|a, b| a.canonical_or_requested().cmp(b.canonical_or_requested()));
-
-            v_flex()
-                .child(
-                    h_flex()
-                        .id(("sandbox-authorization-details-header", entry_ix))
-                        .px_2()
-                        .py_1()
-                        .justify_between()
-                        .when(has_path_list, |this| {
-                            this.cursor_pointer()
-                                .hover(|style| style.bg(cx.theme().colors().element_hover))
-                                .on_click(cx.listener({
-                                    let tool_call_id = tool_call_id.clone();
-                                    move |this, _event, _window, cx| {
-                                        if this
-                                            .collapsed_sandbox_authorization_details
-                                            .remove(&tool_call_id)
-                                        {
-                                            cx.notify();
-                                            return;
-                                        }
-
-                                        this.collapsed_sandbox_authorization_details
-                                            .insert(tool_call_id.clone());
-                                        cx.notify();
-                                    }
-                                }))
-                        })
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Label::new("Write Access")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                )
-                                .child(
-                                    Label::new("•")
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Disabled),
-                                )
-                                .child(
-                                    Label::new(summary)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
-                        )
-                        .when(has_path_list, |this| {
-                            this.child(
-                                Disclosure::new(
-                                    ("sandbox-authorization-details", entry_ix),
-                                    is_open,
-                                )
-                                .opened_icon(IconName::ChevronUp)
-                                .closed_icon(IconName::ChevronDown),
-                            )
-                        }),
-                )
-                .when(has_path_list && is_open, |this| {
-                    this.child(v_flex().children(paths.iter().enumerate().map(
-                        |(path_ix, path)| {
-                            self.render_sandbox_authorization_path_row(entry_ix, path_ix, path, cx)
-                        },
-                    )))
-                })
-        });
-
-        let unsandboxed_section = details.unsandboxed.then(|| {
-            h_flex()
-                .px_2()
-                .py_1()
-                .gap_1p5()
-                .child(
-                    Icon::new(IconName::Warning)
-                        .color(Color::Warning)
-                        .size(IconSize::Small),
-                )
-                .child(
-                    Label::new("Runs without the OS sandbox")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-        });
-
-        let reason_section = (!details.reason.is_empty()).then(|| {
-            v_flex()
-                .px_2()
-                .py_1()
-                .gap_0p5()
-                .child(
-                    Label::new("Reason")
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .child(Label::new(details.reason.clone()).size(LabelSize::Small))
-        });
-
-        // The command stays in the tool-call title above; here we show what the
-        // command is asking for (paths / domains) and the agent's reason.
-        v_flex()
-            .border_t_1()
-            .border_color(self.tool_card_border_color(cx))
-            .when(!confusable_findings.is_empty(), |this| {
-                this.child(self.render_sandbox_confusable_warning(
-                    tool_call_id,
-                    &confusable_findings,
-                    window,
-                    cx,
-                ))
-            })
-            .children(network_section)
-            .children(write_section)
-            .children(unsandboxed_section)
-            .children(reason_section)
-            .child(
-                h_flex()
-                    .px_1()
-                    .py_0p5()
-                    .child(self.render_sandbox_docs_link("sandbox-authorization-docs-link", None)),
-            )
-            .into_any_element()
-    }
-
-    /// Scan the hosts and paths in a sandbox escalation request for surprising
-    /// Unicode characters (homoglyphs, invisible characters, bidi overrides).
-    /// Returns, for each offending value, the display string shown to the user
-    /// and the distinct suspicious characters it contains. Hosts are decoded from
-    /// Punycode first, so the display string is the Unicode form the user should
-    /// scrutinize. Empty when nothing is surprising.
-    fn sandbox_confusable_findings(
-        details: &SandboxAuthorizationDetails,
-    ) -> Vec<(String, Vec<unicode_confusables::SuspiciousChar>)> {
-        let mut findings = Vec::new();
-        for host in &details.network_hosts {
-            let (decoded, suspicious) = unicode_confusables::scan_host(host);
-            if !suspicious.is_empty() {
-                findings.push((decoded, suspicious));
-            }
-        }
-        for granted in &details.write_paths {
-            // Scan both the requested path and the resolved target (when they
-            // differ), so a confusable in either the shown request or the real
-            // grant destination is surfaced.
-            let requested = granted.requested.display().to_string();
-            let resolved = granted.canonical_or_requested().display().to_string();
-            for display in [requested, resolved]
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>()
-            {
-                let suspicious = unicode_confusables::scan(&display);
-                if !suspicious.is_empty() {
-                    findings.push((display, suspicious));
-                }
-            }
-        }
-        findings
-    }
-
-    /// Whether this tool call's sandbox escalation shows surprising Unicode that
-    /// the user hasn't acknowledged yet. While true, the prompt's allow buttons
-    /// stay disabled so the user can't grant access to a lookalike target
-    /// without first ticking the acknowledgement checkbox.
-    fn sandbox_confusables_block_allow(&self, tool_call: &ToolCall) -> bool {
-        let Some(details) = tool_call.sandbox_authorization_details.as_ref() else {
-            return false;
-        };
-        if self
-            .acknowledged_confusable_warnings
-            .contains(&tool_call.id)
-        {
-            return false;
-        }
-        !Self::sandbox_confusable_findings(details).is_empty()
-    }
-
-    /// Red banner warning that a requested domain or path contains surprising
-    /// Unicode characters, with a checkbox the user must tick to unlock the
-    /// allow buttons. See [`Self::sandbox_confusables_block_allow`].
-    fn render_sandbox_confusable_warning(
-        &self,
-        tool_call_id: &acp_v2::ToolCallId,
-        findings: &[(String, Vec<unicode_confusables::SuspiciousChar>)],
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let acknowledged = self.acknowledged_confusable_warnings.contains(tool_call_id);
-        let line_height = window.line_height();
-
-        v_flex()
-            .w_full()
-            .p_2()
-            .gap_2()
-            .border_t_1()
-            .border_color(cx.theme().status().error_border)
-            .bg(cx.theme().status().error_background.opacity(0.15))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_1p5()
-                    .items_start()
-                    .child(
-                        h_flex()
-                            .h(line_height)
-                            .flex_none()
-                            .justify_center()
-                            .child(
-                                Icon::new(IconName::Warning)
-                                    .size(IconSize::Small)
-                                    .color(Color::Error),
-                            ),
-                    )
-                    .child(
-                        v_flex().min_w_0().flex_1().gap_1().children(findings.iter().map(
-                            |(value, suspicious)| {
-                                v_flex()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        Label::new(format!(
-                                            "“{value}” contains potentially surprising Unicode characters"
-                                        ))
-                                        .size(LabelSize::Small)
-                                        .color(Color::Error),
-                                    )
-                                    .child(v_flex().min_w_0().pl_2().children(
-                                        suspicious.iter().map(|character| {
-                                            Label::new(format!("• {}", character.description()))
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted)
-                                                .buffer_font(cx)
-                                        }),
-                                    ))
-                            },
-                        )),
-                    ),
-            )
-            .child(
-                Checkbox::new(
-                    SharedString::from(format!("confusable-ack-{}", tool_call_id.0)),
-                    if acknowledged {
-                        ToggleState::Selected
-                    } else {
-                        ToggleState::Unselected
-                    },
-                )
-                .label("I understand and wish to proceed")
-                .label_size(LabelSize::Small)
-                .on_click(cx.listener({
-                    let tool_call_id = tool_call_id.clone();
-                    move |this, state: &ToggleState, _window, cx| {
-                        if *state == ToggleState::Selected {
-                            this.acknowledged_confusable_warnings
-                                .insert(tool_call_id.clone());
-                        } else {
-                            this.acknowledged_confusable_warnings.remove(&tool_call_id);
-                        }
-                        cx.notify();
-                    }
-                })),
-            )
-            .into_any_element()
-    }
-
-    fn render_sandbox_fallback_authorization_details(
-        &self,
-        details: &SandboxFallbackAuthorizationDetails,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        // The command itself is shown in the tool-call header (a collapsible
-        // command), so here we only explain *why* the sandbox couldn't be
-        // created — the user needs both to decide whether to run unsandboxed.
-        if details.reason.is_empty() {
-            return Empty.into_any_element();
-        }
-
-        h_flex()
-            .p_1p5()
-            .gap_1p5()
-            .items_start()
-            .border_t_1()
-            .border_color(self.tool_card_border_color(cx))
-            .child(
-                Icon::new(IconName::Warning)
-                    .color(Color::Warning)
-                    .size(IconSize::Small),
-            )
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(
-                        Label::new("Couldn't create a sandbox")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(Label::new(details.reason.clone()).size(LabelSize::Small))
-                    .child(self.render_sandbox_docs_link(
-                        "sandbox-fallback-docs-link",
-                        details.docs_section.as_deref(),
-                    )),
-            )
-            .into_any_element()
-    }
-
-    fn render_sandbox_authorization_path_row(
-        &self,
-        entry_ix: usize,
-        path_ix: usize,
-        granted: &settings::GrantedWritePath,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        // The path that is actually granted is the resolved canonical target.
-        // When the request went through a symlink to a *different* target, both
-        // paths are shown, each explicitly captioned, so it's unmistakable which
-        // string was requested and which location write access is really granted
-        // to.
-        let granted_path = granted.canonical_or_requested();
-        let requested_path = granted.requested.clone();
-        // A genuine symlink/junction redirect is just a plain inequality between
-        // the request and its resolved canonical.
-        let is_redirected = granted
-            .resolved
-            .as_deref()
-            .is_some_and(|resolved| resolved != requested_path.as_path());
-
-        let granted_display = granted_path.display().to_string();
-        let requested_display = requested_path.display().to_string();
-
-        let captioned_path = |caption: SharedString, path: String, cx: &Context<Self>| {
-            v_flex()
-                .min_w_0()
-                .gap_0p5()
-                .child(
-                    Label::new(caption)
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .child(Label::new(path).size(LabelSize::Small).buffer_font(cx))
-        };
-
-        v_flex()
-            .id(format!("sandbox-authorization-path-{entry_ix}-{path_ix}"))
-            .min_w_0()
-            .gap_1()
-            .px_2()
-            .py_1p5()
-            .bg(cx.theme().colors().editor_background)
-            .map(|this| {
-                if is_redirected {
-                    this.child(captioned_path("Source".into(), requested_display, cx))
-                        .child(
-                            Icon::new(IconName::ArrowDown)
-                                .color(Color::Muted)
-                                .size(IconSize::Small),
-                        )
-                        .child(captioned_path("Target".into(), granted_display, cx))
-                } else {
-                    // Not a genuine redirect: show what the user asked for (e.g.
-                    // the `C:\...` path), not the internal Linux canonical.
-                    this.child(captioned_path("Write Path".into(), requested_display, cx))
-                }
-            })
-            .child(Divider::horizontal())
-    }
-
     fn render_permission_buttons(
         &self,
         session_id: acp_v2::SessionId,
@@ -9024,9 +8382,6 @@ impl ThreadView {
         request: &PermissionRequest,
         entry_ix: usize,
         focus_handle: &FocusHandle,
-        // When true, the "allow" choices are disabled (e.g. an unacknowledged
-        // surprising-Unicode warning is showing). "Deny"/"Retry" stay enabled.
-        allow_disabled: bool,
         cx: &Context<Self>,
     ) -> Div {
         let (Some(options), Some(tool_call_id)) =
@@ -9042,7 +8397,6 @@ impl ThreadView {
                 entry_ix,
                 request.id,
                 focus_handle,
-                allow_disabled,
                 cx,
             ),
             PermissionOptions::Dropdown(choices) => self.render_permission_buttons_with_dropdown(
@@ -9054,7 +8408,6 @@ impl ThreadView {
                 request.id,
                 tool_call_id.clone(),
                 focus_handle,
-                allow_disabled,
                 cx,
             ),
             PermissionOptions::DropdownWithPatterns {
@@ -9070,7 +8423,6 @@ impl ThreadView {
                 request.id,
                 tool_call_id.clone(),
                 focus_handle,
-                allow_disabled,
                 cx,
             ),
         }
@@ -9086,7 +8438,6 @@ impl ThreadView {
         request_id: PermissionRequestId,
         tool_call_id: acp_v2::ToolCallId,
         focus_handle: &FocusHandle,
-        allow_disabled: bool,
         cx: &Context<Self>,
     ) -> Div {
         let selection = self
@@ -9154,14 +8505,13 @@ impl ThreadView {
                     .gap_0p5()
                     .child(
                         Button::new(("allow-btn", entry_ix), "Allow")
-                            .disabled(allow_disabled)
                             .start_icon(
                                 Icon::new(IconName::Check)
                                     .size(IconSize::XSmall)
                                     .color(Color::Success),
                             )
                             .label_size(LabelSize::Small)
-                            .when(is_first && !allow_disabled, |this| {
+                            .when(is_first, |this| {
                                 this.key_binding(
                                     KeyBinding::for_action_in(
                                         &AllowOnce as &dyn Action,
@@ -9479,7 +8829,6 @@ impl ThreadView {
         entry_ix: usize,
         request_id: PermissionRequestId,
         focus_handle: &FocusHandle,
-        allow_disabled: bool,
         cx: &Context<Self>,
     ) -> Div {
         let mut seen_kinds: ArrayVec<acp_v2::PermissionOptionKind, 3, u8> = ArrayVec::new();
@@ -9495,70 +8844,40 @@ impl ThreadView {
                 let option_id = SharedString::from(option.option_id.0.clone());
                 Button::new((option_id, entry_ix), option.name.clone())
                     .map(|this| {
-                        // The sandbox-fallback prompt offers a "Retry" option
-                        // that re-attempts creating the sandbox; it isn't an
-                        // allow/deny choice, so give it its own icon and no
-                        // keybinding.
-                        let is_retry = option.option_id.0.as_ref()
-                            == acp_thread::SANDBOX_FALLBACK_RETRY_OPTION_ID;
-                        let (icon, action) = if is_retry {
-                            (
-                                Icon::new(IconName::RotateCcw)
+                        let (icon, action) = match &option.kind {
+                            acp_v2::PermissionOptionKind::AllowOnce => (
+                                Icon::new(IconName::Check)
                                     .size(IconSize::XSmall)
-                                    .color(Color::Muted),
+                                    .color(Color::Success),
+                                Some(&AllowOnce as &dyn Action),
+                            ),
+                            acp_v2::PermissionOptionKind::AllowAlways => (
+                                Icon::new(IconName::CheckDouble)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Success),
+                                Some(&AllowAlways as &dyn Action),
+                            ),
+                            acp_v2::PermissionOptionKind::RejectOnce => (
+                                Icon::new(IconName::Close)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Error),
+                                Some(&RejectOnce as &dyn Action),
+                            ),
+                            acp_v2::PermissionOptionKind::RejectAlways | _ => (
+                                Icon::new(IconName::Close)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Error),
                                 None,
-                            )
-                        } else {
-                            match &option.kind {
-                                acp_v2::PermissionOptionKind::AllowOnce => (
-                                    Icon::new(IconName::Check)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Success),
-                                    Some(&AllowOnce as &dyn Action),
-                                ),
-                                acp_v2::PermissionOptionKind::AllowAlways => (
-                                    Icon::new(IconName::CheckDouble)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Success),
-                                    if option.option_id.0.as_ref()
-                                        == acp_thread::SandboxPermission::AllowThread.as_id()
-                                    {
-                                        None
-                                    } else {
-                                        Some(&AllowAlways as &dyn Action)
-                                    },
-                                ),
-                                acp_v2::PermissionOptionKind::RejectOnce => (
-                                    Icon::new(IconName::Close)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Error),
-                                    Some(&RejectOnce as &dyn Action),
-                                ),
-                                acp_v2::PermissionOptionKind::RejectAlways | _ => (
-                                    Icon::new(IconName::Close)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Error),
-                                    None,
-                                ),
-                            }
+                            ),
                         };
 
-                        // An "allow" choice is disabled while a surprising-Unicode
-                        // warning is unacknowledged; "deny"/"retry" stay enabled.
-                        let is_allow = matches!(
-                            option.kind,
-                            acp_v2::PermissionOptionKind::AllowOnce
-                                | acp_v2::PermissionOptionKind::AllowAlways
-                        ) && !is_retry;
-                        let disabled = allow_disabled && is_allow;
-
-                        let this = this.start_icon(icon).disabled(disabled);
+                        let this = this.start_icon(icon);
 
                         let Some(action) = action else {
                             return this;
                         };
 
-                        if !is_first || disabled || seen_kinds.contains(&option.kind) {
+                        if !is_first || seen_kinds.contains(&option.kind) {
                             return this;
                         }
 
