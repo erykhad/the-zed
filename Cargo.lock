@@ -448,7 +448,6 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
- "unicode-script",
  "unicode-segmentation",
  "url",
  "util",
