@@ -1,4 +1,5 @@
 use crate::diagnostics::{DiagnosticsOptions, codeblock_fence_for_path, collect_diagnostics};
+use crate::mention_image::{MENTION_IMAGE_FORMAT, encode_mention_image};
 use acp_thread::{MentionUri, outline, selection_name};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
@@ -15,7 +16,6 @@ use gpui::{
 };
 use http_client::{AsyncBody, HttpClientWithUrl};
 use language::Buffer;
-use crate::mention_image::{MENTION_IMAGE_FORMAT, encode_mention_image};
 use multi_buffer::MultiBufferRow;
 use postage::stream::Stream as _;
 use project::{Project, ProjectItem, ProjectPath, Worktree};
@@ -392,9 +392,7 @@ impl MentionSet {
             return cx.spawn(async move |_, cx| {
                 let image = task.await?;
                 let image = image.update(cx, |image, _| image.image.clone());
-                let image = cx
-                    .update(|cx| encode_mention_image(image, cx))
-                    .await;
+                let image = cx.update(|cx| encode_mention_image(image, cx)).await;
                 if let Some(image) = image {
                     Ok(Mention::Image(MentionImage {
                         data: image.into(),
@@ -496,7 +494,7 @@ impl MentionSet {
         if let Some(project) = self.project.upgrade()
             && let Some(buffer) = project.update(cx, |project, cx| {
                 if source == agent_skills::SkillSource::Global.display_label()
-                    && agent_skills::global_skills_are_remote(project)
+                    && project.is_via_remote_server()
                 {
                     return Some(project.open_local_buffer(&skill_file_path, cx));
                 }

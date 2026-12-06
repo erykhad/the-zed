@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use base64::Engine as _;
-use gpui::{App, AppContext as _, DevicePixels, Image, ImageFormat, ObjectFit, Task, point, px, size};
+use gpui::{
+    App, AppContext as _, DevicePixels, Image, ImageFormat, ObjectFit, Task, point, px, size,
+};
 use image::GenericImageView as _;
 use image::codecs::png::PngEncoder;
 use util::ResultExt as _;
@@ -115,25 +117,26 @@ mod tests {
     }
 
     fn png_dimensions(png_bytes: &[u8]) -> (u32, u32) {
-        let img = image::load_from_memory(png_bytes).expect("valid png");
-        (img.width(), img.height())
+        let image = image::load_from_memory(png_bytes).expect("valid png");
+        (image.width(), image.height())
     }
 
     fn make_noisy_png_bytes(width: u32, height: u32) -> Vec<u8> {
         use image::{ImageBuffer, Rgba};
         use std::hash::{Hash, Hasher};
 
-        let img = ImageBuffer::from_fn(width, height, |x, y| {
+        let image = ImageBuffer::from_fn(width, height, |x, y| {
             let mut hasher = std::hash::DefaultHasher::new();
             (x, y, width, height).hash(&mut hasher);
-            let h = hasher.finish();
-            Rgba([h as u8, (h >> 8) as u8, (h >> 16) as u8, 255])
+            let hash = hasher.finish();
+            Rgba([hash as u8, (hash >> 8) as u8, (hash >> 16) as u8, 255])
         });
 
-        let mut buf = Cursor::new(Vec::new());
-        img.write_with_encoder(PngEncoder::new(&mut buf))
+        let mut buffer = Cursor::new(Vec::new());
+        image
+            .write_with_encoder(PngEncoder::new(&mut buffer))
             .expect("encode");
-        buf.into_inner()
+        buffer.into_inner()
     }
 
     #[gpui::test]

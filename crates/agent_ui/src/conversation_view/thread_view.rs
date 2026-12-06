@@ -9563,12 +9563,12 @@ impl ThreadView {
     }
 
     fn render_refusal_error(&self, cx: &mut Context<'_, Self>) -> Callout {
-        let model_or_agent_name = self.current_model_name();
+        let agent_name = self.agent_name();
         let refusal_message = format!(
             "{} refused to respond to this prompt. \
             This can happen when a model believes the prompt violates its content policy \
             or safety guidelines, so rephrasing it can sometimes address the issue.",
-            model_or_agent_name
+            agent_name
         );
 
         Callout::new()
@@ -9677,7 +9677,7 @@ impl ThreadView {
             })
     }
 
-    fn current_model_name(&self) -> SharedString {
+    fn agent_name(&self) -> SharedString {
         self.agent_id.0.clone()
     }
 

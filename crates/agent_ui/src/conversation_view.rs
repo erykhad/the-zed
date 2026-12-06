@@ -1981,9 +1981,9 @@ impl ConversationView {
                     });
                 }
                 if !is_subagent {
-                    let model_or_agent_name = self.current_model_name();
+                    let agent_name = self.agent_name();
                     let notification_message =
-                        format!("{} refused to respond to this request", model_or_agent_name);
+                        format!("{} refused to respond to this request", agent_name);
                     self.notify_with_sound(&notification_message, window, cx);
                 }
             }
@@ -3478,7 +3478,7 @@ impl ConversationView {
         }
     }
 
-    fn current_model_name(&self) -> SharedString {
+    fn agent_name(&self) -> SharedString {
         self.agent.agent_id().0
     }
 

@@ -63,6 +63,7 @@ use workspace::Workspace;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
     AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, default_agent,
+    is_agent_configured,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
 pub use crate::message_editor::MessageEditorEvent;
@@ -485,31 +486,28 @@ pub(crate) fn humanize_token_count(count: u64) -> String {
 fn sync_terminal_panel_agent_enabled(workspace: &gpui::Entity<Workspace>, cx: &mut App) {
     let workspace_weak = workspace.downgrade();
     cx.observe_global::<SettingsStore>(move |cx| {
-        let Some(workspace) = workspace_weak.upgrade() else {
-            return;
-        };
-        let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
-            return;
-        };
-        let enabled = AgentSettings::get_global(cx).enabled(cx);
-        terminal_panel.update(cx, |terminal_panel, _| {
-            terminal_panel.set_assistant_enabled(enabled)
-        });
+        if let Some(workspace) = workspace_weak.upgrade() {
+            update_terminal_panel_agent_enabled(&workspace, cx);
+        }
     })
     .detach();
 
     cx.observe(workspace, |workspace, cx| {
-        let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
-            return;
-        };
-        let enabled = AgentSettings::get_global(cx).enabled(cx);
-        if terminal_panel.read(cx).assistant_enabled() != enabled {
-            terminal_panel.update(cx, |terminal_panel, _| {
-                terminal_panel.set_assistant_enabled(enabled)
-            });
-        }
+        update_terminal_panel_agent_enabled(&workspace, cx);
     })
     .detach();
+}
+
+fn update_terminal_panel_agent_enabled(workspace: &gpui::Entity<Workspace>, cx: &mut App) {
+    let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
+        return;
+    };
+    let enabled = AgentSettings::get_global(cx).enabled(cx);
+    if terminal_panel.read(cx).assistant_enabled() != enabled {
+        terminal_panel.update(cx, |terminal_panel, _| {
+            terminal_panel.set_assistant_enabled(enabled)
+        });
+    }
 }
 
 /// Initializes the `agent` crate.

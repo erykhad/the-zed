@@ -1988,7 +1988,7 @@ pub fn handle_keymap_file_changes(
         if new_disable_ai != old_disable_ai {
             old_disable_ai = new_disable_ai;
             reload_menus(cx);
-            disable_ai_tx.unbounded_send(()).unwrap();
+            disable_ai_tx.unbounded_send(()).log_err();
         }
     })
     .detach();
