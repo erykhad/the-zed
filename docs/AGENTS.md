@@ -148,13 +148,6 @@ Reserve tips for genuinely useful information, not padding.
 }
 ```
 
-### Migration Guides
-
-- **Jobs to be done**: Frame around tasks ("How do I search files?") not features ("File Search Feature")
-- **Acknowledge the source**: Respect that users have muscle memory and preferences from their previous editor
-- **Keybindings tables**: Essential for migration docs—show what maps, what's different, what's missing
-- **Trade-offs section**: Be explicit about what the user gains and loses in the switch
-
 ### Feature Documentation
 
 - **Start with the default**: Document the out-of-box experience first

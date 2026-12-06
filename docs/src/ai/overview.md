@@ -37,4 +37,4 @@ Zed has several AI-powered workflows:
 
 Use [AI Quick Start](./quick-start.md) to choose the right setup path, add agents or MCP servers, and turn AI off.
 
-For privacy, data boundaries, and opt-in data sharing, see [AI Privacy](./privacy-and-security.md) and [Feedback and Training Data](./ai-improvement.md).
+For privacy and data boundaries, see [AI Privacy](./privacy-and-security.md).

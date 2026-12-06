@@ -38,9 +38,9 @@ For general settings mechanics, see [Configuring Zed](../configuring-zed.md).
 
 ## Learn More {#learn-more}
 
-| If you want to...                    | Use                                                                                           |
-| ------------------------------------ | --------------------------------------------------------------------------------------------- |
-| Understand privacy and data controls | [AI Privacy](./privacy-and-security.md) and [Feedback and Training Data](./ai-improvement.md) |
+| If you want to...                    | Use                                     |
+| ------------------------------------ | --------------------------------------- |
+| Understand privacy and data controls | [AI Privacy](./privacy-and-security.md) |
 
 ## Turn AI Off {#turn-ai-off}
 

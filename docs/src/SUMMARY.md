@@ -51,7 +51,6 @@
 - [Paired Devices](./ai/paired-devices.md)
 - [Edit Prediction](./ai/edit-prediction.md)
 - [AI Privacy](./ai/privacy-and-security.md)
-  - [Feedback and Training Data](./ai/ai-improvement.md)
 
 # Privacy & Security
 
@@ -156,12 +155,6 @@
 - [Overview](./extensions.md)
 - [Installing Extensions](./extensions/installing-extensions.md)
 - [Developing Extensions](./extensions/developing-extensions.md)
-- [Publishing Your Extension](./extensions/publishing/overview.md)
-  - [License Requirements](./extensions/publishing/license-requirements.md)
-  - [Publishing Prerequisites](./extensions/publishing/prerequisites.md)
-  - [Publishing Guide](./extensions/publishing/publishing-guide.md)
-  - [Updating an Extension](./extensions/publishing/updating-and-maintenance.md)
-  - [Frequently Asked Questions](./extensions/publishing/faq.md)
 - [Extension Capabilities](./extensions/capabilities.md)
 - [Language Extensions](./extensions/languages.md)
 - [Debugger Extensions](./extensions/debugger-extensions.md)
@@ -170,14 +163,6 @@
 - [Snippets Extensions](./extensions/snippets.md)
 - [MCP Server Extensions](./extensions/mcp-extensions.md)
 - [Agent Server Extensions](./extensions/agent-servers.md)
-
-# Coming From…
-
-- [VS Code](./migrate/vs-code.md)
-- [IntelliJ IDEA](./migrate/intellij.md)
-- [PyCharm](./migrate/pycharm.md)
-- [WebStorm](./migrate/webstorm.md)
-- [RustRover](./migrate/rustrover.md)
 
 # Reference
 
