@@ -40,7 +40,7 @@
 - [Overview](./ai/overview.md)
 - [AI Quick Start](./ai/quick-start.md)
 - [AI by Company](./ai/by-company.md)
-- [Agents](./ai/agents.md)
+- [Agent Paths](./ai/agent-paths.md)
   - [External Agents](./ai/external-agents.md)
   - [Terminal Threads](./ai/terminal-threads.md)
 - [Agent Panel](./ai/agent-panel.md)
