@@ -9,7 +9,6 @@ use anyhow::Context as _;
 use chrono::{DateTime, Utc};
 use collections::{HashMap, HashSet};
 use db::{
-    kvp::KeyValueStore,
     sqlez::{
         bindable::{Bind, Column},
         domain::Domain,
@@ -18,7 +17,6 @@ use db::{
     },
     sqlez_macros::sql,
 };
-use fs::Fs;
 use futures::{FutureExt, future::Shared};
 use gpui::{AppContext as _, Entity, Global, Subscription, Task, TaskExt};
 pub use project::WorktreePaths;
@@ -26,7 +24,7 @@ use project::{AgentId, delta_checkout_short_name, linked_worktree_short_name};
 use remote::RemoteConnectionOptions;
 use ui::{App, Context, SharedString, ThreadItemWorktreeInfo, WorktreeKind};
 use util::{ResultExt as _, paths::PathStyle};
-use workspace::{PathList, SerializedWorkspaceLocation, WorkspaceDb};
+use workspace::PathList;
 
 use crate::{DEFAULT_THREAD_TITLE, agent_connection_store::AgentConnectedState};
 
@@ -56,9 +54,6 @@ impl Column for ThreadId {
         Ok((ThreadId(uuid), next))
     }
 }
-
-const THREAD_REMOTE_CONNECTION_MIGRATION_KEY: &str = "thread-metadata-remote-connection-backfill";
-const THREAD_ID_MIGRATION_KEY: &str = "thread-metadata-thread-id-backfill";
 
 /// List all sidebar thread metadata from an arbitrary SQLite connection.
 ///
@@ -93,8 +88,6 @@ pub(crate) fn run_thread_metadata_migrations(connection: &db::sqlez::connection:
 
 pub fn init(cx: &mut App) {
     ThreadMetadataStore::init_global(cx);
-    migrate_thread_remote_connections(cx);
-    migrate_thread_ids(cx);
 }
 
 pub(crate) type WorktreePathColumns = (
@@ -130,115 +123,6 @@ pub(crate) fn worktree_paths_from_columns(
     )
     .unwrap_or_else(|_| WorktreePaths::default())
     .with_serialized_delta_clones(delta_clones.as_deref())
-}
-
-fn migrate_thread_remote_connections(cx: &mut App) {
-    let store = ThreadMetadataStore::global(cx);
-    let db = store.read(cx).db.clone();
-    let kvp = KeyValueStore::global(cx);
-    let workspace_db = WorkspaceDb::global(cx);
-    let fs = <dyn Fs>::global(cx);
-
-    cx.spawn(async move |cx| -> anyhow::Result<()> {
-        if kvp
-            .read_kvp(THREAD_REMOTE_CONNECTION_MIGRATION_KEY)?
-            .is_some()
-        {
-            return Ok(());
-        }
-
-        let recent_workspaces = workspace_db
-            .recent_project_workspaces_ungrouped(fs.as_ref())
-            .await?;
-
-        let mut local_path_lists = HashSet::<PathList>::default();
-        let mut remote_path_lists = HashMap::<PathList, RemoteConnectionOptions>::default();
-
-        recent_workspaces
-            .iter()
-            .filter(|workspace| {
-                !workspace.paths.is_empty()
-                    && matches!(workspace.location, SerializedWorkspaceLocation::Local)
-            })
-            .for_each(|workspace| {
-                local_path_lists.insert(workspace.paths.clone());
-            });
-
-        for workspace in recent_workspaces {
-            match workspace.location {
-                SerializedWorkspaceLocation::Remote(remote_connection)
-                    if !local_path_lists.contains(&workspace.paths) =>
-                {
-                    remote_path_lists
-                        .entry(workspace.paths)
-                        .or_insert(remote_connection);
-                }
-                _ => {}
-            }
-        }
-
-        let mut reloaded = false;
-        for metadata in db.list()? {
-            if metadata.remote_connection.is_some() {
-                continue;
-            }
-
-            if let Some(remote_connection) = remote_path_lists
-                .get(metadata.folder_paths())
-                .or_else(|| remote_path_lists.get(metadata.main_worktree_paths()))
-            {
-                db.save(ThreadMetadata {
-                    remote_connection: Some(remote_connection.clone()),
-                    ..metadata
-                })
-                .await?;
-                reloaded = true;
-            }
-        }
-
-        let reloaded_task = reloaded
-            .then_some(store.update(cx, |store, cx| store.reload(cx)))
-            .unwrap_or(Task::ready(()).shared());
-
-        kvp.write_kvp(
-            THREAD_REMOTE_CONNECTION_MIGRATION_KEY.to_string(),
-            "1".to_string(),
-        )
-        .await?;
-        reloaded_task.await;
-
-        Ok(())
-    })
-    .detach_and_log_err(cx);
-}
-
-fn migrate_thread_ids(cx: &mut App) {
-    let store = ThreadMetadataStore::global(cx);
-    let db = store.read(cx).db.clone();
-    let kvp = KeyValueStore::global(cx);
-
-    cx.spawn(async move |cx| -> anyhow::Result<()> {
-        if kvp.read_kvp(THREAD_ID_MIGRATION_KEY)?.is_some() {
-            return Ok(());
-        }
-
-        let mut reloaded = false;
-        for metadata in db.list()? {
-            db.save(metadata).await?;
-            reloaded = true;
-        }
-
-        let reloaded_task = reloaded
-            .then_some(store.update(cx, |store, cx| store.reload(cx)))
-            .unwrap_or(Task::ready(()).shared());
-
-        kvp.write_kvp(THREAD_ID_MIGRATION_KEY.to_string(), "1".to_string())
-            .await?;
-        reloaded_task.await;
-
-        Ok(())
-    })
-    .detach_and_log_err(cx);
 }
 
 struct GlobalThreadMetadataStore(Entity<ThreadMetadataStore>);
@@ -1934,10 +1818,10 @@ mod tests {
     use acp_thread::StubAgentConnection;
     use action_log::ActionLog;
     use agent_client_protocol::{v1::schema as acp_v1, v2::schema as acp};
+    use fs::Fs;
     use gpui::{TestAppContext, VisualTestContext};
     use project::FakeFs;
     use project::Project;
-    use remote::WslConnectionOptions;
     use std::path::Path;
     use std::rc::Rc;
     use workspace::MultiWorkspace;
@@ -1976,7 +1860,6 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             release_channel::init("0.0.0".parse().unwrap(), cx);
-            prompt_store::init(cx);
             <dyn Fs>::set_global(fs, cx);
             ThreadMetadataStore::init_global(cx);
             language_model::LanguageModelRegistry::test(cx);
@@ -1998,12 +1881,6 @@ mod tests {
             cx.new(|cx| crate::AgentPanel::new(workspace, window, cx))
         });
         (panel, vcx)
-    }
-
-    fn clear_thread_metadata_remote_connection_backfill(cx: &mut TestAppContext) {
-        let kvp = cx.update(|cx| KeyValueStore::global(cx));
-        gpui::block_on(kvp.delete_kvp("thread-metadata-remote-connection-backfill".to_string()))
-            .unwrap();
     }
 
     #[test]
@@ -2358,82 +2235,6 @@ mod tests {
                 .collect();
             assert_eq!(second_path_entries, vec!["session-1"]);
         });
-    }
-
-    #[gpui::test]
-    async fn test_migrate_thread_remote_connections_backfills_from_workspace_db(
-        cx: &mut TestAppContext,
-    ) {
-        init_test(cx);
-
-        let folder_paths = PathList::new(&[Path::new("/remote-project")]);
-        let updated_at = Utc::now();
-        let metadata = make_metadata(
-            "remote-session",
-            "Remote Thread",
-            updated_at,
-            folder_paths.clone(),
-        );
-
-        cx.update(|cx| {
-            let store = ThreadMetadataStore::global(cx);
-            store.update(cx, |store, cx| {
-                store.save(metadata, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        let workspace_db = cx.update(|cx| WorkspaceDb::global(cx));
-        let workspace_id = workspace_db.next_id().await.unwrap();
-        let serialized_paths = folder_paths.serialize();
-        let remote_connection_id = 1_i64;
-        workspace_db
-            .write(move |conn| {
-                let mut stmt = Statement::prepare(
-                    conn,
-                    "INSERT INTO remote_connections(id, kind, user, distro) VALUES (?1, ?2, ?3, ?4)",
-                )?;
-                let mut next_index = stmt.bind(&remote_connection_id, 1)?;
-                next_index = stmt.bind(&"wsl", next_index)?;
-                next_index = stmt.bind(&Some("anth".to_string()), next_index)?;
-                stmt.bind(&Some("Ubuntu".to_string()), next_index)?;
-                stmt.exec()?;
-
-                let mut stmt = Statement::prepare(
-                    conn,
-                    "UPDATE workspaces SET paths = ?2, paths_order = ?3, remote_connection_id = ?4, timestamp = CURRENT_TIMESTAMP WHERE workspace_id = ?1",
-                )?;
-                let mut next_index = stmt.bind(&workspace_id, 1)?;
-                next_index = stmt.bind(&serialized_paths.paths, next_index)?;
-                next_index = stmt.bind(&serialized_paths.order, next_index)?;
-                stmt.bind(&Some(remote_connection_id as i32), next_index)?;
-                stmt.exec()
-            })
-            .await
-            .unwrap();
-
-        clear_thread_metadata_remote_connection_backfill(cx);
-        cx.update(|cx| {
-            migrate_thread_remote_connections(cx);
-        });
-        cx.run_until_parked();
-
-        let metadata = cx.update(|cx| {
-            let store = ThreadMetadataStore::global(cx);
-            store
-                .read(cx)
-                .entry_by_session(&acp::SessionId::new("remote-session"))
-                .cloned()
-                .expect("expected migrated metadata row")
-        });
-
-        assert_eq!(
-            metadata.remote_connection,
-            Some(RemoteConnectionOptions::Wsl(WslConnectionOptions {
-                distro_name: "Ubuntu".to_string(),
-                user: Some("anth".to_string()),
-            }))
-        );
     }
 
     #[gpui::test]

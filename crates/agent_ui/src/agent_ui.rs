@@ -48,7 +48,6 @@ use language::{
     language_settings::{AllLanguageSettings, EditPredictionProvider},
 };
 use project::{AgentId, DisableAiSettings, Project, ProjectPath};
-use prompt_store::{self, rules_to_skills_migration};
 use rope::Point;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -252,7 +251,6 @@ pub(crate) fn open_abs_path_at_point(
 }
 
 pub const DEFAULT_THREAD_TITLE: &str = "New Agent Thread";
-const PARALLEL_AGENT_LAYOUT_BACKFILL_KEY: &str = "parallel_agent_layout_backfilled";
 
 actions!(
     agent,
@@ -279,8 +277,6 @@ actions!(
         OpenActiveThreadAsMarkdown,
         /// Opens the agent diff view to review changes.
         OpenAgentDiff,
-        /// Reruns the rules-to-skills migration.
-        RerunRulesToSkillsMigration,
         /// Keeps the current suggestion or change.
         Keep,
         /// Rejects the current suggestion or change.
@@ -418,34 +414,13 @@ pub struct NewThread;
 #[serde(deny_unknown_fields)]
 pub struct NewExternalAgentThread {
     /// The agent id to use for the conversation.
-    #[serde(deserialize_with = "deserialize_external_agent_id")]
     agent: AgentId,
-}
-
-fn deserialize_external_agent_id<'de, D>(deserializer: D) -> Result<AgentId, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum AgentIdOrLegacyAgent {
-        LegacyAgent(Agent),
-        AgentId(AgentId),
-    }
-
-    match AgentIdOrLegacyAgent::deserialize(deserializer)? {
-        AgentIdOrLegacyAgent::AgentId(agent_id) => Ok(agent_id),
-        AgentIdOrLegacyAgent::LegacyAgent(Agent::Custom { id }) => Ok(id),
-        #[cfg(any(test, feature = "test-support"))]
-        AgentIdOrLegacyAgent::LegacyAgent(Agent::Stub) => Ok(Agent::Stub.id()),
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Agent {
-    #[serde(alias = "Custom")]
     Custom {
         #[serde(rename = "name")]
         id: AgentId,
@@ -577,14 +552,7 @@ fn sync_terminal_panel_agent_enabled(workspace: &gpui::Entity<Workspace>, cx: &m
 }
 
 /// Initializes the `agent` crate.
-pub fn init(
-    fs: Arc<dyn Fs>,
-    language_registry: Arc<LanguageRegistry>,
-    is_new_install: bool,
-    cx: &mut App,
-) {
-    prompt_store::init(cx);
-
+pub fn init(fs: Arc<dyn Fs>, language_registry: Arc<LanguageRegistry>, cx: &mut App) {
     cx.set_global(agent_skills::SkillsUpdatedHook(std::rc::Rc::new(
         agent_skills::SkillIndex::refresh,
     )));
@@ -654,22 +622,6 @@ pub fn init(
     })
     .detach();
 
-    {
-        let fs = fs.clone();
-        cx.observe_new(move |workspace: &mut Workspace, _window, _cx| {
-            let fs = fs.clone();
-            workspace.register_action(
-                move |workspace: &mut Workspace,
-                      _: &RerunRulesToSkillsMigration,
-                      window: &mut Window,
-                      cx: &mut Context<Workspace>| {
-                    rerun_rules_to_skills_migration(workspace, fs.clone(), window, cx);
-                },
-            );
-        })
-        .detach();
-    }
-
     // Update command palette filter based on AI settings
     update_command_palette_filter(cx);
 
@@ -679,87 +631,6 @@ pub fn init(
         update_command_palette_filter(app_cx);
     })
     .detach();
-
-    // Kick off the one-time migration of non-Default Rules to global
-    // Skills. Test builds skip it to avoid sqlite worker activity that can
-    // race with the deterministic scheduler.
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        rules_to_skills_migration::migrate_rules_to_skills_if_needed(fs.clone(), cx);
-    }
-
-    maybe_backfill_editor_layout(fs, is_new_install, cx);
-}
-
-fn rerun_rules_to_skills_migration(
-    _workspace: &mut Workspace,
-    fs: Arc<dyn Fs>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let workspace = cx.weak_entity();
-    window
-        .spawn(cx, async move |cx| {
-            let migration_task = cx.update(|_window, cx| {
-                rules_to_skills_migration::rerun_rules_to_skills_migration(fs, cx)
-            })?;
-            let result = migration_task.await?;
-            log::info!("Forced rules-to-skills migration result: {result:?}");
-
-            cx.update(|_window, cx| {
-                show_rules_to_skills_migration_toast(
-                    &workspace,
-                    "Rules-to-skills migration rerun. Please double-check AGENTS.md and Skills for missing or duplicated prompts.",
-                    cx,
-                );
-            })?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
-}
-
-fn show_rules_to_skills_migration_toast(
-    workspace: &gpui::WeakEntity<Workspace>,
-    message: &'static str,
-    cx: &mut App,
-) {
-    if let Some(workspace) = workspace.upgrade() {
-        workspace.update(cx, |workspace, cx| {
-            struct RulesToSkillsMigrationRerunToast;
-            workspace.show_toast(
-                workspace::Toast::new(
-                    workspace::notifications::NotificationId::unique::<
-                        RulesToSkillsMigrationRerunToast,
-                    >(),
-                    message,
-                )
-                .autohide(),
-                cx,
-            );
-        });
-    }
-}
-
-fn maybe_backfill_editor_layout(fs: Arc<dyn Fs>, is_new_install: bool, cx: &mut App) {
-    let kvp = db::kvp::KeyValueStore::global(cx);
-    let already_backfilled =
-        util::ResultExt::log_err(kvp.read_kvp(PARALLEL_AGENT_LAYOUT_BACKFILL_KEY))
-            .flatten()
-            .is_some();
-
-    if !already_backfilled {
-        if !is_new_install {
-            AgentSettings::backfill_editor_layout(fs, cx);
-        }
-
-        db::write_and_log(cx, move || async move {
-            kvp.write_kvp(
-                PARALLEL_AGENT_LAYOUT_BACKFILL_KEY.to_string(),
-                "1".to_string(),
-            )
-            .await
-        });
-    }
 }
 
 fn update_command_palette_filter(cx: &mut App) {
@@ -842,7 +713,6 @@ mod tests {
     use super::*;
     use agent_settings::AgentSettings;
     use command_palette_hooks::CommandPaletteFilter;
-    use db::kvp::KeyValueStore;
     use editor::actions::AcceptEditPrediction;
     use gpui::{BorrowAppContext, TestAppContext, px};
     use project::DisableAiSettings;
@@ -1025,108 +895,15 @@ mod tests {
         });
     }
 
-    async fn setup_backfill_test(cx: &mut TestAppContext) -> Arc<dyn Fs> {
-        let fs = fs::FakeFs::new(cx.background_executor.clone());
-        fs.save(
-            paths::settings_file().as_path(),
-            &"{}".into(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
-
-        cx.update(|cx| {
-            cx.set_global(db::AppDatabase::test_new());
-            let store = SettingsStore::test(cx);
-            cx.set_global(store);
-            AgentSettings::register(cx);
-            DisableAiSettings::register(cx);
-        });
-
-        fs
-    }
-
-    #[gpui::test]
-    async fn test_backfill_sets_kvp_flag(cx: &mut TestAppContext) {
-        let fs = setup_backfill_test(cx).await;
-
-        cx.update(|cx| {
-            let kvp = KeyValueStore::global(cx);
-            assert!(
-                kvp.read_kvp(PARALLEL_AGENT_LAYOUT_BACKFILL_KEY)
-                    .unwrap()
-                    .is_none()
-            );
-
-            maybe_backfill_editor_layout(fs.clone(), false, cx);
-        });
-
-        cx.run_until_parked();
-
-        let kvp = cx.update(|cx| KeyValueStore::global(cx));
-        assert!(
-            kvp.read_kvp(PARALLEL_AGENT_LAYOUT_BACKFILL_KEY)
-                .unwrap()
-                .is_some(),
-            "flag should be set after backfill"
-        );
-    }
-
-    #[gpui::test]
-    async fn test_backfill_new_install_sets_flag_without_writing_settings(cx: &mut TestAppContext) {
-        let fs = setup_backfill_test(cx).await;
-
-        cx.update(|cx| {
-            maybe_backfill_editor_layout(fs.clone(), true, cx);
-        });
-
-        cx.run_until_parked();
-
-        let kvp = cx.update(|cx| KeyValueStore::global(cx));
-        assert!(
-            kvp.read_kvp(PARALLEL_AGENT_LAYOUT_BACKFILL_KEY)
-                .unwrap()
-                .is_some(),
-            "flag should be set even for new installs"
-        );
-
-        let written = fs.load(paths::settings_file().as_path()).await.unwrap();
-        assert_eq!(written.trim(), "{}", "settings file should be unchanged");
-    }
-
-    #[gpui::test]
-    async fn test_backfill_is_idempotent(cx: &mut TestAppContext) {
-        let fs = setup_backfill_test(cx).await;
-
-        cx.update(|cx| {
-            maybe_backfill_editor_layout(fs.clone(), false, cx);
-        });
-
-        cx.run_until_parked();
-
-        let after_first = fs.load(paths::settings_file().as_path()).await.unwrap();
-
-        cx.update(|cx| {
-            maybe_backfill_editor_layout(fs.clone(), false, cx);
-        });
-
-        cx.run_until_parked();
-
-        let after_second = fs.load(paths::settings_file().as_path()).await.unwrap();
-        assert_eq!(
-            after_first, after_second,
-            "second call should not change settings"
-        );
-    }
-
     #[test]
     fn test_deserialize_external_agent_variants() {
         assert_eq!(
-            serde_json::from_str::<Agent>(r#"{"Custom":{"name":"my-agent"}}"#).unwrap(),
+            serde_json::from_str::<Agent>(r#"{"custom":{"name":"my-agent"}}"#).unwrap(),
             Agent::Custom {
                 id: "my-agent".into(),
             },
         );
+        assert!(serde_json::from_str::<Agent>(r#"{"Custom":{"name":"my-agent"}}"#).is_err());
     }
 
     #[test]
@@ -1135,11 +912,12 @@ mod tests {
             .expect("should deserialize agent id");
         assert_eq!(action.agent, AgentId::from("gemini"));
 
-        let action = serde_json::from_str::<NewExternalAgentThread>(
-            r#"{"agent":{"custom":{"name":"gemini"}}}"#,
-        )
-        .expect("should deserialize legacy custom agent payload");
-        assert_eq!(action.agent, AgentId::from("gemini"));
+        assert!(
+            serde_json::from_str::<NewExternalAgentThread>(
+                r#"{"agent":{"custom":{"name":"gemini"}}}"#,
+            )
+            .is_err()
+        );
 
         assert!(serde_json::from_str::<NewExternalAgentThread>(r#"{}"#).is_err());
     }

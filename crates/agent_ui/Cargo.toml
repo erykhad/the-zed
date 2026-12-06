@@ -76,7 +76,6 @@ picker.workspace = true
 platform_title_bar.workspace = true
 postage.workspace = true
 project.workspace = true
-prompt_store.workspace = true
 rand.workspace = true
 release_channel.workspace = true
 remote.workspace = true
