@@ -1,10 +1,9 @@
 //! A Thread's model and mode, offered to Paired Devices as ACP session configuration options.
 //!
 //! Agents that report configuration options have them passed through. For the others, the
-//! Host builds a `mode` option from the agent's modes and a `model` option from its models,
-//! the same choices the agent panel offers.
+//! Host builds a `mode` option from the agent's modes, the same choices the agent panel offers.
 
-use acp_thread::{AcpThread, AgentModelId, AgentModelInfo, AgentModelList};
+use acp_thread::AcpThread;
 use agent_client_protocol::{
     Error as RpcError, ErrorCode, v1::schema as acp, v2::schema as acp_v2,
 };
@@ -13,7 +12,6 @@ use gpui::{App, Entity, Task};
 use util::ResultExt as _;
 
 pub(crate) const MODE_OPTION_ID: &str = "mode";
-pub(crate) const MODEL_OPTION_ID: &str = "model";
 
 /// The options a device can set on `thread`, with their current values.
 pub(crate) fn config_options(
@@ -46,18 +44,7 @@ pub(crate) fn config_options(
         )
         .category(acp::SessionConfigOptionCategory::Mode)
     });
-    let Some(model_selector) = connection.model_selector(&session_id) else {
-        return Task::ready(mode.into_iter().collect());
-    };
-    let models = model_selector.list_models(cx);
-    let selected = model_selector.selected_model(cx);
-    cx.spawn(async move |_| {
-        let mut options = mode.into_iter().collect::<Vec<_>>();
-        if let (Some(models), Some(selected)) = (models.await.log_err(), selected.await.log_err()) {
-            options.push(model_option(models, &selected));
-        }
-        options
-    })
+    Task::ready(mode.into_iter().collect())
 }
 
 /// Sets one of [`config_options`] and returns them all again.
@@ -98,12 +85,6 @@ pub(crate) fn set_config_option(
                 }
                 None => return Task::ready(Err(unknown_option(config_id))),
             },
-            MODEL_OPTION_ID => match connection.model_selector(&session_id) {
-                Some(model_selector) => {
-                    model_selector.select_model(AgentModelId::new(value.0.to_string()), cx)
-                }
-                None => return Task::ready(Err(unknown_option(config_id))),
-            },
             _ => return Task::ready(Err(unknown_option(config_id))),
         }
     };
@@ -127,32 +108,6 @@ fn invalid_value() -> RpcError {
 
 fn unknown_option(config_id: &acp::SessionConfigId) -> RpcError {
     RpcError::invalid_params().data(format!("this Thread has no option {:?}", config_id.0))
-}
-
-fn model_option(models: AgentModelList, selected: &AgentModelInfo) -> acp::SessionConfigOption {
-    let model_choice = |model: AgentModelInfo| {
-        acp::SessionConfigSelectOption::new(model.id.to_string(), model.name.to_string())
-            .description(model.description.map(|description| description.to_string()))
-    };
-    let options = match models {
-        AgentModelList::Flat(models) => acp::SessionConfigSelectOptions::Ungrouped(
-            models.into_iter().map(model_choice).collect(),
-        ),
-        AgentModelList::Grouped(groups) => acp::SessionConfigSelectOptions::Grouped(
-            groups
-                .into_iter()
-                .map(|(group, models)| {
-                    acp::SessionConfigSelectGroup::new(
-                        group.0.to_string(),
-                        group.0.to_string(),
-                        models.into_iter().map(model_choice).collect(),
-                    )
-                })
-                .collect(),
-        ),
-    };
-    acp::SessionConfigOption::select(MODEL_OPTION_ID, "Model", selected.id.to_string(), options)
-        .category(acp::SessionConfigOptionCategory::Model)
 }
 
 fn option_to_v1(option: acp_v2::SessionConfigOption) -> Result<acp::SessionConfigOption> {

@@ -1,11 +1,9 @@
 mod mention_crease;
-mod model_selector_components;
 mod session_notice;
 mod terminal_tool_header;
 mod undo_reject_toast;
 
 pub use mention_crease::*;
-pub use model_selector_components::*;
 pub use session_notice::*;
 pub use terminal_tool_header::*;
 pub use undo_reject_toast::*;

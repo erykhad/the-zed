@@ -3,8 +3,7 @@
 //! channel.
 
 use acp_thread::{
-    AcpThread, AgentConnection, AgentModelId, AgentModelInfo, AgentModelList, AgentModelSelector,
-    AgentSessionConfigOptions, AgentSessionModes, StubAgentConnection,
+    AcpThread, AgentConnection, AgentSessionConfigOptions, AgentSessionModes, StubAgentConnection,
 };
 use agent_client_protocol::{
     Agent, Channel, Client, ErrorCode, JsonRpcRequest, schema::ProtocolVersion, v1::schema as acp,
@@ -2433,90 +2432,6 @@ async fn test_answer_in_the_agent_panel_withdraws_the_devices_prompts(cx: &mut T
 }
 
 #[gpui::test]
-async fn test_always_allow_from_a_device_answers_like_the_agent_panel(cx: &mut TestAppContext) {
-    let threads_host = ThreadsHost::new(
-        "test_always_allow_from_a_device_answers_like_the_agent_panel",
-        cx,
-    )
-    .await;
-    let device = threads_host.connect_device(cx).await;
-    let (_, thread) = load_thread_on(&threads_host, &[&device], cx).await;
-    let _turn = start_turn(&thread, cx);
-    let choice = |allow: (&str, acp_v2::PermissionOptionKind),
-                  deny: (&str, acp_v2::PermissionOptionKind),
-                  label: &str| acp_thread::PermissionOptionChoice {
-        allow: acp_v2::PermissionOption::new(allow.0.to_string(), label, allow.1),
-        deny: acp_v2::PermissionOption::new(deny.0.to_string(), label, deny.1),
-        sub_patterns: Vec::new(),
-    };
-    // The choices Zed's agent offers for a terminal command. Its "always" answers are saved to
-    // the user's settings by the agent, from the outcome it receives.
-    let options = acp_thread::PermissionOptions::Dropdown(vec![
-        choice(
-            (
-                "always_allow:terminal",
-                acp_v2::PermissionOptionKind::AllowAlways,
-            ),
-            (
-                "always_deny:terminal",
-                acp_v2::PermissionOptionKind::RejectAlways,
-            ),
-            "Always for terminal",
-        ),
-        choice(
-            ("allow", acp_v2::PermissionOptionKind::AllowOnce),
-            ("deny", acp_v2::PermissionOptionKind::RejectOnce),
-            "Only this time",
-        ),
-    ]);
-    let panel_always_allow = options
-        .first_option_of_kind(acp_v2::PermissionOptionKind::AllowAlways)
-        .map(|option| (option.option_id.0.to_string(), option.kind.clone()))
-        .expect("the panel offers always allow");
-    let (_, outcome) = request_authorization(&thread, options, cx);
-
-    let mut prompts = device.take_permission_prompts();
-    assert_eq!(prompts.len(), 1);
-    assert_eq!(
-        option_summary(&prompts[0].0),
-        [
-            (
-                "allow".into(),
-                "Allow once".into(),
-                acp::PermissionOptionKind::AllowOnce
-            ),
-            (
-                "always_allow:terminal".into(),
-                "Always for terminal".into(),
-                acp::PermissionOptionKind::AllowAlways
-            ),
-            (
-                "deny".into(),
-                "Deny".into(),
-                acp::PermissionOptionKind::RejectOnce
-            ),
-        ]
-    );
-
-    answer(prompts.remove(0), "always_allow:terminal");
-    cx.run_until_parked();
-
-    match outcome.await {
-        acp_thread::RequestPermissionOutcome::Selected(selected) => {
-            assert_eq!(
-                (selected.option_id.0.to_string(), selected.option_kind),
-                panel_always_allow
-            );
-            assert!(
-                selected.params.is_none(),
-                "the panel's always allow carries no command patterns"
-            );
-        }
-        other => panic!("expected the device's answer, got {other:?}"),
-    }
-}
-
-#[gpui::test]
 async fn test_device_answers_a_v2_agents_permission_request(cx: &mut TestAppContext) {
     let threads_host =
         ThreadsHost::new("test_device_answers_a_v2_agents_permission_request", cx).await;
@@ -3173,12 +3088,11 @@ fn new_thread_on(
     })
 }
 
-/// An agent with modes and models but no configuration options, like many ACP agents.
+/// An agent with modes but no configuration options, like many ACP agents.
 #[derive(Clone)]
 struct ModesAgent {
     stub: StubAgentConnection,
     mode: Arc<parking_lot::Mutex<String>>,
-    model: Arc<parking_lot::Mutex<String>>,
 }
 
 impl ModesAgent {
@@ -3186,19 +3100,6 @@ impl ModesAgent {
         Self {
             stub: StubAgentConnection::new(),
             mode: Arc::new(parking_lot::Mutex::new("ask".into())),
-            model: Arc::new(parking_lot::Mutex::new("fast".into())),
-        }
-    }
-
-    fn model_info(id: &str, name: &str) -> AgentModelInfo {
-        AgentModelInfo {
-            id: AgentModelId::new(id.to_string()),
-            name: name.to_string().into(),
-            description: None,
-            icon: None,
-            is_latest: false,
-            cost: None,
-            disabled: None,
         }
     }
 }
@@ -3253,13 +3154,6 @@ impl AgentConnection for ModesAgent {
         Some(Rc::new(self.clone()))
     }
 
-    fn model_selector(
-        &self,
-        _session_id: &acp_v2::SessionId,
-    ) -> Option<Rc<dyn AgentModelSelector>> {
-        Some(Rc::new(self.clone()))
-    }
-
     fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
         self
     }
@@ -3287,26 +3181,7 @@ impl AgentSessionModes for ModesAgent {
     }
 }
 
-impl AgentModelSelector for ModesAgent {
-    fn list_models(&self, _cx: &mut App) -> Task<anyhow::Result<AgentModelList>> {
-        Task::ready(Ok(AgentModelList::Flat(vec![
-            Self::model_info("fast", "Fast"),
-            Self::model_info("smart", "Smart"),
-        ])))
-    }
-
-    fn select_model(&self, model_id: AgentModelId, _cx: &mut App) -> Task<anyhow::Result<()>> {
-        *self.model.lock() = model_id.to_string();
-        Task::ready(Ok(()))
-    }
-
-    fn selected_model(&self, _cx: &mut App) -> Task<anyhow::Result<AgentModelInfo>> {
-        let model = self.model.lock().clone();
-        Task::ready(Ok(Self::model_info(&model, &model)))
-    }
-}
-
-fn mode_and_model_options(mode: &str, model: &str) -> Vec<acp::SessionConfigOption> {
+fn mode_options(mode: &str) -> Vec<acp::SessionConfigOption> {
     vec![
         acp::SessionConfigOption::select(
             "mode",
@@ -3318,23 +3193,12 @@ fn mode_and_model_options(mode: &str, model: &str) -> Vec<acp::SessionConfigOpti
             ],
         )
         .category(acp::SessionConfigOptionCategory::Mode),
-        acp::SessionConfigOption::select(
-            "model",
-            "Model",
-            model.to_string(),
-            vec![
-                acp::SessionConfigSelectOption::new("fast", "Fast"),
-                acp::SessionConfigSelectOption::new("smart", "Smart"),
-            ],
-        )
-        .category(acp::SessionConfigOptionCategory::Model),
     ]
 }
 
 #[gpui::test]
-async fn test_mode_and_model_are_chosen_through_config_options(cx: &mut TestAppContext) {
-    let threads_host =
-        ThreadsHost::new("test_mode_and_model_are_chosen_through_config_options", cx).await;
+async fn test_mode_is_chosen_through_config_options(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new("test_mode_is_chosen_through_config_options", cx).await;
     threads_host.set_known_projects(
         vec![recent_project(
             1,
@@ -3350,10 +3214,7 @@ async fn test_mode_and_model_are_chosen_through_config_options(cx: &mut TestAppC
 
     let (_, _, response) = start_thread_on(&threads_host, &device, cx).await;
     let session_id = response.session_id;
-    assert_eq!(
-        response.config_options,
-        Some(mode_and_model_options("ask", "fast"))
-    );
+    assert_eq!(response.config_options, Some(mode_options("ask")));
 
     let response = device
         .request(acp::SetSessionConfigOptionRequest::new(
@@ -3363,25 +3224,16 @@ async fn test_mode_and_model_are_chosen_through_config_options(cx: &mut TestAppC
         ))
         .await
         .expect("the device should change the mode");
-    assert_eq!(
-        response.config_options,
-        mode_and_model_options("write", "fast")
-    );
+    assert_eq!(response.config_options, mode_options("write"));
     assert_eq!(*agent.mode.lock(), "write");
 
-    let response = device
+    let error = device
         .request(acp::SetSessionConfigOptionRequest::new(
-            session_id.clone(),
-            "model",
-            "smart",
+            session_id, "model", "smart",
         ))
         .await
-        .expect("the device should change the model");
-    assert_eq!(
-        response.config_options,
-        mode_and_model_options("write", "smart")
-    );
-    assert_eq!(*agent.model.lock(), "smart");
+        .expect_err("an agent without configuration options has no model option");
+    assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
 }
 
 /// An agent that reports its own configuration options.
@@ -3439,13 +3291,6 @@ impl AgentConnection for OptionsAgent {
         _cx: &App,
     ) -> Option<Rc<dyn AgentSessionConfigOptions>> {
         Some(Rc::new(self.clone()))
-    }
-
-    fn model_selector(
-        &self,
-        _session_id: &acp_v2::SessionId,
-    ) -> Option<Rc<dyn AgentModelSelector>> {
-        Some(self.stub.model_selector_impl())
     }
 
     fn into_any(self: Rc<Self>) -> Rc<dyn Any> {

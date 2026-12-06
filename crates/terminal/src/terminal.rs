@@ -30,7 +30,7 @@ use settings::Settings;
 use task::{HideStrategy, Shell, ShellKind, SpawnInTerminal};
 use terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape, TerminalSettings};
 use theme::{ActiveTheme, Theme};
-use util::{ResultExt as _, paths::PathStyle, truncate_and_trailoff};
+use util::{paths::PathStyle, truncate_and_trailoff};
 
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
@@ -74,23 +74,6 @@ use crate::alacritty::{
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
-
-/// Process-wide flag set by headless hosts (e.g. the eval CLI) that have no
-/// controlling TTY. In such sandboxes PTY allocation and acquiring a
-/// controlling terminal fail with `ENOTTY`, so when this is set terminals run
-/// their command as a plain subprocess with piped output instead of through a
-/// PTY. The normal editor leaves it unset to preserve the interactive PTY
-/// experience.
-#[derive(Clone, Copy, Default)]
-pub struct HeadlessTerminal(pub bool);
-
-impl gpui::Global for HeadlessTerminal {}
-
-impl HeadlessTerminal {
-    pub fn is_enabled(cx: &App) -> bool {
-        cx.try_global::<Self>().is_some_and(|headless| headless.0)
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 enum Scroll {
@@ -1021,7 +1004,6 @@ impl TerminalBuilder {
         let terminal = Terminal {
             task: None,
             terminal_type: TerminalType::DisplayOnly,
-            subprocess: None,
             completion_tx: None,
             term,
             term_config: config,
@@ -1103,10 +1085,6 @@ impl TerminalBuilder {
     ) -> Task<Result<TerminalBuilder>> {
         let version = release_channel::AppVersion::global(cx);
         let background_executor = cx.background_executor().clone();
-        // Headless hosts (e.g. the eval CLI) have no controlling TTY, so PTY
-        // allocation / acquiring a controlling terminal fails with `ENOTTY`.
-        // When set, run the command as a plain subprocess instead.
-        let no_pty = HeadlessTerminal::is_enabled(cx);
         #[cfg(not(windows))]
         let child_signal_mask = match current_child_signal_mask()
             .context("failed to capture terminal child signal mask")
@@ -1213,7 +1191,7 @@ impl TerminalBuilder {
             };
             let config = pty_term_config(scrolling_history, cursor_shape);
 
-            //Spawn a task so the Alacritty EventLoop (or the subprocess reader) can communicate with us
+            //Spawn a task so the Alacritty EventLoop can communicate with us
             //TODO: Remove with a bounded sender which can be dispatched on &self
             let (events_tx, events_rx) = unbounded();
             //Set up the terminal...
@@ -1225,39 +1203,7 @@ impl TerminalBuilder {
                 0,
             );
 
-            // When `no_pty` is set (headless hosts), run the task as a plain
-            // subprocess and pump its piped output into the same emulator the
-            // PTY path would feed.
-            let (terminal_type, subprocess) = if no_pty {
-                let (program, args) = match &shell_params {
-                    Some(params) => (
-                        params.program.clone(),
-                        params.args.clone().unwrap_or_default(),
-                    ),
-                    None => (util::shell::get_system_shell(), Vec::new()),
-                };
-                let subprocess = match spawn_task_subprocess(
-                    program,
-                    args,
-                    env.clone(),
-                    working_directory.clone(),
-                    term.clone(),
-                    events_tx,
-                    &background_executor,
-                ) {
-                    Ok(subprocess) => subprocess,
-                    Err(error) => {
-                        bail!(TerminalError {
-                            directory: working_directory,
-                            program: shell_params.as_ref().map(|params| params.program.clone()),
-                            args: shell_params.as_ref().and_then(|params| params.args.clone()),
-                            title_override: terminal_title_override,
-                            source: std::io::Error::other(format!("{error:#}")),
-                        });
-                    }
-                };
-                (TerminalType::DisplayOnly, Some(subprocess))
-            } else {
+            let terminal_type = {
                 let alacritty_shell = shell_params.as_ref().map(|params| {
                     (
                         params.program.clone(),
@@ -1298,20 +1244,16 @@ impl TerminalBuilder {
                 let pty_tx =
                     spawn_event_loop(term.clone(), events_tx, pty, pty_options.drain_on_exit)?;
 
-                (
-                    TerminalType::Pty {
-                        resources: PtyResources::Active(pty_tx),
-                        info: Arc::new(pty_info),
-                    },
-                    None,
-                )
+                TerminalType::Pty {
+                    resources: PtyResources::Active(pty_tx),
+                    info: Arc::new(pty_info),
+                }
             };
 
             let no_task = task.is_none();
             let terminal = Terminal {
                 task,
                 terminal_type,
-                subprocess,
                 completion_tx,
                 term,
                 term_config: config,
@@ -1514,9 +1456,6 @@ enum TerminalType {
 
 pub struct Terminal {
     terminal_type: TerminalType,
-    /// Set for non-PTY terminals (see [`HeadlessTerminal`]); owns the spawned
-    /// subprocess and the task pumping its output into the grid.
-    subprocess: Option<SubprocessHandle>,
     completion_tx: Option<Sender<Option<ExitStatus>>>,
     term: Arc<AlacrittyTermLock>,
     term_config: AlacrittyTermConfig,
@@ -1995,7 +1934,7 @@ impl Terminal {
 
     /// Replaces all display-only output while retaining the terminal entity and its dimensions.
     pub fn replace_display_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> Result<()> {
-        if !matches!(self.terminal_type, TerminalType::DisplayOnly) || self.subprocess.is_some() {
+        if !matches!(self.terminal_type, TerminalType::DisplayOnly) {
             bail!("cannot replace output of a process-backed terminal");
         }
         let Some(events_tx) = &self.output_events_tx else {
@@ -3131,12 +3070,7 @@ impl Terminal {
                     // and wait_for_completed_task can complete
                     info.kill_child_process();
                 }
-                TerminalType::DisplayOnly => {
-                    // Non-PTY task terminals own their subprocess directly.
-                    if let Some(subprocess) = &self.subprocess {
-                        subprocess.kill();
-                    }
-                }
+                TerminalType::DisplayOnly => {}
             }
         }
     }
@@ -3370,132 +3304,8 @@ fn convert_lf_to_crlf(bytes: &[u8], previous_byte_was_cr: &mut bool) -> Vec<u8> 
     converted
 }
 
-/// Owns a non-PTY task subprocess and the background task pumping its output
-/// into the terminal emulator. Used by headless hosts (e.g. the eval CLI) where
-/// PTY allocation fails with `ENOTTY`. Dropping this kills the child.
-struct SubprocessHandle {
-    child: Arc<parking_lot::Mutex<Option<util::process::Child>>>,
-    _reader: Task<()>,
-}
-
-impl SubprocessHandle {
-    fn kill(&self) {
-        if let Some(child) = self.child.lock().as_mut() {
-            child.kill().log_err();
-        }
-    }
-}
-
-/// Spawns `program`/`args` as a plain subprocess with piped stdout/stderr and
-/// drives its output into `term`, mirroring what the Alacritty event loop does
-/// for a PTY but without one. Used when [`HeadlessTerminal`] is enabled.
-fn spawn_task_subprocess(
-    program: String,
-    args: Vec<String>,
-    env: HashMap<String, String>,
-    working_directory: Option<PathBuf>,
-    term: Arc<AlacrittyTermLock>,
-    events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
-    executor: &BackgroundExecutor,
-) -> Result<SubprocessHandle> {
-    use futures::io::AsyncReadExt as _;
-    use std::process::Stdio;
-
-    let mut command = util::command::new_std_command(&program);
-    command.args(&args);
-    command.envs(&env);
-    if let Some(directory) = &working_directory {
-        command.current_dir(directory);
-    }
-
-    let mut child =
-        util::process::Child::spawn(command, Stdio::null(), Stdio::piped(), Stdio::piped())?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let child = Arc::new(parking_lot::Mutex::new(Some(child)));
-
-    let reader = executor.spawn({
-        let child = child.clone();
-        let executor = executor.clone();
-        async move {
-            // stdout and stderr are pumped concurrently, each through its own
-            // parser; the shared term mutex serializes grid mutation.
-            type BoxedReader = Box<dyn futures::io::AsyncRead + Unpin + Send>;
-            let pump = |reader: Option<BoxedReader>| {
-                let term = term.clone();
-                let events_tx = events_tx.clone();
-                async move {
-                    let Some(mut reader) = reader else { return };
-                    let mut processor = OutputParser::new();
-                    let mut buffer = [0u8; 8192];
-                    let mut previous_byte_was_cr = false;
-                    loop {
-                        match reader.read(&mut buffer).await {
-                            Ok(0) => return,
-                            Err(error) => {
-                                log::warn!("failed to read subprocess output: {error}");
-                                return;
-                            }
-                            Ok(count) => {
-                                let converted =
-                                    convert_lf_to_crlf(&buffer[..count], &mut previous_byte_was_cr);
-                                {
-                                    let mut term = term.lock();
-                                    processor.advance(&mut term, &converted);
-                                }
-                                events_tx
-                                    .unbounded_send(PtyEvent::Event(
-                                        TerminalBackendEvent::Wakeup,
-                                        0,
-                                    ))
-                                    .ok();
-                            }
-                        }
-                    }
-                }
-            };
-            let stdout = stdout.map(|reader| Box::new(reader) as BoxedReader);
-            let stderr = stderr.map(|reader| Box::new(reader) as BoxedReader);
-            futures::future::join(pump(stdout), pump(stderr)).await;
-
-            // Both pipes are closed, so the child has exited or is about to.
-            // Poll for its status without holding the lock across an await.
-            let status = loop {
-                let status = match child.lock().as_mut() {
-                    Some(child) => match child.try_status() {
-                        Ok(status) => status,
-                        Err(error) => {
-                            log::warn!("failed to get subprocess exit status: {error}");
-                            break None;
-                        }
-                    },
-                    None => Some(ExitStatus::default()),
-                };
-                match status {
-                    Some(status) => break Some(status),
-                    None => executor.timer(Duration::from_millis(20)).await,
-                }
-            };
-            child.lock().take();
-            let event = match status {
-                Some(status) => TerminalBackendEvent::ChildExit(status),
-                None => TerminalBackendEvent::Exit,
-            };
-            events_tx.unbounded_send(PtyEvent::Event(event, 0)).ok();
-        }
-    });
-
-    Ok(SubprocessHandle {
-        child,
-        _reader: reader,
-    })
-}
-
 impl Drop for Terminal {
     fn drop(&mut self) {
-        if let Some(subprocess) = self.subprocess.take() {
-            subprocess.kill();
-        }
         self.release_pty_resources();
     }
 }
@@ -3856,50 +3666,6 @@ mod tests {
         cx.new(|cx| builder.subscribe(cx))
     }
 
-    /// Builds a non-PTY (`no_pty`) task terminal, exercising the path used by
-    /// headless hosts (e.g. the eval CLI) where PTY allocation fails with
-    /// `ENOTTY`. The command runs as a plain subprocess whose piped output is
-    /// pumped into the emulator.
-    #[cfg(not(target_os = "windows"))]
-    async fn build_test_subprocess_terminal(
-        cx: &mut TestAppContext,
-        program: String,
-        args: Vec<String>,
-    ) -> Entity<Terminal> {
-        let mode = TerminalMode::task(SpawnInTerminal {
-            command: Some(program.clone()),
-            args: args.clone(),
-            ..Default::default()
-        });
-        let builder = cx
-            .update(|cx| {
-                cx.set_global(HeadlessTerminal(true));
-                TerminalBuilder::new(
-                    None,
-                    mode,
-                    task::Shell::WithArguments {
-                        program,
-                        args,
-                        title_override: None,
-                    },
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec![],
-                    Duration::ZERO,
-                    false,
-                    0,
-                    cx,
-                    vec![],
-                    PathStyle::local(),
-                )
-            })
-            .await
-            .unwrap();
-        cx.new(|cx| builder.subscribe(cx))
-    }
-
     #[test]
     fn test_convert_lf_to_crlf_preserves_split_crlf() {
         let mut previous_byte_was_cr = false;
@@ -3920,33 +3686,6 @@ mod tests {
             b"\nthree"
         );
         assert!(!previous_byte_was_cr);
-    }
-
-    /// Regression test for the agent terminal failing with `Not a tty (os error
-    /// 25)` in headless/eval sandboxes: a `no_pty` task terminal must run
-    /// without a PTY, capture stdout, and report its exit status.
-    #[cfg(not(target_os = "windows"))]
-    #[gpui::test]
-    async fn test_no_pty_task_terminal_captures_output(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (program, args) = ShellBuilder::new(&Shell::System, false)
-            .non_interactive()
-            .build(Some("echo hello-from-subprocess".to_owned()), &[]);
-        let terminal = build_test_subprocess_terminal(cx, program, args).await;
-
-        assert!(
-            !terminal.update(cx, |term, _| term.is_pty()),
-            "no_pty terminal should not be PTY-backed"
-        );
-        let exit_status =
-            terminal.read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx));
-        assert_eq!(exit_status.await, Some(ExitStatus::default()));
-        assert_content_eventually(&terminal, "hello-from-subprocess", cx).await;
-        terminal.update(cx, |terminal, cx| {
-            assert!(terminal.replace_display_output(b"replacement", cx).is_err());
-            assert!(terminal.get_content().contains("hello-from-subprocess"));
-        });
     }
 
     fn init_terminal_test(cx: &mut TestAppContext, output: &[u8]) -> Entity<Terminal> {

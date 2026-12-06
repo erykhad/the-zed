@@ -14,7 +14,6 @@ pub mod prompt_capabilities;
 pub mod subagents;
 mod submission;
 mod terminal;
-pub use ::terminal::HeadlessTerminal;
 use action_log::ActionLog;
 use agent_client_protocol::{schema::MaybeUndefined, v1::schema as acp_v1, v2::schema as acp_v2};
 use agent_settings::AgentSettings;
@@ -1829,15 +1828,9 @@ impl From<&ResolvedLocation> for AgentLocation {
 }
 
 #[derive(Debug, Clone)]
-pub enum SelectedPermissionParams {
-    Terminal { patterns: Vec<String> },
-}
-
-#[derive(Debug, Clone)]
 pub struct SelectedPermissionOutcome {
     pub option_id: acp_v2::PermissionOptionId,
     pub option_kind: acp_v2::PermissionOptionKind,
-    pub params: Option<SelectedPermissionParams>,
 }
 
 impl SelectedPermissionOutcome {
@@ -1848,13 +1841,7 @@ impl SelectedPermissionOutcome {
         Self {
             option_id,
             option_kind,
-            params: None,
         }
-    }
-
-    pub fn params(mut self, params: Option<SelectedPermissionParams>) -> Self {
-        self.params = params;
-        self
     }
 }
 
@@ -8307,10 +8294,6 @@ impl AcpThread {
         let project = self.project.clone();
         let language_registry = project.read(cx).languages().clone();
         let is_windows = project.read(cx).path_style(cx).is_windows();
-        // Headless hosts (e.g. the eval CLI) have no controlling TTY, so PTY
-        // setup fails with `ENOTTY`. Run the command non-interactively and
-        // without a PTY in that case.
-        let headless = HeadlessTerminal::is_enabled(cx);
 
         let terminal_id = acp_v2::TerminalId::new(Uuid::new_v4().to_string());
         let terminal_task = cx.spawn({
@@ -8318,13 +8301,10 @@ impl AcpThread {
             async move |_this, cx| {
                 let env = env.await;
 
-                let mut builder = ShellBuilder::new(&Shell::Program(shell), is_windows);
-                if headless {
-                    builder = builder.non_interactive();
-                }
-                let (task_command, task_args) = builder
-                    .redirect_stdin_to_dev_null()
-                    .build(Some(command.clone()), &args);
+                let (task_command, task_args) =
+                    ShellBuilder::new(&Shell::Program(shell), is_windows)
+                        .redirect_stdin_to_dev_null()
+                        .build(Some(command.clone()), &args);
                 let terminal = project
                     .update(cx, |project, cx| {
                         project.create_terminal_task(
@@ -11778,24 +11758,12 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     async fn test_terminal_kill_allows_wait_for_exit_to_complete(cx: &mut gpui::TestAppContext) {
-        assert_process_terminal_can_stop(false, cx).await;
-    }
-
-    #[cfg(unix)]
-    #[gpui::test]
-    async fn test_headless_terminal_retains_process_control(cx: &mut gpui::TestAppContext) {
-        assert_process_terminal_can_stop(true, cx).await;
-    }
-
-    #[cfg(unix)]
-    async fn assert_process_terminal_can_stop(headless: bool, cx: &mut gpui::TestAppContext) {
         use std::collections::HashMap;
         use task::Shell;
         use util::shell_builder::ShellBuilder;
 
         init_test(cx);
         cx.executor().allow_parking();
-        cx.update(|cx| cx.set_global(::terminal::HeadlessTerminal(headless)));
 
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
@@ -11851,10 +11819,7 @@ mod tests {
             .unwrap();
 
         let lower_terminal = cx.new(|cx| builder.subscribe(cx));
-        assert_eq!(
-            lower_terminal.read_with(cx, |terminal, _| terminal.is_pty()),
-            !headless
-        );
+        assert!(lower_terminal.read_with(cx, |terminal, _| terminal.is_pty()));
 
         // Create the acp_thread Terminal wrapper
         thread.update(cx, |thread, cx| {
@@ -11896,26 +11861,24 @@ mod tests {
 
         // Poll until the printf command produces output, rather than using a
         // fixed sleep which is flaky on loaded machines.
-        if !headless {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                let has_output = thread.read_with(cx, |thread, cx| {
-                    let term = thread
-                        .terminals
-                        .get(&terminal_id)
-                        .expect("terminal not found");
-                    let content = term.read(cx).inner().read(cx).get_content();
-                    content.contains("output_before_kill")
-                });
-                if has_output {
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "Timed out waiting for printf output to appear in terminal",
-                );
-                cx.executor().timer(Duration::from_millis(50)).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let has_output = thread.read_with(cx, |thread, cx| {
+                let term = thread
+                    .terminals
+                    .get(&terminal_id)
+                    .expect("terminal not found");
+                let content = term.read(cx).inner().read(cx).get_content();
+                content.contains("output_before_kill")
+            });
+            if has_output {
+                break;
             }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Timed out waiting for printf output to appear in terminal",
+            );
+            cx.executor().timer(Duration::from_millis(50)).await;
         }
 
         // Get the acp_thread Terminal and kill it
@@ -11925,12 +11888,7 @@ mod tests {
             let wait_for_exit = term.read(cx).wait_for_exit().expect("process terminal");
             term.update(cx, |term, cx| {
                 assert!(term.output().is_none(), "the process must still be running");
-                if headless {
-                    term.stop_by_user(cx);
-                    assert!(term.was_stopped_by_user());
-                } else {
-                    term.kill(cx);
-                }
+                term.kill(cx);
             });
             wait_for_exit
         });
@@ -11957,20 +11915,18 @@ mod tests {
         // Give the system a chance to process any pending updates
         cx.run_until_parked();
 
-        if !headless {
-            // Verify that the underlying terminal still has the output that was
-            // written before the kill. This verifies that killing doesn't lose output.
-            let inner_content = thread.read_with(cx, |thread, cx| {
-                let term = thread.terminals.get(&terminal_id).unwrap();
-                term.read(cx).inner().read(cx).get_content()
-            });
+        // Verify that the underlying terminal still has the output that was
+        // written before the kill. This verifies that killing doesn't lose output.
+        let inner_content = thread.read_with(cx, |thread, cx| {
+            let term = thread.terminals.get(&terminal_id).unwrap();
+            term.read(cx).inner().read(cx).get_content()
+        });
 
-            assert!(
-                inner_content.contains("output_before_kill"),
-                "Underlying terminal should contain output from before kill, got: {}",
-                inner_content
-            );
-        }
+        assert!(
+            inner_content.contains("output_before_kill"),
+            "Underlying terminal should contain output from before kill, got: {}",
+            inner_content
+        );
     }
 
     #[gpui::test]
@@ -16895,7 +16851,6 @@ mod tests {
         init_test(cx);
         let thread = new_test_thread(cx).await;
         cx.executor().allow_parking();
-        cx.update(|cx| cx.set_global(::terminal::HeadlessTerminal(true)));
         let terminal = thread
             .update(cx, |thread, cx| {
                 thread.create_terminal(
@@ -16932,7 +16887,6 @@ mod tests {
         init_test(cx);
         let thread = new_test_thread(cx).await;
         cx.executor().allow_parking();
-        cx.update(|cx| cx.set_global(::terminal::HeadlessTerminal(true)));
         let terminal = thread
             .update(cx, |thread, cx| {
                 thread.create_terminal(
@@ -25060,106 +25014,56 @@ mod tests {
                 "Reject",
                 acp_v2::PermissionOptionKind::RejectOnce,
             );
-            let choice = PermissionOptionChoice {
-                allow: allow.clone(),
-                deny: reject.clone(),
-                sub_patterns: vec!["^cargo build$".into()],
-            };
-            for options in [
-                PermissionOptions::Flat(vec![allow, reject]),
-                PermissionOptions::Dropdown(vec![choice.clone()]),
-                PermissionOptions::DropdownWithPatterns {
-                    choices: vec![choice],
-                    patterns: vec![
-                        PermissionPattern {
-                            pattern: "^cargo build$".into(),
-                            display_name: "cargo build".into(),
-                        },
-                        PermissionPattern {
-                            pattern: "^git status$".into(),
-                            display_name: "git status".into(),
-                        },
-                    ],
-                    tool_name: "test".into(),
-                },
-            ] {
-                let (mut selected_outcome, expected_patterns) = match &options {
-                    PermissionOptions::Flat(_) => (
-                        SelectedPermissionOutcome::new(option_id.into(), offered_kind.clone()),
-                        None,
-                    ),
-                    PermissionOptions::Dropdown(choices) => (
-                        choices
-                            .first()
-                            .expect("choice")
-                            .build_outcome(option_id == "allow"),
-                        Some(vec!["^cargo build$".to_owned()]),
-                    ),
-                    PermissionOptions::DropdownWithPatterns { .. } => (
-                        options
-                            .build_outcome_for_checked_patterns(&[1], option_id == "allow")
-                            .expect("checked pattern"),
-                        Some(vec!["^git status$".to_owned()]),
-                    ),
-                };
-                selected_outcome.option_kind = spoofed_kind.clone();
-                let thread = new_test_thread(cx).await;
-                let (events, _subscription) = track_permission_events(&thread, cx);
-                let tool_id = acp_v2::ToolCallId::new("choice");
-                let (request_id, response) = thread.update(cx, |thread, cx| {
-                    thread
-                        .request_tool_call_authorization_with_id(
-                            acp_v1::ToolCall::new(
-                                acp_v1::ToolCallId::new(tool_id.0.clone()),
-                                "Choose",
-                            )
+            let options = PermissionOptions::Flat(vec![allow, reject]);
+            let mut selected_outcome =
+                SelectedPermissionOutcome::new(option_id.into(), offered_kind.clone());
+            selected_outcome.option_kind = spoofed_kind.clone();
+            let thread = new_test_thread(cx).await;
+            let (events, _subscription) = track_permission_events(&thread, cx);
+            let tool_id = acp_v2::ToolCallId::new("choice");
+            let (request_id, response) = thread.update(cx, |thread, cx| {
+                thread
+                    .request_tool_call_authorization_with_id(
+                        acp_v1::ToolCall::new(acp_v1::ToolCallId::new(tool_id.0.clone()), "Choose")
                             .into(),
-                            options,
-                            kind,
-                            cx,
-                        )
-                        .expect("permission request")
-                });
-                thread.update(cx, |thread, cx| {
-                    thread.authorize_permission_request(
-                        request_id,
-                        SelectedPermissionOutcome::new("not-offered".into(), spoofed_kind.clone()),
+                        options,
+                        kind,
                         cx,
-                    );
-                    let request = thread
-                        .permission_request(request_id)
-                        .expect("invalid choice stays pending");
-                    assert_eq!(request.legacy_kind(), Some(kind));
-                    assert_eq!(request.legacy_tool_call_id(), Some(&tool_id));
-                    assert_eq!(thread.pending_permission_requests().count(), 1);
-                    let (_, call) = thread.tool_call(&tool_id).expect("waiting tool");
-                    assert_eq!(call.authorization_id(), Some(request_id));
-                    assert_eq!(call.status(), ToolCallStatus::WaitingForConfirmation);
-                });
-                assert_eq!(*events.borrow(), [(true, request_id)]);
-                thread.update(cx, |thread, cx| {
-                    thread.authorize_permission_request(request_id, selected_outcome, cx);
-                    assert!(thread.permission_request(request_id).is_none());
-                    assert!(thread.permission_request_for_tool(&tool_id).is_none());
-                    assert_eq!(thread.pending_permission_requests().count(), 0);
-                    let (_, call) = thread.tool_call(&tool_id).expect("selected tool");
-                    assert!(call.authorization_id().is_none());
-                    assert_eq!(call.status(), expected);
-                });
-                assert_eq!(*events.borrow(), [(true, request_id), (false, request_id)]);
-                let RequestPermissionOutcome::Selected(outcome) = response.await else {
-                    panic!("expected selected permission");
-                };
-                assert_eq!(outcome.option_id, option_id.into());
-                assert_eq!(outcome.option_kind, offered_kind);
-                match (outcome.params, expected_patterns) {
-                    (Some(SelectedPermissionParams::Terminal { patterns }), Some(expected)) => {
-                        assert_eq!(patterns, expected);
-                    }
-                    (None, None) => {}
-                    _ => panic!("native permission parameters were not preserved"),
-                }
-            }
+                    )
+                    .expect("permission request")
+            });
+            thread.update(cx, |thread, cx| {
+                thread.authorize_permission_request(
+                    request_id,
+                    SelectedPermissionOutcome::new("not-offered".into(), spoofed_kind.clone()),
+                    cx,
+                );
+                let request = thread
+                    .permission_request(request_id)
+                    .expect("invalid choice stays pending");
+                assert_eq!(request.legacy_kind(), Some(kind));
+                assert_eq!(request.legacy_tool_call_id(), Some(&tool_id));
+                assert_eq!(thread.pending_permission_requests().count(), 1);
+                let (_, call) = thread.tool_call(&tool_id).expect("waiting tool");
+                assert_eq!(call.authorization_id(), Some(request_id));
+                assert_eq!(call.status(), ToolCallStatus::WaitingForConfirmation);
+            });
+            assert_eq!(*events.borrow(), [(true, request_id)]);
+            thread.update(cx, |thread, cx| {
+                thread.authorize_permission_request(request_id, selected_outcome, cx);
+                assert!(thread.permission_request(request_id).is_none());
+                assert!(thread.permission_request_for_tool(&tool_id).is_none());
+                assert_eq!(thread.pending_permission_requests().count(), 0);
+                let (_, call) = thread.tool_call(&tool_id).expect("selected tool");
+                assert!(call.authorization_id().is_none());
+                assert_eq!(call.status(), expected);
+            });
+            assert_eq!(*events.borrow(), [(true, request_id), (false, request_id)]);
+            let RequestPermissionOutcome::Selected(outcome) = response.await else {
+                panic!("expected selected permission");
+            };
+            assert_eq!(outcome.option_id, option_id.into());
+            assert_eq!(outcome.option_kind, offered_kind);
         }
     }
 

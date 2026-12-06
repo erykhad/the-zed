@@ -23,10 +23,6 @@ pub struct QueueEntry {
     pub id: QueueEntryId,
     pub content: Vec<acp_v2::ContentBlock>,
     pub tracked_buffers: Vec<Entity<Buffer>>,
-    /// When true, this message interrupts the agent at the next turn boundary
-    /// instead of waiting for generation to fully complete. Only the front
-    /// entry's value matters, since messages are delivered in FIFO order.
-    pub steer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,19 +86,6 @@ impl MessageQueue {
         self.processing_state == ProcessingState::Paused
     }
 
-    /// Whether the next message should interrupt the agent at the next turn
-    /// boundary. Drives the native thread's boundary flag.
-    pub fn front_wants_steer(&self) -> bool {
-        self.entries.front().is_some_and(|entry| entry.steer)
-    }
-
-    pub fn toggle_steer(&mut self, id: QueueEntryId) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
-            entry.steer = !entry.steer;
-            self.revision += 1;
-        }
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = &QueueEntry> {
         self.entries.iter()
     }
@@ -128,7 +111,6 @@ impl MessageQueue {
             id,
             content,
             tracked_buffers,
-            steer: false,
         });
         self.processing_state = ProcessingState::AutoProcess;
         self.can_fast_track = true;
@@ -149,7 +131,6 @@ impl MessageQueue {
             id,
             content,
             tracked_buffers,
-            steer: false,
         });
         // Leaves a cancellation being absorbed alone, or the absorbed Stopped would send it.
         if self.processing_state == ProcessingState::Paused {
@@ -317,14 +298,6 @@ impl AcpThread {
     pub fn drive_message_queue(&self) -> Subscription {
         let driver = self.message_queue.drivers.clone();
         Subscription::new(move || drop(driver))
-    }
-
-    /// Whether the agent should end its turn at the next boundary, so that the first
-    /// queued message can steer it.
-    pub fn queued_message_wants_steer(&self) -> bool {
-        self.message_queue.first().is_some_and(|entry| {
-            entry.steer && self.validate_prompt_content(&entry.content).is_ok()
-        })
     }
 
     pub(crate) fn has_queued_messages_to_send(&self) -> bool {

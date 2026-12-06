@@ -283,7 +283,6 @@
       "cmd->": "agent::AddSelectionToThread",
       "cmd-alt-y": "agent::AllowAlways",
       "cmd-y": "agent::AllowOnce",
-      "cmd-alt-a": "agent::OpenPermissionDropdown",
       "cmd-alt-z": "agent::RejectOnce",
       "pageup": "agent::ScrollOutputPageUp",
       "pagedown": "agent::ScrollOutputPageDown",
