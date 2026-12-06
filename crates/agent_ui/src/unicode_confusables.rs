@@ -8,8 +8,6 @@
 //! Punycode (`xn--…`) ASCII form, so a lookalike host is decoded back to
 //! Unicode before scanning.
 
-use unicode_script::UnicodeScript as _;
-
 /// Why a character in a domain or path is considered surprising.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SuspiciousKind {
@@ -29,32 +27,6 @@ pub enum SuspiciousKind {
 pub struct SuspiciousChar {
     pub character: char,
     pub kind: SuspiciousKind,
-}
-
-impl SuspiciousChar {
-    /// A human-readable, one-line description for the approval banner, such as
-    /// `‘а’ (U+0430 Cyrillic)` or `U+202E right-to-left override`.
-    pub fn description(&self) -> String {
-        let codepoint = format!("U+{:04X}", self.character as u32);
-        match self.kind {
-            SuspiciousKind::Confusable => {
-                format!(
-                    "‘{}’ ({codepoint} {})",
-                    self.character,
-                    self.character.script().full_name()
-                )
-            }
-            // Bidi controls and invisible characters have no meaningful glyph to
-            // show (and printing them could itself reorder the banner text), so
-            // we render only the codepoint and a name.
-            SuspiciousKind::BidiControl | SuspiciousKind::Invisible => {
-                match well_known_name(self.character) {
-                    Some(name) => format!("{codepoint} {name}"),
-                    None => codepoint,
-                }
-            }
-        }
-    }
 }
 
 /// Scan a raw string for surprising Unicode characters, returning each distinct
@@ -138,35 +110,6 @@ fn is_non_ascii_space(character: char) -> bool {
     )
 }
 
-/// Friendly names for the invisible/bidi characters most likely to show up in an
-/// attack, so the banner reads better than a bare codepoint.
-fn well_known_name(character: char) -> Option<&'static str> {
-    Some(match character {
-        '\u{00A0}' => "no-break space",
-        '\u{00AD}' => "soft hyphen",
-        '\u{061C}' => "arabic letter mark",
-        '\u{180E}' => "mongolian vowel separator",
-        '\u{200B}' => "zero-width space",
-        '\u{200C}' => "zero-width non-joiner",
-        '\u{200D}' => "zero-width joiner",
-        '\u{200E}' => "left-to-right mark",
-        '\u{200F}' => "right-to-left mark",
-        '\u{202A}' => "left-to-right embedding",
-        '\u{202B}' => "right-to-left embedding",
-        '\u{202C}' => "pop directional formatting",
-        '\u{202D}' => "left-to-right override",
-        '\u{202E}' => "right-to-left override",
-        '\u{2060}' => "word joiner",
-        '\u{2066}' => "left-to-right isolate",
-        '\u{2067}' => "right-to-left isolate",
-        '\u{2068}' => "first strong isolate",
-        '\u{2069}' => "pop directional isolate",
-        '\u{3000}' => "ideographic space",
-        '\u{FEFF}' => "zero-width no-break space",
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,8 +128,6 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].character, '\u{0456}');
         assert_eq!(findings[0].kind, SuspiciousKind::Confusable);
-        assert!(findings[0].description().contains("U+0456"));
-        assert!(findings[0].description().contains("Cyrillic"));
     }
 
     #[test]
@@ -194,7 +135,6 @@ mod tests {
         let findings = scan("safe\u{202E}txt.exe");
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].kind, SuspiciousKind::BidiControl);
-        assert_eq!(findings[0].description(), "U+202E right-to-left override");
     }
 
     #[test]
@@ -202,7 +142,6 @@ mod tests {
         let findings = scan("git\u{200B}hub.com");
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].kind, SuspiciousKind::Invisible);
-        assert_eq!(findings[0].description(), "U+200B zero-width space");
     }
 
     #[test]

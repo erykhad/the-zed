@@ -26,7 +26,7 @@ use heapless::Vec as ArrayVec;
 use itertools::Itertools;
 use language_model::{LanguageModelProvider, LanguageModelRegistry};
 use project::ResolvedPath;
-use ui::{CalloutBorderPosition, Checkbox, SpinnerLabel, SpinnerVariant, Tab, ToggleState};
+use ui::{CalloutBorderPosition, SpinnerLabel, SpinnerVariant, Tab};
 use url::Url;
 use util::markdown::source_position_from_fragment;
 use workspace::{OpenOptions, notifications::NotifyTaskExt as _};
