@@ -179,7 +179,7 @@ Registry-installed agents can also have per-agent settings under `agent_servers.
 
 ## Extension-Provided Agents {#extension-agents}
 
-Extension-provided agents are deprecated. The [ACP Registry](#registry) is now the way to install agents, and previously installed extension agents are automatically migrated to their registry equivalents.
+Extension-provided agents are deprecated. The [ACP Registry](#registry) is now the way to install agents.
 
 For details, see [Agent Server Extensions](../extensions/agent-servers.md).
 

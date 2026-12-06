@@ -1135,13 +1135,6 @@ impl Domain for WorkspaceDb {
             ALTER TABLE trusted_worktrees_2 RENAME TO trusted_worktrees;
         ),
     ];
-
-    // Allow recovering from bad migration that was initially shipped to nightly
-    // when introducing the ssh_connections table.
-    fn should_allow_migration_change(_index: usize, old: &str, new: &str) -> bool {
-        old.starts_with("CREATE TABLE ssh_connections")
-            && new.starts_with("CREATE TABLE ssh_connections")
-    }
 }
 
 db::static_connection!(WorkspaceDb, []);

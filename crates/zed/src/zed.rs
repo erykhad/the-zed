@@ -66,9 +66,9 @@ use rope::Rope;
 use search::project_search::ProjectSearchBar;
 use settings::{
     DEFAULT_KEYMAP_PATH, DefaultOpenBehavior, InvalidSettingsError, KeybindSource, KeymapFile,
-    KeymapFileLoadResult, SPECIFIC_OVERRIDES_KEYMAP_PATH, Settings, SettingsFile,
-    SettingsStore, initial_local_debug_tasks_content, initial_project_settings_content,
-    initial_tasks_content, update_settings_file,
+    KeymapFileLoadResult, SPECIFIC_OVERRIDES_KEYMAP_PATH, Settings, SettingsFile, SettingsStore,
+    initial_local_debug_tasks_content, initial_project_settings_content, initial_tasks_content,
+    update_settings_file,
 };
 use sidebar::Sidebar;
 #[cfg(debug_assertions)]
@@ -2328,9 +2328,8 @@ fn open_worktree_setup_tasks_file(
         editor.update_in(cx, |editor, window, cx| {
             // Skip insertion if the file already mentions the hook (even in a comment,
             // like the seeded template's example — uncommenting it beats duplicating it).
-            // `create_git_worktree` is a serde alias for the same hook.
             let text = editor.text(cx);
-            if text.contains("create_worktree") || text.contains("create_git_worktree") {
+            if text.contains("create_worktree") {
                 return anyhow::Ok(());
             }
             tasks_ui::insert_task_json_into_editor(
@@ -6178,7 +6177,7 @@ mod tests {
                 app_state.fs.clone(),
                 app_state.client.http_client(),
             );
-            agent_ui::init(app_state.fs.clone(), app_state.languages.clone(), true, cx);
+            agent_ui::init(app_state.fs.clone(), app_state.languages.clone(), cx);
 
             repl::init(app_state.fs.clone(), cx);
             repl::notebook::init(cx);

@@ -163,8 +163,7 @@ impl MentionSet {
             ))),
             MentionUri::PastedImage { .. }
             | MentionUri::TerminalSelection { .. }
-            | MentionUri::MergeConflict { .. }
-            | MentionUri::Rule { .. } => {
+            | MentionUri::MergeConflict { .. } => {
                 Task::ready(Err(anyhow!("Unsupported mention URI type for paste")))
             }
         }
@@ -336,10 +335,6 @@ impl MentionSet {
             MentionUri::MergeConflict { .. } => {
                 debug_panic!("unexpected merge conflict URI");
                 Task::ready(Err(anyhow!("unexpected merge conflict URI")))
-            }
-            MentionUri::Rule { .. } => {
-                debug_panic!("unexpected rule URI");
-                Task::ready(Err(anyhow!("unexpected rule URI")))
             }
         };
         let task = cx
@@ -771,7 +766,6 @@ mod tests {
         cx.update(|cx| {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             release_channel::init(Version::new(0, 0, 0), cx);
-            prompt_store::init(cx);
         });
     }
 

@@ -44,7 +44,6 @@ use audio::{Audio, Sound};
 use chrono::{DateTime, Utc};
 use collections::HashMap;
 use editor::{Editor, MultiBuffer};
-use extension_host::ExtensionStore;
 
 use fs::Fs;
 use futures::FutureExt as _;
@@ -327,15 +326,6 @@ async fn save_serialized_panel(
     let key = i64::from(workspace_id).to_string();
     scope.write(key, serde_json::to_string(&panel)?).await?;
     Ok(())
-}
-
-/// Migration: reads the original single-panel format stored under the
-/// `"agent_panel"` KVP key before per-workspace keying was introduced.
-fn read_legacy_serialized_panel(kvp: &KeyValueStore) -> Option<SerializedAgentPanel> {
-    kvp.read_kvp(AGENT_PANEL_KEY)
-        .log_err()
-        .flatten()
-        .and_then(|json| serde_json::from_str::<SerializedAgentPanel>(&json).log_err())
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -1038,7 +1028,6 @@ pub struct AgentPanel {
     test_terminal_spawn_gate: Option<futures::channel::oneshot::Receiver<()>>,
     new_thread_menu_handle: PopoverMenuHandle<ContextMenu>,
     agent_panel_menu_handle: PopoverMenuHandle<ContextMenu>,
-    _extension_subscription: Option<Subscription>,
     _project_subscription: Subscription,
     zoomed: bool,
     pending_serialization: Option<Task<Result<()>>>,
@@ -1158,9 +1147,8 @@ impl AgentPanel {
                 .background_spawn(async move {
                     match kvp {
                         Some(kvp) => {
-                            let panel = workspace_id
-                                .and_then(|id| read_serialized_panel(id, &kvp))
-                                .or_else(|| read_legacy_serialized_panel(&kvp));
+                            let panel =
+                                workspace_id.and_then(|id| read_serialized_panel(id, &kvp));
                             let global_agent = read_global_last_used_agent(&kvp);
                             let global_entry_kind = read_global_last_created_entry_kind(&kvp);
                             (panel, global_agent, global_entry_kind)
@@ -1353,16 +1341,6 @@ impl AgentPanel {
 
         let base_view = BaseView::Uninitialized;
 
-        // Subscribe to extension events to sync agent servers when extensions change
-        let extension_subscription = ExtensionStore::try_global(cx).map(|store| {
-            cx.subscribe(&store, |this, _source, event, cx| match event {
-                extension_host::Event::ExtensionUninstalled(id) => {
-                    this.migrate_agent_server_from_extensions(id.clone(), cx);
-                }
-                _ => {}
-            })
-        });
-
         let connection_store = HostThreads::global(cx).update(cx, |host_threads, cx| {
             host_threads.connection_store(&project, cx)
         });
@@ -1422,7 +1400,6 @@ impl AgentPanel {
             new_thread_menu_handle: PopoverMenuHandle::default(),
             agent_panel_menu_handle: PopoverMenuHandle::default(),
 
-            _extension_subscription: extension_subscription,
             _project_subscription,
             zoomed: false,
             pending_serialization: None,
@@ -3928,14 +3905,6 @@ impl AgentPanel {
                 },
             )
         })
-    }
-
-    fn migrate_agent_server_from_extensions(&mut self, id: Arc<str>, cx: &mut Context<Self>) {
-        self.project.update(cx, |project, cx| {
-            project.agent_server_store().update(cx, |store, cx| {
-                store.migrate_agent_server_from_extensions(id, project.fs().clone(), cx);
-            });
-        });
     }
 
     pub fn new_agent_thread_with_external_source_prompt(
@@ -10634,15 +10603,6 @@ mod tests {
 
     #[test]
     fn test_deserialize_agent_variants() {
-        // PascalCase (legacy AgentType format, persisted in panel state)
-        assert_eq!(
-            serde_json::from_str::<Agent>(r#"{"Custom":{"name":"my-agent"}}"#).unwrap(),
-            Agent::Custom {
-                id: "my-agent".into(),
-            },
-        );
-
-        // snake_case (canonical format)
         assert_eq!(
             serde_json::from_str::<Agent>(r#"{"custom":{"name":"my-agent"}}"#).unwrap(),
             Agent::Custom {

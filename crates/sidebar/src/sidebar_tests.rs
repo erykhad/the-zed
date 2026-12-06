@@ -74,7 +74,6 @@ fn init_test(cx: &mut TestAppContext) {
         ThreadMetadataStore::init_global(cx);
         TerminalThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 }
 
@@ -1877,7 +1876,7 @@ async fn test_width_setting_overrides_manual_resize(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_restored_width_preserves_legacy_resizes(cx: &mut TestAppContext) {
+async fn test_restored_width_requires_user_flag(cx: &mut TestAppContext) {
     let project = init_test_project("/my-project", cx).await;
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
@@ -1885,7 +1884,7 @@ async fn test_restored_width_preserves_legacy_resizes(cx: &mut TestAppContext) {
     for (state, expected, width_set_by_user) in [
         (r#"{"width":null}"#, 360.0, false),
         (r#"{"width":300.0}"#, 360.0, false),
-        (r#"{"width":420.0}"#, 420.0, true),
+        (r#"{"width":420.0}"#, 360.0, false),
         (r#"{"width":300.0,"width_set_by_user":true}"#, 300.0, true),
     ] {
         cx.update(|_window, cx| set_threads_sidebar_default_width(360.0, cx));
@@ -1975,7 +1974,7 @@ async fn test_only_a_user_chosen_width_is_persisted(cx: &mut TestAppContext) {
         "an unresized sidebar should not persist its width, got {untouched}"
     );
 
-    // A legacy width matching the old default is ambiguous, so the setting takes precedence
+    // A width without the user flag falls back to the setting
     sidebar.update_in(cx, |sidebar, window, cx| {
         sidebar.restore_serialized_state(r#"{"width":300.0}"#, window, cx);
     });
@@ -1983,7 +1982,7 @@ async fn test_only_a_user_chosen_width_is_persisted(cx: &mut TestAppContext) {
     assert_eq!(
         sidebar.read_with(cx, |sidebar, _| sidebar.width),
         px(360.0),
-        "the legacy default width falls back to the setting"
+        "a width the user didn't pick falls back to the setting"
     );
 
     // A width the user picked survives, and keeps surviving across restores.
@@ -3289,7 +3288,6 @@ async fn init_test_project_with_agent_panel(
         set_max_idle_retained_threads(1, cx);
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -3503,7 +3501,6 @@ async fn test_terminal_metadata_is_deduped_across_project_groups(cx: &mut TestAp
         set_max_idle_retained_threads(1, cx);
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -3583,7 +3580,6 @@ async fn test_agent_panel_terminal_shows_project_and_linked_worktree(cx: &mut Te
         set_max_idle_retained_threads(1, cx);
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -6677,7 +6673,6 @@ async fn test_confirm_on_historical_thread_in_new_project_group_opens_real_threa
         set_max_idle_retained_threads(1, cx);
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -8357,7 +8352,6 @@ async fn test_cmd_n_shows_new_thread_entry_in_absorbed_worktree(cx: &mut TestApp
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -8490,7 +8484,6 @@ async fn test_only_actively_viewed_empty_draft_is_visible_in_sidebar(cx: &mut Te
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -9143,7 +9136,6 @@ async fn test_absorbed_worktree_running_thread_shows_live_status(cx: &mut TestAp
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -9243,7 +9235,6 @@ async fn test_absorbed_worktree_completion_triggers_notification(cx: &mut TestAp
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -9724,7 +9715,6 @@ async fn test_sidebar_keeps_multi_root_thread_with_stale_main_paths(cx: &mut Tes
         set_max_idle_retained_threads(1, cx);
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -10381,7 +10371,6 @@ async fn test_archive_thread_uses_next_threads_own_workspace(cx: &mut TestAppCon
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -11385,7 +11374,6 @@ async fn test_linked_worktree_threads_not_duplicated_across_groups(cx: &mut Test
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
     let fs = FakeFs::new(cx.executor());
 
@@ -12029,7 +12017,6 @@ async fn test_archive_thread_active_entry_management(cx: &mut TestAppContext) {
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12208,7 +12195,6 @@ async fn test_unarchive_first_thread_in_group_does_not_create_spurious_draft(
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12303,7 +12289,6 @@ async fn test_unarchive_into_new_workspace_does_not_create_duplicate_real_thread
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12446,7 +12431,6 @@ async fn test_unarchive_into_existing_workspace_replaces_draft(cx: &mut TestAppC
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12516,7 +12500,6 @@ async fn test_unarchive_into_inactive_existing_workspace_does_not_leave_active_d
         set_max_idle_retained_threads(1, cx);
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12705,7 +12688,6 @@ async fn test_removing_project_preserves_replacement_active_thread(cx: &mut Test
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
     let filesystem = FakeFs::new(cx.executor());
     filesystem
@@ -12757,7 +12739,6 @@ async fn test_removing_project_releases_active_thread_workspace(cx: &mut TestApp
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
     let filesystem = FakeFs::new(cx.executor());
     filesystem
@@ -12814,7 +12795,6 @@ async fn test_unarchive_after_removing_parent_project_group_restores_real_thread
         set_max_idle_retained_threads(1, cx);
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12953,7 +12933,6 @@ async fn test_unarchive_does_not_create_duplicate_real_thread_metadata(cx: &mut 
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13056,7 +13035,6 @@ async fn test_switch_to_workspace_with_archived_thread_shows_no_active_entry(
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13204,7 +13182,6 @@ async fn test_archive_last_thread_on_linked_worktree_does_not_create_new_thread_
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13375,7 +13352,6 @@ async fn test_archive_last_thread_on_linked_worktree_with_no_siblings_leaves_gro
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13497,7 +13473,6 @@ async fn test_unarchive_linked_worktree_thread_into_project_group_shows_only_res
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13675,7 +13650,6 @@ async fn test_archive_thread_on_linked_worktree_selects_sibling_thread(cx: &mut 
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13902,7 +13876,6 @@ async fn init_multi_project_test(
         set_max_idle_retained_threads(1, cx);
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
     let fs = FakeFs::new(cx.executor());
     for path in paths {
@@ -14187,7 +14160,6 @@ async fn test_linked_worktree_workspace_reachable_after_adding_unrelated_project
     cx.update(|cx| {
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
 
         cx.observe_new(
             |workspace: &mut Workspace,
@@ -14567,208 +14539,6 @@ async fn test_activating_workspace_with_draft_does_not_create_extras(cx: &mut Te
 }
 
 #[gpui::test]
-async fn test_unused_legacy_delta_headers_follow_their_threads(cx: &mut TestAppContext) {
-    init_test(cx);
-    let fs = FakeFs::new(cx.executor());
-    let clone = |name: &str| {
-        serde_json::json!({
-            ".dotfiles.git": {
-                "HEAD": "ref: refs/heads/feature\n",
-                "config": "[core]\n\tbare = false\n",
-                "delta": { "copy-baseline": "" },
-                "objects": {
-                    "info": {
-                        "alternates": format!("{}\n", util::path!("/.dotfiles/.git/objects")),
-                    },
-                },
-            },
-            "name": name,
-        })
-    };
-    let checkout = |name: &str| {
-        serde_json::json!({
-            ".dotfiles": {
-                ".git": format!(
-                    "gitdir: {}\n",
-                    PathBuf::from(util::path!("/.dotfiles/.delta/clones"))
-                        .join(name)
-                        .join(".dotfiles.git")
-                        .display()
-                ),
-            },
-        })
-    };
-    fs.insert_tree(
-        util::path!("/.dotfiles"),
-        serde_json::json!({
-            ".git": { "HEAD": "ref: refs/heads/main\n" },
-            ".delta": {
-                "clones": { "one": clone("one"), "two": clone("two"), "three": clone("three") },
-                "worktrees": {
-                    "one": checkout("one"),
-                    "two": checkout("two"),
-                    "three": checkout("three"),
-                },
-            },
-        }),
-    )
-    .await;
-    fs.insert_tree(util::path!("/other"), serde_json::json!({ "src": {} }))
-        .await;
-    cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
-    let legacy_key_path =
-        |name: &str| PathBuf::from(util::path!("/.dotfiles/.delta/clones")).join(name);
-    let checkout_path = |name: &str| {
-        PathBuf::from(util::path!("/.dotfiles/.delta/worktrees"))
-            .join(name)
-            .join(".dotfiles")
-    };
-    for (session_id, folder_path, main_path, minute) in [
-        ("one", checkout_path("one"), legacy_key_path("one"), 3),
-        ("two", checkout_path("two"), legacy_key_path("two"), 2),
-        (
-            "container",
-            legacy_key_path("two"),
-            legacy_key_path("two"),
-            1,
-        ),
-    ] {
-        save_thread_metadata_with_main_paths(
-            session_id,
-            session_id,
-            PathList::new(&[folder_path]),
-            PathList::new(&[main_path]),
-            chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, 0, minute, 0).unwrap(),
-            cx,
-        );
-    }
-    let project = project::Project::test(fs.clone(), [Path::new(util::path!("/other"))], cx).await;
-    let mut open_checkout_projects = Vec::new();
-    for name in ["one", "three"] {
-        let open_checkout_project =
-            project::Project::test(fs.clone(), [checkout_path(name).as_path()], cx).await;
-        open_checkout_project
-            .update(cx, |project, cx| project.git_scans_complete(cx))
-            .await;
-        open_checkout_projects.push(open_checkout_project);
-    }
-    let (multi_workspace, cx) =
-        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
-        for open_checkout_project in open_checkout_projects {
-            multi_workspace.test_add_workspace(open_checkout_project, window, cx);
-        }
-        multi_workspace.restore_project_groups(
-            ["one", "two", "three"]
-                .map(|name| workspace::SerializedProjectGroupState {
-                    key: ProjectGroupKey::new(None, PathList::new(&[legacy_key_path(name)])),
-                    expanded: true,
-                })
-                .into(),
-            cx,
-        );
-    });
-    let sidebar = setup_sidebar(&multi_workspace, cx);
-
-    sidebar.update(cx, |sidebar, cx| sidebar.update_entries(cx));
-    cx.run_until_parked();
-
-    assert_eq!(
-        visible_entries_as_strings(&sidebar, cx),
-        vec![
-            "v [two]",
-            "  two {.dotfiles}",
-            "  container",
-            "v [.dotfiles]",
-            "  one {one}",
-            "v [other]",
-        ],
-        "rows of an open checkout join its source and its unused old header goes; \
-         rows of a closed checkout stay under their old header"
-    );
-
-    multi_workspace
-        .update_in(cx, |multi_workspace, window, cx| {
-            multi_workspace.remove_project_group(
-                &ProjectGroupKey::new(None, PathList::new(&[Path::new(util::path!("/.dotfiles"))])),
-                window,
-                cx,
-            )
-        })
-        .await
-        .unwrap();
-    sidebar.update(cx, |sidebar, cx| sidebar.update_entries(cx));
-    cx.run_until_parked();
-
-    assert_eq!(
-        visible_entries_as_strings(&sidebar, cx),
-        vec!["v [two]", "  two {.dotfiles}", "  container", "v [other]"]
-    );
-
-    let checkout_project =
-        project::Project::test(fs.clone(), [checkout_path("two").as_path()], cx).await;
-    checkout_project
-        .update(cx, |project, cx| project.git_scans_complete(cx))
-        .await;
-    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
-        multi_workspace.test_add_workspace(checkout_project, window, cx);
-        multi_workspace.test_add_project_group(workspace::ProjectGroup {
-            key: ProjectGroupKey::new(None, PathList::new(&[legacy_key_path("one")])),
-            workspaces: Vec::new(),
-            expanded: true,
-        });
-    });
-    save_terminal_metadata_with_main_paths(
-        "container terminal",
-        PathList::new(&[legacy_key_path("one")]),
-        PathList::new(&[legacy_key_path("one")]),
-        chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, 0, 4, 0).unwrap(),
-        cx,
-    );
-    let entries_with_loaded_stores = updated_entries(&sidebar, cx);
-    let mut entries_after_each_load = Vec::new();
-    let mut legacy_groups_before_the_stores_load = Vec::new();
-    for reload_thread_store in [true, false] {
-        cx.update(|_window, cx| {
-            if reload_thread_store {
-                ThreadMetadataStore::init_global(cx);
-            } else {
-                TerminalThreadMetadataStore::init_global(cx);
-            }
-            sidebar.update(cx, |sidebar, cx| sidebar.update_entries(cx));
-        });
-        legacy_groups_before_the_stores_load.push(multi_workspace.read_with(
-            cx,
-            |multi_workspace, _| {
-                ["one", "two"].map(|name| {
-                    multi_workspace
-                        .project_group_keys()
-                        .contains(&ProjectGroupKey::new(
-                            None,
-                            PathList::new(&[legacy_key_path(name)]),
-                        ))
-                })
-            },
-        ));
-        entries_after_each_load.push(updated_entries(&sidebar, cx));
-    }
-    assert_eq!(
-        (
-            legacy_groups_before_the_stores_load,
-            entries_after_each_load,
-        ),
-        (
-            vec![[true, true], [true, true]],
-            vec![
-                entries_with_loaded_stores.clone(),
-                entries_with_loaded_stores
-            ],
-        ),
-        "a store that has not loaded yet is not evidence that a group is unused"
-    );
-}
-
-#[gpui::test]
 async fn test_delta_checkout_groups_with_its_source(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
@@ -15109,7 +14879,6 @@ async fn test_worktree_add_only_regroups_threads_for_changed_workspace(cx: &mut 
         set_max_idle_retained_threads(1, cx);
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -16237,7 +16006,6 @@ mod property_test {
 
             ThreadMetadataStore::init_global(cx);
             language_model::LanguageModelRegistry::test(cx);
-            prompt_store::init(cx);
 
             // Auto-add an AgentPanel to every workspace so that implicitly
             // created workspaces (e.g. from thread activation) also have one.

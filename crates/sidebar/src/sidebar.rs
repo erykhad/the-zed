@@ -105,7 +105,6 @@ gpui::actions!(
 enum SerializedSidebarView {
     #[default]
     ThreadList,
-    #[serde(alias = "Archive")]
     History,
 }
 
@@ -120,10 +119,6 @@ struct SerializedSidebar {
     #[serde(default)]
     width: Option<f32>,
     /// Whether `width` came from the user dragging the divider.
-    ///
-    /// Legacy state recorded every width without this flag. A width other than
-    /// the old default of 300 pixels still identifies a manual resize. Only
-    /// that ambiguous default falls back to `agent.threads_sidebar.default_width`.
     #[serde(default)]
     width_set_by_user: bool,
     #[serde(default)]
@@ -625,99 +620,6 @@ fn legacy_delta_main_paths(worktree_paths: &WorktreePaths) -> Option<PathList> {
                     .collect::<Vec<_>>(),
             )
         })
-}
-
-fn regroup_unused_legacy_delta_project_groups(
-    multi_workspace: &Entity<MultiWorkspace>,
-    cx: &mut App,
-) {
-    let thread_store = ThreadMetadataStore::global(cx);
-    let terminal_store = TerminalThreadMetadataStore::global(cx);
-    // Before both stores load, every legacy header looks unused and would be replaced.
-    if !thread_store.read(cx).is_loaded() || !terminal_store.read(cx).is_loaded() {
-        return;
-    }
-    let regrouped = {
-        let multi_workspace = multi_workspace.read(cx);
-        let thread_store = thread_store.read(cx);
-        let terminal_store = terminal_store.read(cx);
-        let unused_keys = multi_workspace
-            .project_group_keys()
-            .into_iter()
-            .filter(|key| {
-                key.host().is_none()
-                    && multi_workspace
-                        .workspaces_for_project_group(key, cx)
-                        .next()
-                        .is_none()
-                    && thread_store
-                        .entries_for_main_worktree_path(key.path_list(), None)
-                        .next()
-                        .is_none()
-                    && terminal_store
-                        .entries_for_main_worktree_path(key.path_list(), None)
-                        .next()
-                        .is_none()
-            })
-            .collect::<Vec<_>>();
-        if unused_keys.is_empty() {
-            return;
-        }
-        let mut group_paths_by_legacy_paths = HashMap::<PathList, Vec<PathList>>::default();
-        let saved_paths = thread_store
-            .entries()
-            .filter(|thread| thread.remote_connection.is_none() && !thread.archived)
-            .map(|thread| &thread.worktree_paths)
-            .chain(
-                terminal_store
-                    .entries()
-                    .filter(|terminal| terminal.remote_connection.is_none())
-                    .map(|terminal| &terminal.worktree_paths),
-            )
-            .filter_map(|worktree_paths| {
-                Some((
-                    legacy_delta_main_paths(worktree_paths)?,
-                    worktree_paths.main_worktree_path_list().clone(),
-                ))
-            });
-        let open_paths = multi_workspace
-            .workspaces()
-            .filter(|workspace| workspace.read(cx).project().read(cx).is_local())
-            .map(|workspace| {
-                (
-                    git_project_group_key(workspace, cx).path_list().clone(),
-                    workspace.read(cx).project_group_key(cx).path_list().clone(),
-                )
-            })
-            .filter(|(git_paths, group_paths)| git_paths != group_paths);
-        for (legacy_paths, group_paths) in saved_paths.chain(open_paths) {
-            let group_paths_for_legacy_paths =
-                group_paths_by_legacy_paths.entry(legacy_paths).or_default();
-            if !group_paths_for_legacy_paths.contains(&group_paths) {
-                group_paths_for_legacy_paths.push(group_paths);
-            }
-        }
-        unused_keys
-            .into_iter()
-            .filter_map(|key| {
-                let group_paths = group_paths_by_legacy_paths.get(key.path_list())?;
-                let mut group_keys = group_paths
-                    .iter()
-                    .map(|group_paths| ProjectGroupKey::new(None, group_paths.clone()))
-                    .collect::<Vec<_>>();
-                group_keys.sort_by(|a, b| a.path_list().paths().cmp(b.path_list().paths()));
-                Some((key, group_keys))
-            })
-            .collect::<Vec<_>>()
-    };
-    if regrouped.is_empty() {
-        return;
-    }
-    multi_workspace.update(cx, |multi_workspace, cx| {
-        for (legacy_key, group_keys) in regrouped {
-            multi_workspace.replace_project_group(&legacy_key, group_keys, cx);
-        }
-    });
 }
 
 fn git_project_group_key(workspace: &Entity<Workspace>, cx: &App) -> ProjectGroupKey {
@@ -2213,7 +2115,6 @@ impl Sidebar {
         }
 
         self.move_saved_entries_of_open_checkouts(&multi_workspace, cx);
-        regroup_unused_legacy_delta_project_groups(&multi_workspace, cx);
 
         let had_notifications = self.has_notifications(cx);
         let previous_shapes: Vec<EntryShape> =
@@ -7967,11 +7868,7 @@ impl WorkspaceSidebar for Sidebar {
         cx: &mut Context<Self>,
     ) {
         if let Some(serialized) = serde_json::from_str::<SerializedSidebar>(state).log_err() {
-            // Legacy widths other than the old 300-pixel default imply a manual resize
-            if let Some(width) = serialized
-                .width
-                .filter(|width| serialized.width_set_by_user || *width != 300.0)
-            {
+            if let Some(width) = serialized.width.filter(|_| serialized.width_set_by_user) {
                 self.width = px(width).clamp(THREADS_LIST_MIN_WIDTH, THREADS_LIST_MAX_WIDTH);
                 self.width_set_by_user = true;
             }
