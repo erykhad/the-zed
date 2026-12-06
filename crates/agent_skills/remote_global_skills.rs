@@ -3,23 +3,23 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AppContext as _, Entity, Task};
 use project::Project;
-use rpc::AnyProtoClient;
+use proto::RequestMessage;
 
 use crate::{AGENTS_DIR_NAME, SKILLS_DIR_NAME, Skill, SkillLoadError};
 
-/// In a remote project, global skills come from the remote machine's
-/// `~/.agents/skills`, not the local one. The remote server loads and watches
-/// them, and tells the project when they change.
-pub fn global_skills_are_remote(project: &Project) -> bool {
-    project.is_via_remote_server()
-}
-
-fn remote_server_client(project: &Entity<Project>, cx: &App) -> Result<AnyProtoClient> {
-    let remote_client = project
+/// Sends `request` to the project's remote server, which loads and watches the remote machine's
+/// `~/.agents/skills`, the global skills of a remote project.
+fn remote_server_request<T: RequestMessage>(
+    project: &Entity<Project>,
+    request: T,
+    cx: &App,
+) -> impl Future<Output = Result<T::Response>> + use<T> {
+    let response = project
         .read(cx)
         .remote_client()
-        .context("project has no remote server")?;
-    Ok(remote_client.read(cx).proto_client())
+        .context("project has no remote server")
+        .map(|remote_client| remote_client.read(cx).proto_client().request(request));
+    async move { response?.await }
 }
 
 /// Writes a new skill to the remote's `~/.agents/skills`, creating the
@@ -32,17 +32,17 @@ pub fn create_remote_global_skill(
     disable_model_invocation: bool,
     cx: &App,
 ) -> Task<Result<PathBuf>> {
-    let client = match remote_server_client(project, cx) {
-        Ok(client) => client,
-        Err(error) => return Task::ready(Err(error)),
-    };
-    let request = client.request(proto::CreateGlobalSkill {
-        project_id: proto::REMOTE_SERVER_PROJECT_ID,
-        name: name.to_string(),
-        description: description.to_string(),
-        body: body.to_string(),
-        disable_model_invocation,
-    });
+    let request = remote_server_request(
+        project,
+        proto::CreateGlobalSkill {
+            project_id: proto::REMOTE_SERVER_PROJECT_ID,
+            name: name.to_string(),
+            description: description.to_string(),
+            body: body.to_string(),
+            disable_model_invocation,
+        },
+        cx,
+    );
     cx.background_spawn(async move {
         let response = request.await.map_err(without_rpc_request_name)?;
         Ok(PathBuf::from(response.skill_file_path))
@@ -65,14 +65,14 @@ pub fn trash_remote_global_skill(
             directory_path.display()
         )));
     };
-    let client = match remote_server_client(project, cx) {
-        Ok(client) => client,
-        Err(error) => return Task::ready(Err(error)),
-    };
-    let request = client.request(proto::TrashGlobalSkill {
-        project_id: proto::REMOTE_SERVER_PROJECT_ID,
-        directory_name,
-    });
+    let request = remote_server_request(
+        project,
+        proto::TrashGlobalSkill {
+            project_id: proto::REMOTE_SERVER_PROJECT_ID,
+            directory_name,
+        },
+        cx,
+    );
     cx.background_spawn(async move {
         request.await.map_err(without_rpc_request_name)?;
         Ok(())
@@ -95,12 +95,13 @@ pub fn load_remote_global_skills(
     project: &Entity<Project>,
     cx: &App,
 ) -> Task<Vec<Result<Skill, SkillLoadError>>> {
-    let request = match remote_server_client(project, cx) {
-        Ok(client) => client.request(proto::GetGlobalSkills {
+    let request = remote_server_request(
+        project,
+        proto::GetGlobalSkills {
             project_id: proto::REMOTE_SERVER_PROJECT_ID,
-        }),
-        Err(error) => return Task::ready(vec![Err(remote_skills_load_error(error))]),
-    };
+        },
+        cx,
+    );
     cx.background_spawn(async move {
         let response = match request.await {
             Ok(response) => response,

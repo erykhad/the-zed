@@ -345,7 +345,7 @@ A Thread's model and mode are ACP session configuration options. `session/new` a
 ```
 
 - When the agent reports configuration options of its own, those are the options, as the agent describes them.
-- Otherwise the Host offers a `mode` option (category `mode`) when the agent has modes, and a `model` option (category `model`) when it has models, with the same choices as Zed's agent panel.
+- Otherwise the Host offers a `mode` option (category `mode`) when the agent has modes, with the same choices as Zed's agent panel. Such an agent has no other options: setting any other `configId`, such as `model`, fails with `-32602`.
 
 ## Steering a Thread
 

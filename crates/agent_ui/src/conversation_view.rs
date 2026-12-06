@@ -1,9 +1,9 @@
 use acp_thread::{
     AcpThread, AcpThreadEvent, AgentThreadEntry, AssistantMessage, AssistantMessageChunk,
     AuthRequired, ElicitationEntryId, ElicitationStatus, ElicitationStore, ForegroundActivity,
-    LoadError, MaxOutputTokensError, MentionUri, PermissionOptionChoice, PermissionOptions,
-    PermissionPattern, PermissionRequest, PermissionRequestId, ProtocolErrorInfo, RetryStatus,
-    SelectedPermissionOutcome, ThreadStatus, ToolCall, ToolCallContent, ToolCallStatus,
+    LoadError, MaxOutputTokensError, MentionUri, PermissionOptions, PermissionRequest,
+    PermissionRequestId, ProtocolErrorInfo, RetryStatus, SelectedPermissionOutcome, ThreadStatus,
+    ToolCall, ToolCallContent, ToolCallStatus,
 };
 use acp_thread::{AgentConnection, MessageQueue, Plan, PlanContent};
 use action_log::{ActionLog, DiffStats};
@@ -74,7 +74,6 @@ use zed_actions::agent::{Chat, ToggleModelSelector};
 use super::config_options::ConfigOptionsView;
 use super::entry_view_state::EntryViewState;
 use crate::ModeSelector;
-use crate::ModelSelectorPopover;
 use crate::agent_connection_store::{
     AgentConnectedState, AgentConnectionEntryEvent, AgentConnectionStore,
 };
@@ -112,9 +111,7 @@ pub(crate) enum ThreadError {
     Refusal,
     AuthenticationRequired(SharedString),
     MaxOutputTokens,
-    Other {
-        message: SharedString,
-    },
+    Other { message: SharedString },
 }
 
 impl From<anyhow::Error> for ThreadError {
@@ -147,7 +144,6 @@ impl From<&anyhow::Error> for ThreadError {
 pub(crate) struct Conversation {
     threads: HashMap<acp_v2::SessionId, Entity<AcpThread>>,
     permission_requests: IndexMap<acp_v2::SessionId, Vec<PermissionRequestId>>,
-    permission_selections: HashMap<PermissionRequestId, thread_view::PermissionSelection>,
     elicitation_requests: IndexMap<acp_v2::SessionId, Vec<ElicitationEntryId>>,
     subscriptions: Vec<Subscription>,
     updated_at: Option<Instant>,
@@ -171,7 +167,6 @@ impl Conversation {
                         cx.notify();
                     }
                     AcpThreadEvent::ToolAuthorizationReceived(id) => {
-                        this.permission_selections.remove(id);
                         if let Some(requests) = this.permission_requests.get_mut(&session_id) {
                             requests.retain(|request_id| request_id != id);
                             if requests.is_empty() {
@@ -222,58 +217,6 @@ impl Conversation {
         });
         self.subscriptions.push(subscription);
         self.threads.insert(session_id, thread);
-        cx.notify();
-    }
-
-    fn set_permission_choice(
-        &mut self,
-        session_id: &acp_v2::SessionId,
-        request_id: PermissionRequestId,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .permission_request(session_id, request_id, cx)
-            .and_then(PermissionRequest::legacy_options)
-            .is_none()
-        {
-            return;
-        }
-        self.permission_selections
-            .insert(request_id, thread_view::PermissionSelection::Choice(index));
-        cx.notify();
-    }
-
-    fn toggle_permission_pattern(
-        &mut self,
-        session_id: &acp_v2::SessionId,
-        request_id: PermissionRequestId,
-        pattern_index: usize,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(PermissionOptions::DropdownWithPatterns { patterns, .. }) = self
-            .permission_request(session_id, request_id, cx)
-            .and_then(PermissionRequest::legacy_options)
-        else {
-            return;
-        };
-        if pattern_index >= patterns.len() {
-            return;
-        }
-        match self.permission_selections.get_mut(&request_id) {
-            Some(selection @ thread_view::PermissionSelection::SelectedPatterns(_)) => {
-                selection.toggle_pattern(pattern_index);
-                if !selection.has_any_checked_patterns() {
-                    self.permission_selections.remove(&request_id);
-                }
-            }
-            _ => {
-                self.permission_selections.insert(
-                    request_id,
-                    thread_view::PermissionSelection::SelectedPatterns(vec![pattern_index]),
-                );
-            }
-        }
         cx.notify();
     }
 
@@ -435,23 +378,6 @@ impl Conversation {
         Some(())
     }
 
-    pub fn authorize_with_granularity(
-        &mut self,
-        session_id: acp_v2::SessionId,
-        request_id: PermissionRequestId,
-        is_allow: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<()> {
-        let request = self.permission_request(&session_id, request_id, cx)?;
-        let outcome = resolve_outcome_from_selection(
-            request.legacy_options()?,
-            self.permission_selections.get(&request_id),
-            is_allow,
-        )?;
-        self.authorize_permission_request(session_id, request_id, outcome, cx);
-        Some(())
-    }
-
     #[cfg(test)]
     fn authorize_tool_call(
         &mut self,
@@ -549,43 +475,6 @@ fn permission_option_for_action(
 pub struct StateChange;
 
 impl EventEmitter<StateChange> for ConversationView {}
-
-fn resolve_outcome_from_selection(
-    options: &PermissionOptions,
-    selection: Option<&thread_view::PermissionSelection>,
-    is_allow: bool,
-) -> Option<SelectedPermissionOutcome> {
-    let choices = match options {
-        PermissionOptions::Dropdown(choices) => choices.as_slice(),
-        PermissionOptions::DropdownWithPatterns { choices, .. } => choices.as_slice(),
-        PermissionOptions::Flat(_) => {
-            let kind = if is_allow {
-                acp_v2::PermissionOptionKind::AllowOnce
-            } else {
-                acp_v2::PermissionOptionKind::RejectOnce
-            };
-            let option = options.first_option_of_kind(kind)?;
-            return Some(SelectedPermissionOutcome::new(
-                option.option_id.clone(),
-                option.kind.clone(),
-            ));
-        }
-    };
-
-    // When in per-command pattern mode, use the checked patterns.
-    if let Some(thread_view::PermissionSelection::SelectedPatterns(checked)) = selection {
-        if let Some(outcome) = options.build_outcome_for_checked_patterns(checked, is_allow) {
-            return Some(outcome);
-        }
-    }
-
-    // Use the selected granularity choice ("Always for terminal" or "Only this time").
-    let selected_index = selection
-        .and_then(|s| s.choice_index())
-        .unwrap_or_else(|| choices.len().saturating_sub(1));
-    let selected_choice = choices.get(selected_index).or(choices.last())?;
-    Some(selected_choice.build_outcome(is_allow))
-}
 
 fn subagent_sessions_referenced_by_tool_calls(
     thread: &AcpThread,
@@ -1495,7 +1384,6 @@ impl ConversationView {
             connection.description_format(),
             thread.read(cx).prompt_capabilities().clone(),
             thread.read(cx).available_commands().to_vec(),
-            Vec::new(),
         )));
 
         let action_log = thread.read(cx).action_log().clone();
@@ -1554,38 +1442,21 @@ impl ConversationView {
         let connection = thread.read(cx).connection().clone();
         let session_id = thread.read(cx).session_id().clone();
 
-        // Check for config options first
-        // Config options take precedence over legacy mode/model selectors
+        // Config options take precedence over the legacy mode selector
         let config_options_provider = connection.session_config_options(&session_id, cx);
 
         let config_options_view;
         let mode_selector;
-        let model_selector;
         if let Some(config_options) = config_options_provider {
-            // Use config options - don't create mode_selector or model_selector
             let agent_server = self.agent.clone();
             let fs = self.project.read(cx).fs().clone();
             config_options_view =
                 Some(cx.new(|cx| {
                     ConfigOptionsView::new(config_options, agent_server, fs, window, cx)
                 }));
-            model_selector = None;
             mode_selector = None;
         } else {
-            // Fall back to dedicated mode/model selectors
             config_options_view = None;
-            model_selector = connection.model_selector(&session_id).map(|selector| {
-                cx.new(|cx| {
-                    ModelSelectorPopover::new(
-                        selector,
-                        PopoverMenuHandle::default(),
-                        self.focus_handle(cx),
-                        window,
-                        cx,
-                    )
-                })
-            });
-
             mode_selector = connection
                 .session_modes(&session_id, cx)
                 .map(|session_modes| {
@@ -1651,7 +1522,6 @@ impl ConversationView {
                 entry_view_state,
                 config_options_view,
                 mode_selector,
-                model_selector,
                 list_state,
                 session_capabilities,
                 resumed_without_history,
@@ -2111,9 +1981,9 @@ impl ConversationView {
                     });
                 }
                 if !is_subagent {
-                    let model_or_agent_name = self.current_model_name();
+                    let agent_name = self.agent_name();
                     let notification_message =
-                        format!("{} refused to respond to this request", model_or_agent_name);
+                        format!("{} refused to respond to this request", agent_name);
                     self.notify_with_sound(&notification_message, window, cx);
                 }
             }
@@ -3608,7 +3478,7 @@ impl ConversationView {
         }
     }
 
-    fn current_model_name(&self) -> SharedString {
+    fn agent_name(&self) -> SharedString {
         self.agent.agent_id().0
     }
 
@@ -6163,10 +6033,7 @@ pub(crate) mod tests {
                 )
                 .expect("running local work");
             thread
-                .report_local_execution_error(
-                    Arc::new(anyhow!("local work failed")),
-                    cx,
-                )
+                .report_local_execution_error(Arc::new(anyhow!("local work failed")), cx)
                 .expect("failed local work");
         });
         cx.run_until_parked();
@@ -16271,21 +16138,6 @@ pub(crate) mod tests {
         );
     }
 
-    fn flat_allow_deny_options() -> PermissionOptions {
-        PermissionOptions::Flat(vec![
-            acp_v2::PermissionOption::new(
-                acp_v2::PermissionOptionId::new("allow"),
-                "Yes",
-                acp_v2::PermissionOptionKind::AllowOnce,
-            ),
-            acp_v2::PermissionOption::new(
-                acp_v2::PermissionOptionId::new("deny"),
-                "No",
-                acp_v2::PermissionOptionKind::RejectOnce,
-            ),
-        ])
-    }
-
     #[test]
     fn permission_option_for_action_preserves_other_kind() {
         let kind = acp_v2::PermissionOptionKind::Other("custom_permission".into());
@@ -16301,42 +16153,6 @@ pub(crate) mod tests {
 
         assert_eq!(outcome.option_id, acp_v2::PermissionOptionId::new("custom"));
         assert_eq!(outcome.option_kind, kind);
-        assert!(super::resolve_outcome_from_selection(&options, None, true).is_none());
-    }
-
-    #[test]
-    fn resolve_outcome_from_selection_flat_allow_picks_allow_once() {
-        let options = flat_allow_deny_options();
-
-        let outcome = super::resolve_outcome_from_selection(&options, None, true).unwrap();
-
-        assert_eq!(outcome.option_id.0.as_ref(), "allow");
-        assert_eq!(outcome.option_kind, acp_v2::PermissionOptionKind::AllowOnce);
-    }
-
-    #[test]
-    fn resolve_outcome_from_selection_flat_deny_picks_reject_once() {
-        let options = flat_allow_deny_options();
-
-        let outcome = super::resolve_outcome_from_selection(&options, None, false).unwrap();
-
-        assert_eq!(outcome.option_id.0.as_ref(), "deny");
-        assert_eq!(
-            outcome.option_kind,
-            acp_v2::PermissionOptionKind::RejectOnce
-        );
-    }
-
-    #[test]
-    fn resolve_outcome_from_selection_flat_ignores_selection() {
-        let options = flat_allow_deny_options();
-        // Flat options never consult the granularity choice, even if one is set.
-        let selection = thread_view::PermissionSelection::Choice(42);
-
-        let outcome =
-            super::resolve_outcome_from_selection(&options, Some(&selection), true).unwrap();
-
-        assert_eq!(outcome.option_id.0.as_ref(), "allow");
     }
 
     #[gpui::test]
@@ -16771,25 +16587,7 @@ pub(crate) mod tests {
             option_id: "allow".into(),
             option_kind: "AllowOnce".into(),
         };
-        let captured_selection = crate::SelectPermissionGranularity {
-            tool_call_id: "reused-tool".into(),
-            request_id: Some(first_id),
-            session_id: Some(session_id.0.to_string()),
-            index: 0,
-        };
         cx.run_until_parked();
-        conversation_view.update_in(cx, |_, window, cx| {
-            window.dispatch_action(captured_selection.boxed_clone(), cx);
-        });
-        cx.run_until_parked();
-        thread_view.read_with(cx, |view, cx| {
-            assert!(
-                view.conversation
-                    .read(cx)
-                    .permission_selections
-                    .contains_key(&first_id)
-            );
-        });
 
         let second_response = request_test_tool_authorization(&thread, "reused-tool", "allow", cx);
         let second_id = thread.read_with(cx, |thread, _| {
@@ -16806,7 +16604,6 @@ pub(crate) mod tests {
         ));
         cx.run_until_parked();
         conversation_view.update_in(cx, |_, window, cx| {
-            window.dispatch_action(captured_selection.boxed_clone(), cx);
             window.dispatch_action(captured_action.boxed_clone(), cx);
         });
         thread.update(cx, |thread, cx| {
@@ -16814,9 +16611,6 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         thread_view.read_with(cx, |view, cx| {
-            let conversation = view.conversation.read(cx);
-            assert!(!conversation.permission_selections.contains_key(&first_id));
-            assert!(!conversation.permission_selections.contains_key(&second_id));
             assert!(view.thread.read(cx).permission_request(second_id).is_some());
             assert_eq!(
                 view.conversation

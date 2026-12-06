@@ -17,8 +17,6 @@ mod mention_set;
 mod message_editor;
 mod mode_selector;
 mod model_search;
-mod model_selector;
-mod model_selector_popover;
 mod system_notifications;
 pub mod terminal_thread_metadata_store;
 #[cfg(any(test, feature = "test-support"))]
@@ -65,6 +63,7 @@ use workspace::Workspace;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
     AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, default_agent,
+    is_agent_configured,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
 pub use crate::message_editor::MessageEditorEvent;
@@ -75,8 +74,6 @@ pub use conversation_view::{ConversationView, StateChange};
 pub use external_source_prompt::ExternalSourcePrompt;
 pub use host_threads::HostThreads;
 pub(crate) use mode_selector::ModeSelector;
-pub(crate) use model_selector::ModelSelector;
-pub(crate) use model_selector_popover::ModelSelectorPopover;
 pub use thread_import::{
     AcpThreadImportOnboarding, CrossChannelImportOnboarding, ThreadImportModal,
     channels_with_threads, import_threads_from_other_channels,
@@ -308,8 +305,6 @@ actions!(
         EditFirstQueuedMessage,
         /// Clears all messages from the queue.
         ClearMessageQueue,
-        /// Opens the permission granularity dropdown for the current tool call.
-        OpenPermissionDropdown,
         /// Cycles through available thinking effort levels for the current model.
         CycleThinkingEffort,
         /// Toggles the thinking effort selector menu open or closed.
@@ -352,7 +347,6 @@ actions!(
 );
 
 /// Action to authorize a tool call with a specific permission option.
-/// This is used by the permission granularity dropdown to authorize tool calls.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = agent)]
 #[serde(deny_unknown_fields)]
@@ -368,39 +362,6 @@ pub struct AuthorizeToolCall {
     pub option_id: String,
     /// The kind of permission option (serialized as string).
     pub option_kind: String,
-}
-
-/// Action to select a permission granularity option from the dropdown.
-/// This updates the selected granularity without triggering authorization.
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
-#[action(namespace = agent)]
-#[serde(deny_unknown_fields)]
-pub struct SelectPermissionGranularity {
-    /// The tool call ID for which to select the granularity.
-    pub tool_call_id: String,
-    #[serde(default)]
-    #[schemars(with = "Option<String>")]
-    pub request_id: Option<acp_thread::PermissionRequestId>,
-    #[serde(default)]
-    pub session_id: Option<String>,
-    /// The index of the selected granularity option.
-    pub index: usize,
-}
-
-/// Action to toggle a command pattern checkbox in the permission dropdown.
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
-#[action(namespace = agent)]
-#[serde(deny_unknown_fields)]
-pub struct ToggleCommandPattern {
-    /// The tool call ID for which to toggle the pattern.
-    pub tool_call_id: String,
-    #[serde(default)]
-    #[schemars(with = "Option<String>")]
-    pub request_id: Option<acp_thread::PermissionRequestId>,
-    #[serde(default)]
-    pub session_id: Option<String>,
-    /// The index of the command pattern to toggle.
-    pub pattern_index: usize,
 }
 
 /// Creates a new conversation thread, optionally based on an existing thread.
@@ -525,31 +486,28 @@ pub(crate) fn humanize_token_count(count: u64) -> String {
 fn sync_terminal_panel_agent_enabled(workspace: &gpui::Entity<Workspace>, cx: &mut App) {
     let workspace_weak = workspace.downgrade();
     cx.observe_global::<SettingsStore>(move |cx| {
-        let Some(workspace) = workspace_weak.upgrade() else {
-            return;
-        };
-        let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
-            return;
-        };
-        let enabled = AgentSettings::get_global(cx).enabled(cx);
-        terminal_panel.update(cx, |terminal_panel, _| {
-            terminal_panel.set_assistant_enabled(enabled)
-        });
+        if let Some(workspace) = workspace_weak.upgrade() {
+            update_terminal_panel_agent_enabled(&workspace, cx);
+        }
     })
     .detach();
 
     cx.observe(workspace, |workspace, cx| {
-        let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
-            return;
-        };
-        let enabled = AgentSettings::get_global(cx).enabled(cx);
-        if terminal_panel.read(cx).assistant_enabled() != enabled {
-            terminal_panel.update(cx, |terminal_panel, _| {
-                terminal_panel.set_assistant_enabled(enabled)
-            });
-        }
+        update_terminal_panel_agent_enabled(&workspace, cx);
     })
     .detach();
+}
+
+fn update_terminal_panel_agent_enabled(workspace: &gpui::Entity<Workspace>, cx: &mut App) {
+    let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
+        return;
+    };
+    let enabled = AgentSettings::get_global(cx).enabled(cx);
+    if terminal_panel.read(cx).assistant_enabled() != enabled {
+        terminal_panel.update(cx, |terminal_panel, _| {
+            terminal_panel.set_assistant_enabled(enabled)
+        });
+    }
 }
 
 /// Initializes the `agent` crate.

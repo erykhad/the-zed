@@ -223,15 +223,17 @@ pub fn default_agent(cx: &App) -> Task<Option<Agent>> {
     cx.spawn(async move |cx| {
         let last_used = last_used.await;
         cx.update(|cx| {
-            last_used
-                .filter(|agent| is_configured(agent, cx))
-                .or_else(|| first_configured_agent(cx))
+            or_first_configured_agent(last_used.filter(|agent| is_agent_configured(agent, cx)), cx)
         })
     })
 }
 
-/// The first agent in `agent_servers`, by ID. The settings don't keep the order the agents were
-/// added in.
+/// `agent`, or else the first agent in `agent_servers`, by ID. The settings don't keep the order
+/// the agents were added in.
+fn or_first_configured_agent(agent: Option<Agent>, cx: &App) -> Option<Agent> {
+    agent.or_else(|| first_configured_agent(cx))
+}
+
 fn first_configured_agent(cx: &App) -> Option<Agent> {
     AllAgentServersSettings::get_global(cx)
         .keys()
@@ -241,7 +243,7 @@ fn first_configured_agent(cx: &App) -> Option<Agent> {
 
 /// Whether `agent` is still set up on this computer. Custom agents leave when they're removed
 /// from `agent_servers`.
-fn is_configured(agent: &Agent, cx: &App) -> bool {
+pub fn is_agent_configured(agent: &Agent, cx: &App) -> bool {
     match agent {
         Agent::Custom { id } => AllAgentServersSettings::get_global(cx).contains_key(id.0.as_ref()),
         _ => true,
@@ -337,15 +339,36 @@ enum AgentPanelEntryKind {
 
 #[derive(Serialize, Deserialize, Debug)]
 struct SerializedAgentPanel {
+    #[serde(default, deserialize_with = "none_if_unknown")]
     selected_agent: Option<Agent>,
     #[serde(default)]
     last_created_entry_kind: AgentPanelEntryKind,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "none_if_unknown")]
     last_active_thread: Option<SerializedActiveThread>,
     #[serde(default)]
     last_active_terminal_id: Option<String>,
     #[serde(default)]
     new_draft_thread_id: Option<ThreadId>,
+}
+
+/// Reads a value this build can't read as `None`, so that the rest of the saved panel survives.
+/// Upstream Zed, which shares the database, saves its own agent as `"native_agent"`.
+fn none_if_unknown<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum KnownOrUnknown<T> {
+        Known(Option<T>),
+        Unknown(serde::de::IgnoredAny),
+    }
+
+    Ok(match KnownOrUnknown::deserialize(deserializer)? {
+        KnownOrUnknown::Known(value) => value,
+        KnownOrUnknown::Unknown(_) => None,
+    })
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -1033,7 +1056,7 @@ pub struct AgentPanel {
     pending_serialization: Option<Task<Result<()>>>,
     persist_selected_agent_task: Task<()>,
     /// The agent picked last in this panel. Without one, new Threads use
-    /// [`first_configured_agent`].
+    /// [`or_first_configured_agent`].
     selected_agent: Option<Agent>,
     _thread_view_subscription: Option<Subscription>,
     _active_thread_focus_subscription: Option<Subscription>,
@@ -1468,21 +1491,20 @@ impl AgentPanel {
     /// The agent new Threads use. `None` when there's no agent, and the agent registry should
     /// open instead.
     pub fn selected_agent(&self, cx: &App) -> Option<Agent> {
-        self.selected_agent
-            .clone()
-            .or_else(|| first_configured_agent(cx))
+        or_first_configured_agent(self.selected_agent.clone(), cx)
     }
 
     fn should_restore_agent(&self, agent: &Agent, cx: &App) -> bool {
         // Local settings do not list remote agents, and the remote list may not have loaded yet.
-        self.project.read(cx).is_via_remote_server() || is_configured(agent, cx)
+        self.project.read(cx).is_via_remote_server() || is_agent_configured(agent, cx)
     }
 
     fn restorable_agent_selection(&self, cx: &App) -> Option<Agent> {
-        self.selected_agent
+        let selected_agent = self
+            .selected_agent
             .clone()
-            .filter(|agent| self.should_restore_agent(agent, cx))
-            .or_else(|| first_configured_agent(cx))
+            .filter(|agent| self.should_restore_agent(agent, cx));
+        or_first_configured_agent(selected_agent, cx)
     }
 
     pub fn open_thread(
@@ -1725,11 +1747,18 @@ impl AgentPanel {
         self.activate_new_thread(true, window, cx);
     }
 
-    fn set_selected_agent_and_persist(&mut self, agent: Agent, cx: &mut Context<Self>) {
-        if self.selected_agent.as_ref() != Some(&agent) {
-            self.selected_agent = Some(agent.clone());
-            self.serialize(cx);
+    /// Selects `agent` for new Threads and saves the panel. Returns whether the selection changed.
+    fn set_selected_agent(&mut self, agent: Agent, cx: &mut Context<Self>) -> bool {
+        if self.selected_agent.as_ref() == Some(&agent) {
+            return false;
         }
+        self.selected_agent = Some(agent);
+        self.serialize(cx);
+        true
+    }
+
+    fn set_selected_agent_and_persist(&mut self, agent: Agent, cx: &mut Context<Self>) {
+        self.set_selected_agent(agent.clone(), cx);
 
         self.persist_selected_agent_task = cx.background_spawn({
             let kvp = KeyValueStore::global(cx);
@@ -3790,10 +3819,7 @@ impl AgentPanel {
         if let BaseView::AgentThread { conversation_view } = &self.base_view {
             let conversation_view = conversation_view.read(cx);
             let thread_agent = conversation_view.agent_key().clone();
-            if self.selected_agent.as_ref() != Some(&thread_agent) {
-                self.selected_agent = Some(thread_agent);
-                self.serialize(cx);
-            }
+            self.set_selected_agent(thread_agent, cx);
         }
 
         self.refresh_base_view_subscriptions(window, cx);
@@ -4450,10 +4476,8 @@ impl AgentPanel {
 
         let mut initialized = false;
         if let Some(agent) = &initialization.agent
-            && self.selected_agent.as_ref() != Some(agent)
+            && self.set_selected_agent(agent.clone(), cx)
         {
-            self.selected_agent = Some(agent.clone());
-            self.serialize(cx);
             initialized = true;
         }
 
@@ -11121,6 +11145,59 @@ mod tests {
             Some(Agent::Stub),
             "a saved agent that's gone should give way to the first agent in `agent_servers`"
         );
+    }
+
+    #[gpui::test]
+    async fn test_restored_panel_naming_an_unknown_agent_keeps_the_draft(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+        cx.update(|cx| install_custom_agent("stub", cx));
+        let (workspace, panel, mut cx) = load_panel_in_new_window(cx).await;
+        crate::test_support::open_draft_with_connection(
+            &panel,
+            StubAgentConnection::new(),
+            &mut cx,
+        );
+        crate::test_support::type_draft_prompt(&panel, "Unsent draft", &mut cx);
+        let draft_thread_id = active_thread_id(&panel, &mut cx);
+        panel.update(&mut cx, |panel, cx| panel.serialize(cx));
+        cx.run_until_parked();
+
+        // Upstream Zed saves its built-in agent as `"native_agent"`, which the fork can't read.
+        let workspace_id = workspace
+            .read_with(&cx, |workspace, _cx| workspace.database_id())
+            .expect("the workspace should have a database id");
+        let kvp = cx.update(|_window, cx| KeyValueStore::global(cx));
+        let scope = kvp.scoped(AGENT_PANEL_KEY);
+        let key = i64::from(workspace_id).to_string();
+        let mut saved_panel: serde_json::Value = serde_json::from_str(
+            &scope
+                .read(&key)
+                .expect("the panel should be readable")
+                .expect("the panel should be saved"),
+        )
+        .expect("the saved panel should be JSON");
+        saved_panel["selected_agent"] = json!("native_agent");
+        scope
+            .write(key, saved_panel.to_string())
+            .await
+            .expect("the panel should be writable");
+
+        let restored_panel = load_panel(&workspace, &mut cx).await;
+
+        restored_panel.read_with(&cx, |panel, cx| {
+            let draft = panel
+                .draft_thread
+                .as_ref()
+                .expect("an unknown saved agent should not lose the draft");
+            assert_eq!(draft.read(cx).thread_id, draft_thread_id);
+            assert_eq!(
+                panel.selected_agent,
+                Some(Agent::Stub),
+                "an unknown saved agent should give way to the first agent in `agent_servers`"
+            );
+        });
     }
 
     #[gpui::test]

@@ -9,13 +9,14 @@ use gpui::{
     Task, WeakEntity,
 };
 use project::{Project, Worktree, trusted_worktrees::TrustedWorktrees};
+use util::ResultExt as _;
 use util::rel_path::RelPath;
 
 use crate::{
     AGENTS_DIR_NAME, MAX_SKILL_FILE_SIZE, ProjectSkillGroup, SKILL_FILE_NAME, Skill, SkillIndex,
-    SkillLoadError, SkillScopeId, SkillSource, global_skills_are_remote, global_skills_dir,
-    load_remote_global_skills, load_skills_from_directory, parse_skill_frontmatter,
-    project_skills_relative_path, watch_skills_dir,
+    SkillLoadError, SkillScopeId, SkillSource, global_skills_dir, load_remote_global_skills,
+    load_skills_from_directory, parse_skill_frontmatter, project_skills_relative_path,
+    watch_skills_dir,
 };
 
 impl SkillIndex {
@@ -154,14 +155,14 @@ impl SkillIndexTracker {
                 this.update(cx, |this, _| {
                     this.global_skills_watch = GlobalSkillsWatch::Idle;
                 })
-                .ok();
+                .log_err();
                 return;
             }
             this.update(cx, |this, cx| {
                 this.global_skills_watch = GlobalSkillsWatch::Watching;
                 this.refresh_projects_with_local_global_skills(cx);
             })
-            .ok();
+            .log_err();
             let watched_root_removed = watch_skills_dir(fs, skills_dir, || {
                 this.update(cx, |this, cx| {
                     this.refresh_projects_with_local_global_skills(cx)
@@ -173,7 +174,7 @@ impl SkillIndexTracker {
                 this.update(cx, |this, _| {
                     this.global_skills_watch = GlobalSkillsWatch::Idle;
                 })
-                .ok();
+                .log_err();
             }
         })
         .detach();
@@ -187,7 +188,7 @@ impl SkillIndexTracker {
                 tracked
                     .project
                     .upgrade()
-                    .is_some_and(|project| !global_skills_are_remote(project.read(cx)))
+                    .is_some_and(|project| !project.read(cx).is_via_remote_server())
             })
             .map(|(project_id, _)| *project_id)
             .collect::<Vec<_>>();
@@ -203,7 +204,7 @@ impl SkillIndexTracker {
         let Some(project) = tracked.project.upgrade() else {
             return;
         };
-        let is_remote = global_skills_are_remote(project.read(cx));
+        let is_remote = project.read(cx).is_via_remote_server();
         let global_skills = if is_remote {
             load_remote_global_skills(&project, cx)
         } else {
@@ -229,7 +230,7 @@ impl SkillIndexTracker {
                 }
                 this.publish_project_skills(cx);
             })
-            .ok();
+            .log_err();
         });
     }
 
@@ -433,10 +434,10 @@ fn project_skill_files_from_worktree(worktree: &Worktree) -> Vec<ProjectSkillFil
             size: skill_file.size,
         });
     }
-    skill_files.sort_by(|a, b| {
-        a.relative_path
+    skill_files.sort_by(|left, right| {
+        left.relative_path
             .as_unix_str()
-            .cmp(b.relative_path.as_unix_str())
+            .cmp(right.relative_path.as_unix_str())
     });
     skill_files
 }

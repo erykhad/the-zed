@@ -22,7 +22,7 @@ pub(crate) fn remote_global_skills_project(
 ) -> Option<Entity<Project>> {
     settings_window
         .active_project(cx)
-        .filter(|project| agent_skills::global_skills_are_remote(project.read(cx)))
+        .filter(|project| project.read(cx).is_via_remote_server())
 }
 
 /// A skill hidden after deletion until the skill index stops listing it.

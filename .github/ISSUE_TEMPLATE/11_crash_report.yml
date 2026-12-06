@@ -23,7 +23,7 @@ body:
       description: |
         Open the command palette in Zed, then type “zed: copy system specs into clipboard”.
       placeholder: |
-        Zed: v0.215.0 (Zed Nightly bfe141ea79aa4984028934067ba75c48d99136ae)
+        Zed: v0.215.0 (Zed)
         OS: macOS 15.1
         Memory: 36 GiB
         Architecture: aarch64

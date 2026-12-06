@@ -248,7 +248,6 @@
       "ctrl->": "agent::AddSelectionToThread",
       "shift-alt-q": "agent::AllowAlways",
       "shift-alt-a": "agent::AllowOnce",
-      "ctrl-alt-a": "agent::OpenPermissionDropdown",
       "shift-alt-x": "agent::RejectOnce",
       "pageup": "agent::ScrollOutputPageUp",
       "pagedown": "agent::ScrollOutputPageDown",

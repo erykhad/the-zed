@@ -13,7 +13,7 @@ Within the AI page, External Agents and MCP Servers each open as their own sub-p
 
 | Surface         | Opens with                      | Use it for                                                                  |
 | --------------- | ------------------------------- | --------------------------------------------------------------------------- |
-| Settings Editor | {#action agent::OpenSettings}   | AI settings: External Agents, MCP servers, and related pages                |
+| Settings Editor | `agent: open settings`          | AI settings: External Agents, MCP servers, and related pages                |
 | Settings file   | {#action zed::OpenSettingsFile} | Direct JSON edits and settings not exposed in UI                            |
 
 For general settings mechanics, see [Configuring Zed](../configuring-zed.md).

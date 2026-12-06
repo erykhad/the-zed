@@ -1,5 +1,5 @@
 use crate::{
-    DEFAULT_THREAD_TITLE, SelectPermissionGranularity,
+    DEFAULT_THREAD_TITLE,
     conversation_view::thread_search_bar::{ThreadSearchBar, ThreadSearchBarEvent},
     entry_view_state::TERMINAL_CONTENT_TOP_PADDING,
     open_abs_path_at_point, project_path_for_file_link,
@@ -15,7 +15,6 @@ use acp_thread::{
 };
 use editor::actions::OpenExcerpts;
 
-use crate::completion_provider::AvailableSkill;
 use crate::message_editor::SharedSessionCapabilities;
 use crate::ui::TerminalToolHeader;
 
@@ -503,57 +502,6 @@ mod numbered_code_block_tests {
     }
 }
 
-/// Tracks the user's permission dropdown selection state for a specific request.
-///
-/// Default (no entry in the map) means the last dropdown choice is selected,
-/// which is typically "Only this time".
-#[derive(Clone)]
-pub(crate) enum PermissionSelection {
-    /// A specific choice from the dropdown (e.g., "Always for terminal", "Only this time").
-    /// The index corresponds to the position in the `choices` list from `PermissionOptions`.
-    Choice(usize),
-    /// "Select options…" mode where individual command patterns can be toggled.
-    /// Contains the indices of checked patterns in the `patterns` list.
-    /// Only the pattern the user clicked is checked when this mode is first activated;
-    /// the user must explicitly check any additional patterns.
-    SelectedPatterns(Vec<usize>),
-}
-
-impl PermissionSelection {
-    /// Returns the choice index if a specific dropdown choice is selected,
-    /// or `None` if in per-command pattern mode.
-    pub(crate) fn choice_index(&self) -> Option<usize> {
-        match self {
-            Self::Choice(index) => Some(*index),
-            Self::SelectedPatterns(_) => None,
-        }
-    }
-
-    fn is_pattern_checked(&self, index: usize) -> bool {
-        match self {
-            Self::SelectedPatterns(checked) => checked.contains(&index),
-            _ => false,
-        }
-    }
-
-    pub(super) fn has_any_checked_patterns(&self) -> bool {
-        match self {
-            Self::SelectedPatterns(checked) => !checked.is_empty(),
-            _ => false,
-        }
-    }
-
-    pub(super) fn toggle_pattern(&mut self, index: usize) {
-        if let Self::SelectedPatterns(checked) = self {
-            if let Some(pos) = checked.iter().position(|&i| i == index) {
-                checked.swap_remove(pos);
-            } else {
-                checked.push(index);
-            }
-        }
-    }
-}
-
 pub struct ThreadView {
     pub(crate) root_thread_id: ThreadId,
     pub session_id: acp_v2::SessionId,
@@ -573,8 +521,6 @@ pub struct ThreadView {
     title_edited: bool,
     pub config_options_view: Option<Entity<ConfigOptionsView>>,
     pub mode_selector: Option<Entity<ModeSelector>>,
-    pub model_selector: Option<Entity<ModelSelectorPopover>>,
-    pub permission_dropdown_handle: PopoverMenuHandle<ContextMenu>,
     pub thread_retry_status: Option<RetryStatus>,
     pub(super) thread_error: Option<ThreadError>,
     pub thread_error_markdown: Option<Entity<Markdown>>,
@@ -833,7 +779,6 @@ impl ThreadView {
         entry_view_state: Entity<EntryViewState>,
         config_options_view: Option<Entity<ConfigOptionsView>>,
         mode_selector: Option<Entity<ModeSelector>>,
-        model_selector: Option<Entity<ModelSelectorPopover>>,
         list_state: ListState,
         session_capabilities: SharedSessionCapabilities,
         resumed_without_history: bool,
@@ -1067,12 +1012,10 @@ impl ThreadView {
             title_edited: false,
             config_options_view,
             mode_selector,
-            model_selector,
             list_state,
             session_capabilities,
             resumed_without_history,
             _subscriptions: subscriptions,
-            permission_dropdown_handle: PopoverMenuHandle::default(),
             thread_retry_status: None,
             thread_error: None,
             thread_error_markdown: None,
@@ -1139,7 +1082,6 @@ impl ThreadView {
                 self.cancel_editing(&Default::default(), window, cx);
             }
             MessageEditorEvent::LostFocus => {}
-            MessageEditorEvent::SlashAutocompleteOpened => {}
             MessageEditorEvent::InputAttempted { .. } => {}
             MessageEditorEvent::Edited => {}
         }
@@ -1294,8 +1236,6 @@ impl ThreadView {
             }
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::Cancel) => {
                 self.cancel_editing(&Default::default(), window, cx);
-            }
-            ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::SlashAutocompleteOpened) => {
             }
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::Edited) => {}
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::InputAttempted { .. }) => {}
@@ -2822,11 +2762,11 @@ impl ThreadView {
     }
 
     pub fn allow_once(&mut self, _: &AllowOnce, window: &mut Window, cx: &mut Context<Self>) {
-        self.authorize_pending_with_granularity(true, window, cx);
+        self.authorize_pending_tool_call(acp_v2::PermissionOptionKind::AllowOnce, window, cx);
     }
 
     pub fn reject_once(&mut self, _: &RejectOnce, window: &mut Window, cx: &mut Context<Self>) {
-        self.authorize_pending_with_granularity(false, window, cx);
+        self.authorize_pending_tool_call(acp_v2::PermissionOptionKind::RejectOnce, window, cx);
     }
 
     pub fn authorize_pending_tool_call(
@@ -3112,85 +3052,6 @@ impl ThreadView {
         };
         request.legacy_options()?;
         Some((session_id, request.id))
-    }
-
-    pub fn handle_select_permission_granularity(
-        &mut self,
-        action: &SelectPermissionGranularity,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((session_id, request_id)) = self.permission_action_target(
-            action.session_id.as_deref(),
-            action.request_id,
-            &action.tool_call_id,
-            cx,
-        ) else {
-            return;
-        };
-        self.conversation.update(cx, |conversation, cx| {
-            conversation.set_permission_choice(&session_id, request_id, action.index, cx);
-        });
-    }
-
-    pub fn handle_toggle_command_pattern(
-        &mut self,
-        action: &crate::ToggleCommandPattern,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((session_id, request_id)) = self.permission_action_target(
-            action.session_id.as_deref(),
-            action.request_id,
-            &action.tool_call_id,
-            cx,
-        ) else {
-            return;
-        };
-        self.conversation.update(cx, |conversation, cx| {
-            conversation.toggle_permission_pattern(
-                &session_id,
-                request_id,
-                action.pattern_index,
-                cx,
-            );
-        });
-    }
-
-    fn authorize_pending_with_granularity(
-        &mut self,
-        is_allow: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<()> {
-        let session_id = self.thread.read(cx).session_id().clone();
-        let (returned_session_id, request) = self
-            .conversation
-            .read(cx)
-            .pending_permission_request(&session_id, cx)?;
-        self.authorize_with_granularity(returned_session_id, request.id, is_allow, window, cx)
-    }
-
-    fn authorize_with_granularity(
-        &mut self,
-        session_id: acp_v2::SessionId,
-        request_id: PermissionRequestId,
-        is_allow: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<()> {
-        self.conversation.update(cx, |conversation, cx| {
-            conversation.authorize_with_granularity(session_id, request_id, is_allow, cx)
-        })?;
-        if self.should_be_following {
-            self.workspace
-                .update(cx, |workspace, cx| {
-                    workspace.follow(CollaboratorId::Agent, window, cx);
-                })
-                .ok();
-        }
-        cx.notify();
-        Some(())
     }
 
     // edits
@@ -5056,9 +4917,7 @@ impl ThreadView {
                                     .children(self.render_token_usage(cx))
                                     .map(|this| match self.config_options_view.clone() {
                                         Some(config_view) => this.child(config_view),
-                                        None => this
-                                            .children(self.mode_selector.clone())
-                                            .children(self.model_selector.clone()),
+                                        None => this.children(self.mode_selector.clone()),
                                     })
                                     .child(self.render_send_button(cx)),
                             ),
@@ -5500,7 +5359,6 @@ impl ThreadView {
         let session_capabilities = self.session_capabilities.read();
         let supports_images = session_capabilities.supports_images();
         let supports_embedded_context = session_capabilities.supports_embedded_context();
-        let available_skills = session_capabilities.completion_skills();
         drop(session_capabilities);
 
         let has_editor_selection = workspace
@@ -5556,34 +5414,6 @@ impl ThreadView {
                         }),
                 )
                 .item(
-                    ContextMenuEntry::new("Threads")
-                        .icon(IconName::Thread)
-                        .icon_color(Color::Muted)
-                        .icon_size(IconSize::XSmall)
-                        .handler({
-                            let message_editor = message_editor.clone();
-                            move |window, cx| {
-                                message_editor.focus_handle(cx).focus(window, cx);
-                                message_editor.update(cx, |editor, cx| {
-                                    editor.insert_context_type("thread", window, cx);
-                                });
-                            }
-                        }),
-                )
-                .when(!available_skills.is_empty(), |this| {
-                    this.submenu_with_colored_icon("Skills", IconName::Sparkle, Color::Muted, {
-                        let message_editor = message_editor.clone();
-                        let available_skills = available_skills.clone();
-                        move |mut menu, _window, _cx| {
-                            for skill in &available_skills {
-                                menu = menu
-                                    .item(Self::skill_menu_entry(skill, message_editor.clone()));
-                            }
-                            menu
-                        }
-                    })
-                })
-                .item(
                     ContextMenuEntry::new("Image")
                         .icon(IconName::Image)
                         .icon_color(Color::Muted)
@@ -5629,25 +5459,6 @@ impl ThreadView {
                         }),
                 )
         })
-    }
-
-    fn skill_menu_entry(
-        skill: &AvailableSkill,
-        message_editor: Entity<crate::message_editor::MessageEditor>,
-    ) -> ContextMenuEntry {
-        let label = format!("{} ({})", skill.name, skill.source);
-        let skill = skill.clone();
-
-        ContextMenuEntry::new(label)
-            .icon(IconName::Sparkle)
-            .icon_color(Color::Muted)
-            .icon_size(IconSize::XSmall)
-            .handler(move |window, cx| {
-                message_editor.focus_handle(cx).focus(window, cx);
-                message_editor.update(cx, |editor, cx| {
-                    editor.insert_skill_crease(&skill, window, cx);
-                });
-            })
     }
 
     fn render_follow_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -8384,8 +8195,7 @@ impl ThreadView {
         focus_handle: &FocusHandle,
         cx: &Context<Self>,
     ) -> Div {
-        let (Some(options), Some(tool_call_id)) =
-            (request.legacy_options(), request.legacy_tool_call_id())
+        let (Some(options), Some(_)) = (request.legacy_options(), request.legacy_tool_call_id())
         else {
             return div();
         };
@@ -8399,426 +8209,7 @@ impl ThreadView {
                 focus_handle,
                 cx,
             ),
-            PermissionOptions::Dropdown(choices) => self.render_permission_buttons_with_dropdown(
-                is_first,
-                choices,
-                None,
-                entry_ix,
-                session_id,
-                request.id,
-                tool_call_id.clone(),
-                focus_handle,
-                cx,
-            ),
-            PermissionOptions::DropdownWithPatterns {
-                choices,
-                patterns,
-                tool_name,
-            } => self.render_permission_buttons_with_dropdown(
-                is_first,
-                choices,
-                Some((patterns, tool_name)),
-                entry_ix,
-                session_id,
-                request.id,
-                tool_call_id.clone(),
-                focus_handle,
-                cx,
-            ),
         }
-    }
-
-    fn render_permission_buttons_with_dropdown(
-        &self,
-        is_first: bool,
-        choices: &[PermissionOptionChoice],
-        patterns: Option<(&[PermissionPattern], &str)>,
-        entry_ix: usize,
-        session_id: acp_v2::SessionId,
-        request_id: PermissionRequestId,
-        tool_call_id: acp_v2::ToolCallId,
-        focus_handle: &FocusHandle,
-        cx: &Context<Self>,
-    ) -> Div {
-        let selection = self
-            .conversation
-            .read(cx)
-            .permission_selections
-            .get(&request_id);
-
-        let selected_index = selection
-            .and_then(|s| s.choice_index())
-            .unwrap_or_else(|| choices.len().saturating_sub(1));
-
-        let dropdown_label: SharedString =
-            if matches!(selection, Some(PermissionSelection::SelectedPatterns(_))) {
-                "Always for selected commands".into()
-            } else {
-                choices
-                    .get(selected_index)
-                    .or(choices.last())
-                    .map(|choice| choice.label())
-                    .unwrap_or_else(|| "Only this time".into())
-            };
-        let permission_buttons_selector = {
-            let session_id = session_id.clone();
-            let dropdown_label = dropdown_label.clone();
-            move || format!("PERMISSION_BUTTONS-{session_id}-{dropdown_label}")
-        };
-
-        let dropdown = if let Some((pattern_list, tool_name)) = patterns {
-            self.render_permission_granularity_dropdown_with_patterns(
-                choices,
-                pattern_list,
-                tool_name,
-                dropdown_label,
-                entry_ix,
-                session_id.clone(),
-                request_id,
-                is_first,
-                cx,
-            )
-        } else {
-            self.render_permission_granularity_dropdown(
-                choices,
-                dropdown_label,
-                entry_ix,
-                session_id.clone(),
-                request_id,
-                tool_call_id,
-                selected_index,
-                is_first,
-                cx,
-            )
-        };
-
-        h_flex()
-            .w_full()
-            .debug_selector(permission_buttons_selector)
-            .p_1()
-            .gap_2()
-            .justify_between()
-            .border_t_1()
-            .border_color(self.tool_card_border_color(cx))
-            .child(
-                h_flex()
-                    .gap_0p5()
-                    .child(
-                        Button::new(("allow-btn", entry_ix), "Allow")
-                            .start_icon(
-                                Icon::new(IconName::Check)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Success),
-                            )
-                            .label_size(LabelSize::Small)
-                            .when(is_first, |this| {
-                                this.key_binding(
-                                    KeyBinding::for_action_in(
-                                        &AllowOnce as &dyn Action,
-                                        focus_handle,
-                                        cx,
-                                    )
-                                    .map(|kb| kb.size(rems_from_px(12_f32))),
-                                )
-                            })
-                            .on_click(cx.listener({
-                                let session_id = session_id.clone();
-                                move |this, _, window, cx| {
-                                    this.authorize_with_granularity(
-                                        session_id.clone(),
-                                        request_id,
-                                        true,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new(("deny-btn", entry_ix), "Deny")
-                            .start_icon(
-                                Icon::new(IconName::Close)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Error),
-                            )
-                            .label_size(LabelSize::Small)
-                            .when(is_first, |this| {
-                                this.key_binding(
-                                    KeyBinding::for_action_in(
-                                        &RejectOnce as &dyn Action,
-                                        focus_handle,
-                                        cx,
-                                    )
-                                    .map(|kb| kb.size(rems_from_px(12_f32))),
-                                )
-                            })
-                            .on_click(cx.listener({
-                                move |this, _, window, cx| {
-                                    this.authorize_with_granularity(
-                                        session_id.clone(),
-                                        request_id,
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })),
-                    ),
-            )
-            .child(dropdown)
-    }
-
-    fn render_permission_granularity_dropdown(
-        &self,
-        choices: &[PermissionOptionChoice],
-        current_label: SharedString,
-        entry_ix: usize,
-        session_id: acp_v2::SessionId,
-        request_id: PermissionRequestId,
-        tool_call_id: acp_v2::ToolCallId,
-        selected_index: usize,
-        is_first: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let menu_options: Vec<(usize, SharedString)> = choices
-            .iter()
-            .enumerate()
-            .map(|(i, choice)| (i, choice.label()))
-            .collect();
-
-        let permission_dropdown_handle = self.permission_dropdown_handle.clone();
-
-        PopoverMenu::new(("permission-granularity", entry_ix))
-            .with_handle(permission_dropdown_handle)
-            .trigger(
-                Button::new(("granularity-trigger", entry_ix), current_label)
-                    .end_icon(
-                        Icon::new(IconName::ChevronDown)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                    )
-                    .label_size(LabelSize::Small)
-                    .when(is_first, |this| {
-                        this.key_binding(
-                            KeyBinding::for_action_in(
-                                &crate::OpenPermissionDropdown as &dyn Action,
-                                &self.focus_handle(cx),
-                                cx,
-                            )
-                            .map(|kb| kb.size(rems_from_px(12_f32))),
-                        )
-                    }),
-            )
-            .menu(move |window, cx| {
-                let tool_call_id = tool_call_id.clone();
-                let session_id = session_id.clone();
-                let options = menu_options.clone();
-
-                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    for (index, display_name) in options.iter() {
-                        let display_name = display_name.clone();
-                        let index = *index;
-                        let tool_call_id_for_entry = tool_call_id.clone();
-                        let session_id = session_id.clone();
-                        let is_selected = index == selected_index;
-                        menu = menu.toggleable_entry(
-                            display_name,
-                            is_selected,
-                            IconPosition::End,
-                            None,
-                            move |window, cx| {
-                                window.dispatch_action(
-                                    SelectPermissionGranularity {
-                                        tool_call_id: tool_call_id_for_entry.0.to_string(),
-                                        request_id: Some(request_id),
-                                        session_id: Some(session_id.0.to_string()),
-                                        index,
-                                    }
-                                    .boxed_clone(),
-                                    cx,
-                                );
-                            },
-                        );
-                    }
-
-                    menu
-                }))
-            })
-            .into_any_element()
-    }
-
-    fn render_permission_granularity_dropdown_with_patterns(
-        &self,
-        choices: &[PermissionOptionChoice],
-        patterns: &[PermissionPattern],
-        _tool_name: &str,
-        current_label: SharedString,
-        entry_ix: usize,
-        session_id: acp_v2::SessionId,
-        request_id: PermissionRequestId,
-        is_first: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let default_choice_index = choices.len().saturating_sub(1);
-        let menu_options: Vec<(usize, SharedString)> = choices
-            .iter()
-            .enumerate()
-            .map(|(i, choice)| (i, choice.label()))
-            .collect();
-
-        let pattern_options: Vec<(usize, SharedString)> = patterns
-            .iter()
-            .enumerate()
-            .map(|(i, cp)| {
-                (
-                    i,
-                    SharedString::from(format!("Always for `{}` commands", cp.display_name)),
-                )
-            })
-            .collect();
-
-        let permission_dropdown_handle = self.permission_dropdown_handle.clone();
-        let conversation = self.conversation.downgrade();
-
-        PopoverMenu::new(("permission-granularity", entry_ix))
-            .with_handle(permission_dropdown_handle.clone())
-            .anchor(gpui::Anchor::TopRight)
-            .attach(gpui::Anchor::BottomRight)
-            .trigger(
-                Button::new(("granularity-trigger", entry_ix), current_label)
-                    .end_icon(
-                        Icon::new(IconName::ChevronDown)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                    )
-                    .label_size(LabelSize::Small)
-                    .when(is_first, |this| {
-                        this.key_binding(
-                            KeyBinding::for_action_in(
-                                &crate::OpenPermissionDropdown as &dyn Action,
-                                &self.focus_handle(cx),
-                                cx,
-                            )
-                            .map(|kb| kb.size(rems_from_px(12_f32))),
-                        )
-                    }),
-            )
-            .menu(move |window, cx| {
-                let session_id = session_id.clone();
-                let options = menu_options.clone();
-                let patterns = pattern_options.clone();
-                let conversation = conversation.clone();
-                let dropdown_handle = permission_dropdown_handle.clone();
-
-                Some(ContextMenu::build_persistent(
-                    window,
-                    cx,
-                    move |menu, _window, cx| {
-                        let mut menu = menu;
-
-                        let selection = conversation.upgrade().and_then(|conversation| {
-                            conversation
-                                .read(cx)
-                                .permission_selections
-                                .get(&request_id)
-                                .cloned()
-                        });
-
-                        let is_pattern_mode =
-                            matches!(selection, Some(PermissionSelection::SelectedPatterns(_)));
-
-                        // Granularity choices: "Always for terminal", "Only this time"
-                        for (index, display_name) in options.iter() {
-                            let display_name = display_name.clone();
-                            let index = *index;
-                            let session_id = session_id.clone();
-                            let is_selected = !is_pattern_mode
-                                && selection
-                                    .as_ref()
-                                    .and_then(|s| s.choice_index())
-                                    .map_or(index == default_choice_index, |ci| ci == index);
-
-                            let conversation = conversation.clone();
-                            menu = menu.toggleable_entry(
-                                display_name,
-                                is_selected,
-                                IconPosition::End,
-                                None,
-                                move |_window, cx| {
-                                    conversation
-                                        .update(cx, |conversation, cx| {
-                                            conversation.set_permission_choice(
-                                                &session_id,
-                                                request_id,
-                                                index,
-                                                cx,
-                                            );
-                                        })
-                                        .log_err();
-                                },
-                            );
-                        }
-
-                        menu = menu.separator().header("Select Options…");
-
-                        for (pattern_index, label) in patterns.iter() {
-                            let label = label.clone();
-                            let pattern_index = *pattern_index;
-                            let session_id = session_id.clone();
-                            let is_checked = selection
-                                .as_ref()
-                                .is_some_and(|s| s.is_pattern_checked(pattern_index));
-
-                            let conversation = conversation.clone();
-                            menu = menu.toggleable_entry(
-                                label,
-                                is_checked,
-                                IconPosition::End,
-                                None,
-                                move |_window, cx| {
-                                    conversation
-                                        .update(cx, |conversation, cx| {
-                                            conversation.toggle_permission_pattern(
-                                                &session_id,
-                                                request_id,
-                                                pattern_index,
-                                                cx,
-                                            );
-                                        })
-                                        .log_err();
-                                },
-                            );
-                        }
-
-                        let any_patterns_checked = selection
-                            .as_ref()
-                            .is_some_and(|s| s.has_any_checked_patterns());
-                        let dropdown_handle = dropdown_handle.clone();
-                        menu = menu.custom_row(move |_window, _cx| {
-                            div()
-                                .py_1()
-                                .w_full()
-                                .child(
-                                    Button::new("apply-patterns", "Apply")
-                                        .full_width()
-                                        .style(ButtonStyle::Outlined)
-                                        .label_size(LabelSize::Small)
-                                        .disabled(!any_patterns_checked)
-                                        .on_click({
-                                            let dropdown_handle = dropdown_handle.clone();
-                                            move |_event, _window, cx| {
-                                                dropdown_handle.hide(cx);
-                                            }
-                                        }),
-                                )
-                                .into_any_element()
-                        });
-
-                        menu
-                    },
-                ))
-            })
-            .into_any_element()
     }
 
     fn render_permission_buttons_flat(
@@ -10172,12 +9563,12 @@ impl ThreadView {
     }
 
     fn render_refusal_error(&self, cx: &mut Context<'_, Self>) -> Callout {
-        let model_or_agent_name = self.current_model_name();
+        let agent_name = self.agent_name();
         let refusal_message = format!(
             "{} refused to respond to this prompt. \
             This can happen when a model believes the prompt violates its content policy \
             or safety guidelines, so rephrasing it can sometimes address the issue.",
-            model_or_agent_name
+            agent_name
         );
 
         Callout::new()
@@ -10286,7 +9677,7 @@ impl ThreadView {
             })
     }
 
-    fn current_model_name(&self) -> SharedString {
+    fn agent_name(&self) -> SharedString {
         self.agent_id.0.clone()
     }
 
@@ -10566,18 +9957,6 @@ impl ThreadView {
         )
     }
 
-    fn open_permission_dropdown(
-        &mut self,
-        _: &crate::OpenPermissionDropdown,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let menu_handle = self.permission_dropdown_handle.clone();
-        window.defer(cx, move |window, cx| {
-            menu_handle.toggle(window, cx);
-        });
-    }
-
     fn open_add_context_menu(
         &mut self,
         _action: &OpenAddContextMenu,
@@ -10725,9 +10104,6 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::allow_once))
             .on_action(cx.listener(Self::reject_once))
             .on_action(cx.listener(Self::handle_authorize_tool_call))
-            .on_action(cx.listener(Self::handle_select_permission_granularity))
-            .on_action(cx.listener(Self::handle_toggle_command_pattern))
-            .on_action(cx.listener(Self::open_permission_dropdown))
             .on_action(cx.listener(Self::open_add_context_menu))
             .on_action(cx.listener(Self::scroll_output_page_up))
             .on_action(cx.listener(Self::scroll_output_page_down))
@@ -10838,21 +10214,13 @@ impl Render for ThreadView {
                     return;
                 }
                 if let Some(config_options_view) = this.config_options_view.clone() {
-                    let handled = config_options_view.update(cx, |view, cx| {
+                    config_options_view.update(cx, |view, cx| {
                         view.toggle_category_picker(
                             acp_v2::SessionConfigOptionCategory::Model,
                             window,
                             cx,
-                        )
+                        );
                     });
-                    if handled {
-                        return;
-                    }
-                }
-
-                if let Some(model_selector) = this.model_selector.clone() {
-                    model_selector
-                        .update(cx, |model_selector, cx| model_selector.toggle(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &CycleFavoriteModels, window, cx| {
@@ -10860,22 +10228,13 @@ impl Render for ThreadView {
                     return;
                 }
                 if let Some(config_options_view) = this.config_options_view.clone() {
-                    let handled = config_options_view.update(cx, |view, cx| {
+                    config_options_view.update(cx, |view, cx| {
                         view.cycle_category_option(
                             acp_v2::SessionConfigOptionCategory::Model,
                             true,
                             window,
                             cx,
-                        )
-                    });
-                    if handled {
-                        return;
-                    }
-                }
-
-                if let Some(model_selector) = this.model_selector.clone() {
-                    model_selector.update(cx, |model_selector, cx| {
-                        model_selector.cycle_favorite_models(window, cx);
+                        );
                     });
                 }
             }))

@@ -135,7 +135,7 @@ The Agent Panel can host Terminal Threads alongside your agent threads. For open
 The agent can search your codebase to find relevant context, but providing it explicitly improves response quality and reduces latency.
 
 Add context by typing `@` in the message editor.
-You can mention files, directories, symbols, [skills](./skills.md), diagnostics, branch diffs, and URLs to fetch.
+You can mention files, directories, symbols, diagnostics, branch diffs, and URLs to fetch.
 
 When you paste multi-line code selections copied from a buffer, Zed automatically formats them as @-mentions with the file context.
 To paste content without this automatic formatting, use {#kb agent::PasteRaw} to paste raw text directly.
@@ -153,10 +153,10 @@ Copying an image and pasting it is also supported.
 
 ## Changing Models {#changing-models}
 
-You can switch between the models an agent offers by clicking on the model selector on the message editor or by using the {#kb agent::ToggleModelSelector} keybinding.
+You can switch between the models an agent offers by clicking on the model selector on the message editor or by using `Cmd+Alt+/` on macOS, `Ctrl+Alt+/` on Linux, or `Shift+Alt+/` on Windows.
 
 ## Errors and Debugging {#errors-and-debugging}
 
-If you hit an error or unusual agent behavior, open the thread as Markdown with {#action agent::OpenActiveThreadAsMarkdown} and attach it to your GitHub issue.
+If you hit an error or unusual agent behavior, open the thread as Markdown with `agent: open active thread as markdown` and attach it to your GitHub issue.
 
 You can also open threads as Markdown by clicking on the file icon button at the end of a response.
