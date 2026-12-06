@@ -104,7 +104,6 @@ dependencies = [
  "indoc",
  "itertools 0.14.0",
  "language",
- "language_model",
  "libc",
  "log",
  "markdown",
@@ -305,7 +304,6 @@ dependencies = [
  "gpui_tokio",
  "http_client",
  "indoc",
- "language_model",
  "log",
  "project",
  "release_channel",
@@ -407,8 +405,6 @@ dependencies = [
  "itertools 0.14.0",
  "jsonschema",
  "language",
- "language_model",
- "language_model_selector",
  "languages",
  "log",
  "lru",
@@ -6942,63 +6938,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "language_model"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel 2.5.0",
- "base64 0.22.1",
- "collections",
- "credentials_provider",
- "env_var",
- "futures",
- "gpui",
- "gpui_util",
- "icons",
- "image",
- "language_model_core",
- "log",
- "parking_lot",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "language_model_core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-lock",
- "collections",
- "futures",
- "gpui_shared_string",
- "http",
- "log",
- "partial-json-fixer",
- "pretty_assertions",
- "schemars 1.0.4",
- "serde",
- "serde_json",
- "strum",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "language_model_selector"
-version = "0.1.0"
-dependencies = [
- "collections",
- "fs",
- "fuzzy",
- "gpui",
- "language_model",
- "ordered-float",
- "picker",
- "settings",
- "ui",
- "zed_actions",
-]
-
-[[package]]
 name = "language_onboarding"
 version = "0.1.0"
 dependencies = [
@@ -9159,7 +9098,6 @@ dependencies = [
  "gpui",
  "http_client",
  "httparse",
- "language_model",
  "log",
  "menu",
  "parking_lot",
@@ -9245,12 +9183,6 @@ checksum = "1c464266693329dd5a8715098c7f86e6c5fd5d985018b8318f53d9c6c2b21a31"
 dependencies = [
  "num-traits",
 ]
-
-[[package]]
-name = "partial-json-fixer"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35ffd90b3f3b6477db7478016b9efb1b7e9d38eafd095f0542fe0ec2ea884a13"
 
 [[package]]
 name = "paste"
@@ -12285,7 +12217,6 @@ dependencies = [
  "collections",
  "derive_more",
  "gpui",
- "language_model_core",
  "log",
  "schemars 1.0.4",
  "serde",
@@ -12483,7 +12414,6 @@ dependencies = [
  "http_client",
  "itertools 0.14.0",
  "language",
- "language_model",
  "log",
  "menu",
  "node_runtime",
@@ -17227,7 +17157,6 @@ dependencies = [
  "keymap_editor",
  "language",
  "language_extension",
- "language_model",
  "language_onboarding",
  "language_selector",
  "language_tools",

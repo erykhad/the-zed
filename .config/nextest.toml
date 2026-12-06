@@ -28,7 +28,7 @@ filter = 'package(extension_host) and test(test_extension_store_with_test_extens
 slow-timeout = { period = "300s", terminate-after = 1 }
 
 [[profile.default.overrides]]
-filter = 'package(language_model) and test(test_from_image_downscales_to_default_5mb_limit)'
+filter = 'package(agent_ui) and test(test_mention_image_downscales_to_default_5mb_limit)'
 slow-timeout = { period = "300s", terminate-after = 1 }
 
 [[profile.default.overrides]]

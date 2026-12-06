@@ -32,7 +32,6 @@ futures.workspace = true
 gpui.workspace = true
 itertools.workspace = true
 language.workspace = true
-language_model.workspace = true
 libc.workspace = true
 log.workspace = true
 markdown.workspace = true

@@ -15,7 +15,7 @@ use gpui::{
 };
 use http_client::{AsyncBody, HttpClientWithUrl};
 use language::Buffer;
-use language_model::{LanguageModelImage, LanguageModelImageExt};
+use crate::mention_image::{MENTION_IMAGE_FORMAT, encode_mention_image};
 use multi_buffer::MultiBufferRow;
 use postage::stream::Stream as _;
 use project::{Project, ProjectItem, ProjectPath, Worktree};
@@ -393,12 +393,12 @@ impl MentionSet {
                 let image = task.await?;
                 let image = image.update(cx, |image, _| image.image.clone());
                 let image = cx
-                    .update(|cx| LanguageModelImage::from_image(image, cx))
+                    .update(|cx| encode_mention_image(image, cx))
                     .await;
                 if let Some(image) = image {
                     Ok(Mention::Image(MentionImage {
-                        data: image.source,
-                        format: LanguageModelImage::FORMAT,
+                        data: image.into(),
+                        format: MENTION_IMAGE_FORMAT,
                     }))
                 } else {
                     Err(anyhow!("Failed to convert image"))
@@ -979,14 +979,14 @@ pub(crate) async fn insert_images_as_context(
         let task = cx
             .spawn(async move |cx| {
                 let image = cx
-                    .update(|_, cx| LanguageModelImage::from_image(image, cx))
+                    .update(|_, cx| encode_mention_image(image, cx))
                     .map_err(|e| e.to_string())?
                     .await;
                 drop(tx);
                 if let Some(image) = image {
                     Ok(Mention::Image(MentionImage {
-                        data: image.source,
-                        format: LanguageModelImage::FORMAT,
+                        data: image.into(),
+                        format: MENTION_IMAGE_FORMAT,
                     }))
                 } else {
                     Err("Failed to convert image".into())

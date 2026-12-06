@@ -437,7 +437,6 @@ pub async fn init_test(cx: &mut TestAppContext) -> Arc<FakeFs> {
         gpui_tokio::init(cx);
         let http_client = reqwest_client::ReqwestClient::user_agent("agent tests").unwrap();
         cx.set_http_client(Arc::new(http_client));
-        language_model::init(cx);
 
         #[cfg(test)]
         project::agent_server_store::AllAgentServersSettings::override_global(

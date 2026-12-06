@@ -1862,7 +1862,6 @@ mod tests {
             release_channel::init("0.0.0".parse().unwrap(), cx);
             <dyn Fs>::set_global(fs, cx);
             ThreadMetadataStore::init_global(cx);
-            language_model::LanguageModelRegistry::test(cx);
         });
         cx.run_until_parked();
     }

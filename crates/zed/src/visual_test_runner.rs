@@ -193,7 +193,6 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
             },
             wrap_div_with_search_actions: search::buffer_search::register_pane_search_actions,
         });
-        language_model::init(cx);
         git_ui::init(cx);
         project::AgentRegistryStore::init_global(
             cx,

@@ -24,7 +24,6 @@ use gpui::Stateful;
 use gpui::TaskExt;
 use heapless::Vec as ArrayVec;
 use itertools::Itertools;
-use language_model::{LanguageModelProvider, LanguageModelRegistry};
 use project::ResolvedPath;
 use ui::{CalloutBorderPosition, SpinnerLabel, SpinnerVariant, Tab};
 use url::Url;
@@ -10147,13 +10146,6 @@ impl ThreadView {
         rems_from_px(13_f32)
     }
 
-    fn provider_by_name(name: &SharedString, cx: &App) -> Option<Arc<dyn LanguageModelProvider>> {
-        LanguageModelRegistry::read_global(cx)
-            .providers()
-            .into_iter()
-            .find(|provider| provider.name().0 == *name)
-    }
-
     pub(crate) fn render_thread_error(
         &mut self,
         window: &mut Window,
@@ -10167,83 +10159,11 @@ impl ThreadView {
             ThreadError::AuthenticationRequired(error) => {
                 self.render_authentication_required_error(error.clone(), cx)
             }
-            ThreadError::RateLimitExceeded { provider } => self.render_error_callout(
-                "Rate Limit Reached",
-                format!(
-                    "{provider}'s rate limit was reached. Zed will retry automatically. \
-                    You can also wait a moment and try again."
-                )
-                .into(),
-                true,
-                true,
-                cx,
-            ),
-            ThreadError::ServerOverloaded { provider } => self.render_error_callout(
-                "Provider Unavailable",
-                format!(
-                    "{provider}'s servers are temporarily unavailable. Zed will retry \
-                    automatically. If the problem persists, check the provider's status page."
-                )
-                .into(),
-                true,
-                true,
-                cx,
-            ),
-            ThreadError::PromptTooLarge => self.render_prompt_too_large_error(cx),
-            ThreadError::NoCredentials { provider } => {
-                let message = Self::provider_by_name(provider, cx)
-                    .map(|provider| provider.missing_credentials_error_message())
-                    .unwrap_or_else(|| {
-                        format!("No credentials are configured for {provider}.").into()
-                    });
-                self.render_error_callout("Credentials Missing", message, false, true, cx)
-            }
-            ThreadError::StreamError { provider } => self.render_error_callout(
-                "Connection Interrupted",
-                format!(
-                    "The connection to {provider}'s API was interrupted. Zed will retry \
-                    automatically. If the problem persists, check your network connection."
-                )
-                .into(),
-                true,
-                true,
-                cx,
-            ),
-            ThreadError::AuthenticationFailed { provider } => {
-                let message = Self::provider_by_name(provider, cx)
-                    .map(|provider| provider.authentication_error_message())
-                    .unwrap_or_else(|| format!("Could not authenticate with {provider}.").into());
-                self.render_error_callout("Authentication Failed", message, false, false, cx)
-            }
-            ThreadError::PermissionDenied { provider, message } => {
-                let message: SharedString = message.clone().unwrap_or_else(|| {
-                    format!("{provider} rejected the request due to insufficient permissions.")
-                        .into()
-                });
-
-                self.render_error_callout("Permission Denied", message, false, false, cx)
-            }
-            ThreadError::ProviderRejection { message } => {
-                self.render_error_callout("Request Failed", message.clone(), true, false, cx)
-            }
             ThreadError::MaxOutputTokens => self.render_error_callout(
                 "Output Limit Reached",
                 "The model stopped because it reached its maximum output length. \
                 You can ask it to continue where it left off."
                     .into(),
-                false,
-                false,
-                cx,
-            ),
-            ThreadError::ApiError { provider } => self.render_error_callout(
-                "API Error",
-                format!(
-                    "{provider}'s API returned an unexpected error. \
-                    If the problem persists, try switching models or restarting Zed."
-                )
-                .into(),
-                true,
-                true,
                 cx,
             ),
         };
@@ -10292,66 +10212,14 @@ impl ThreadView {
         &self,
         title: &'static str,
         message: SharedString,
-        show_retry: bool,
-        show_copy: bool,
         cx: &mut Context<Self>,
     ) -> Callout {
-        let can_resume = show_retry && self.thread.read(cx).can_retry(cx);
-        let show_actions = can_resume || show_copy;
-
         Callout::new()
             .severity(Severity::Error)
             .icon(IconName::XCircle)
             .title(title)
-            .description(message.clone())
-            .when(show_actions, |callout| {
-                callout.actions_slot(
-                    h_flex()
-                        .gap_0p5()
-                        .when(can_resume, |this| this.child(self.retry_button(cx)))
-                        .when(show_copy, |this| {
-                            this.child(self.create_copy_button(message.clone()))
-                        }),
-                )
-            })
+            .description(message)
             .dismiss_action(self.dismiss_error_button(cx))
-    }
-
-    fn render_prompt_too_large_error(&self, cx: &mut Context<Self>) -> Callout {
-        const MESSAGE: &str = "This conversation is too long for the model's context window. \
-            Start a new thread or remove some attached files to continue.";
-
-        Callout::new()
-            .severity(Severity::Error)
-            .icon(IconName::XCircle)
-            .title("Context Too Large")
-            .description(MESSAGE)
-            .actions_slot(
-                h_flex()
-                    .gap_0p5()
-                    .child(self.new_thread_button(cx))
-                    .child(self.create_copy_button(MESSAGE)),
-            )
-            .dismiss_action(self.dismiss_error_button(cx))
-    }
-
-    fn retry_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        Button::new("retry", "Retry")
-            .label_size(LabelSize::Small)
-            .style(ButtonStyle::Filled)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.retry_generation(cx);
-            }))
-    }
-
-    fn new_thread_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        Button::new("new_thread", "New Thread")
-            .label_size(LabelSize::Small)
-            .style(ButtonStyle::Filled)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.clear_thread_error(cx);
-                window.dispatch_action(NewThread.boxed_clone(), cx);
-            }))
     }
 
     fn authenticate_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
