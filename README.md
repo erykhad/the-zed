@@ -4,7 +4,7 @@
 
 Zed is a high-performance code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
 
-This fork removes Zed Industries' hosted services: collaboration (calls, channels and shared projects), the Zed account (sign-in, models, plans and billing), cloud edit prediction, telemetry, and feature flags. It adds updates from this repository's releases, a Claude Code usage indicator in the status bar, and a per-thread agent sandbox toggle. See [How this fork differs](./docs/src/development/fork.md) for details.
+This fork removes Zed Industries' hosted services: collaboration (calls, channels and shared projects), the Zed account (sign-in, models, plans and billing), cloud edit prediction, telemetry, and feature flags. It adds updates from this repository's releases and a Claude Code usage indicator in the status bar. See [How this fork differs](./docs/src/development/fork.md) for details.
 
 ---
 

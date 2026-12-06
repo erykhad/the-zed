@@ -6,7 +6,7 @@ description: Understand how Zed handles AI prompts, code context, provider data 
 # AI Privacy
 
 This page explains the privacy and trust boundaries for AI features in Zed,
-including [Zed Agent](./zed-agent.md) and [Edit Prediction](./edit-prediction.md).
+including [External Agents](./external-agents.md) and [Edit Prediction](./edit-prediction.md).
 
 Zed does not retain your prompts or code context. Requests go from your machine
 to the provider, gateway, or local server you configure, and each handles them
@@ -20,8 +20,8 @@ under its own terms. Some providers retain data for specific models; see
 | [External Agents](./external-agents.md)                      | The External Agent and its configured providers   | The External Agent handles model requests under its own terms. Tool and MCP behavior depends on agent and ACP configuration.                        | [External Agents](./external-agents.md)                                                           |
 | [Terminal Threads](./terminal-threads.md)                    | The CLI or TUI running in the terminal            | The CLI or TUI owns its auth, model routing, tools, instructions, MCP configuration, and data handling.                                             | [Terminal Threads](./terminal-threads.md)                                                         |
 | [Edit Prediction](./edit-prediction.md)                      | The selected edit prediction provider             | Each keystroke can send local editing context to the selected provider. The provider follows its own terms.                                         | [Edit Prediction](./edit-prediction.md), [Feedback and Training Data](./ai-improvement.md)        |
-| [Agent tools](./tools.md), [MCP](./mcp.md), and integrations | Zed, configured MCP servers, and external systems | Tools can read, edit, search, run commands, fetch URLs, or call external systems depending on profile, MCP server, and tool permission settings.    | [Agent Profiles](./agent-profiles.md), [Tool Permissions](./tool-permissions.md), [MCP](./mcp.md) |
-| Project trust and instructions                               | Zed and the trusted worktree                      | Project-local instructions and skills are loaded from trusted worktrees. External Agents and Terminal Threads may read their own instruction files. | [Worktree Trust](../worktree-trust.md), [Skills](./skills.md), [Instructions](./instructions.md)  |
+| [MCP](./mcp.md) and integrations                             | Configured MCP servers and external systems       | MCP tools can read, edit, search, run commands, fetch URLs, or call external systems, depending on the server and the agent's permission prompts.    | [MCP](./mcp.md)                                                                                   |
+| Project trust and skills                                     | Zed and the trusted worktree                      | Zed lists project-local skills only from trusted worktrees. External Agents and Terminal Threads read their own instruction files.                  | [Worktree Trust](../worktree-trust.md), [Skills](./skills.md)                                     |
 
 ## Provider Safety Retention for Designated Models {#provider-safety-retention}
 

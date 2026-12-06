@@ -6,7 +6,6 @@ use acp_thread::{
     AcpThread, AgentConnection, AgentModelId, AgentModelInfo, AgentModelList, AgentModelSelector,
     AgentSessionConfigOptions, AgentSessionModes, StubAgentConnection,
 };
-use agent::{SiblingThreadHost as _, SiblingThreadRequest};
 use agent_client_protocol::{
     Agent, Channel, Client, ErrorCode, JsonRpcRequest, schema::ProtocolVersion, v1::schema as acp,
     v2::schema as acp_v2,
@@ -52,9 +51,7 @@ use crate::{
     PairingError, PairingRequest, PairingResponse, PairingSession, PairingState,
     PermissionWithdrawnNotification, ProjectsRequest, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE,
     RemoteHost, RemoteKind, TailnetIdentity, TailscaleSetup, TailscaleStatus, ThreadStatus,
-    ThreadStatusNotification, UnavailableProject, UnavailableReason,
-    projects::ProjectLocation,
-    sibling_threads::{HostSiblingThreads, NEW_WORKTREE_NEEDS_A_WINDOW},
+    ThreadStatusNotification, UnavailableProject, UnavailableReason, projects::ProjectLocation,
 };
 
 fn identity() -> TailnetIdentity {
@@ -2818,9 +2815,8 @@ async fn test_projects_list_open_recent_and_the_projects_of_threads(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn test_agents_list_zeds_agent_and_the_configured_agents(cx: &mut TestAppContext) {
-    let threads_host =
-        ThreadsHost::new("test_agents_list_zeds_agent_and_the_configured_agents", cx).await;
+async fn test_agents_list_the_configured_agents(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new("test_agents_list_the_configured_agents", cx).await;
     threads_host.set_known_projects(Vec::new(), cx);
     let device = threads_host.connect_device(cx).await;
 
@@ -2832,10 +2828,6 @@ async fn test_agents_list_zeds_agent_and_the_configured_agents(cx: &mut TestAppC
     assert_eq!(
         response.agents,
         [
-            AvailableAgent {
-                id: "Zed Agent".into(),
-                name: "Zed Agent".into(),
-            },
             AvailableAgent {
                 id: "claude-acp".into(),
                 name: "claude-acp".into(),
@@ -2938,8 +2930,6 @@ async fn test_opening_the_project_later_shows_the_started_thread_in_its_agent_pa
     )
     .await;
     cx.update(|cx| {
-        agent::ThreadStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
         agent_ui::test_support::init_host_threads(cx);
     });
     threads_host.set_known_projects(
@@ -3554,179 +3544,6 @@ async fn test_agents_own_config_options_pass_through(cx: &mut TestAppContext) {
         .await
         .expect_err("the agent has no such option");
     assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
-}
-
-fn sibling_request(use_new_worktree: bool) -> SiblingThreadRequest {
-    SiblingThreadRequest {
-        title: "Write the tests".into(),
-        prompt: "Write tests for the greeting".into(),
-        agent_id: Some("stub".into()),
-        model: None,
-        use_new_worktree,
-        worktree_name: None,
-        base_ref: None,
-    }
-}
-
-#[gpui::test]
-async fn test_zeds_agent_starts_threads_in_a_project_with_no_window(cx: &mut TestAppContext) {
-    let threads_host = ThreadsHost::new(
-        "test_zeds_agent_starts_threads_in_a_project_with_no_window",
-        cx,
-    )
-    .await;
-    cx.update(|cx| {
-        HostThreads::global(cx).update(cx, |host_threads, cx| host_threads.set_keep_alive(true, cx))
-    });
-    threads_host.set_known_projects(
-        vec![recent_project(
-            1,
-            &[path!("/project")],
-            &[path!("/project")],
-            None,
-        )],
-        cx,
-    );
-    let device = threads_host.connect_device(cx).await;
-    let (_, thread, _) = start_thread_on(&threads_host, &device, cx).await;
-    let project = thread.read_with(cx, |thread, _| thread.project().downgrade());
-    let sibling_threads = HostSiblingThreads {
-        directory: threads_host
-            .host
-            .read_with(cx, |host, _| host.threads().downgrade()),
-        project,
-    };
-
-    let in_worktree = cx
-        .update(|cx| {
-            let mut async_cx = cx.to_async();
-            sibling_threads.create_sibling_thread(sibling_request(true), &mut async_cx)
-        })
-        .await
-        .expect_err("a new git worktree needs a window");
-    assert_eq!(in_worktree.to_string(), NEW_WORKTREE_NEEDS_A_WINDOW);
-    assert!(cx.windows().is_empty());
-
-    let info = cx
-        .update(|cx| {
-            let mut async_cx = cx.to_async();
-            sibling_threads.create_sibling_thread(sibling_request(false), &mut async_cx)
-        })
-        .await
-        .expect("the Host should start the Thread");
-    cx.run_until_parked();
-    assert_eq!(info.agent_id, "stub");
-    let started = cx
-        .update(|cx| {
-            ThreadMetadataStore::global(cx)
-                .read(cx)
-                .entries()
-                .find(|metadata| metadata.title.as_deref() == Some("Write the tests"))
-                .cloned()
-        })
-        .expect("the new Thread should be in the threads sidebar's store");
-    assert!(!started.is_draft());
-    let sibling = threads_host
-        .held_thread(started.thread_id, cx)
-        .expect("the Host should hold the running Thread");
-    sibling.read_with(cx, |sibling, cx| {
-        assert_eq!(sibling.status(), acp_thread::ThreadStatus::Generating);
-        assert!(
-            sibling
-                .to_markdown(cx)
-                .contains("Write tests for the greeting")
-        );
-    });
-    assert!(cx.windows().is_empty());
-}
-
-#[gpui::test]
-async fn test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes(
-    cx: &mut TestAppContext,
-) {
-    let threads_host = ThreadsHost::new(
-        "test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes",
-        cx,
-    )
-    .await;
-    cx.update(|cx| {
-        agent::ThreadStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        agent_ui::test_support::init_host_threads(cx);
-        HostThreads::global(cx).update(cx, |host_threads, cx| host_threads.set_keep_alive(true, cx))
-    });
-    threads_host.set_known_projects(
-        vec![recent_project(
-            1,
-            &[path!("/project")],
-            &[path!("/project")],
-            None,
-        )],
-        cx,
-    );
-    threads_host.host.update(cx, |host, cx| {
-        host.threads().update(cx, |threads, _| {
-            threads.set_agent_servers(Rc::new(|agent, cx| {
-                let fs = AppState::global(cx).fs.clone();
-                Ok(agent.server(fs, cx))
-            }));
-        });
-    });
-    let OpenResult {
-        window, workspace, ..
-    } = cx
-        .update(|cx| {
-            workspace::open_paths(
-                &[PathBuf::from(path!("/project"))],
-                threads_host.app_state.clone(),
-                workspace::OpenOptions::default(),
-                cx,
-            )
-        })
-        .await
-        .expect("the Project should open");
-    drop(workspace);
-    let device = threads_host.connect_device(cx).await;
-    let response = device
-        .request(new_session_request(
-            path!("/project"),
-            Some(&local_project_id(&[path!("/project")])),
-            Some(agent::ZED_AGENT_ID.as_ref()),
-        ))
-        .await
-        .expect("the Host should start a Thread with Zed's agent");
-    let thread_id = threads_host
-        .host
-        .read_with(cx, |host, cx| {
-            host.threads().read(cx).thread_id(&response.session_id, cx)
-        })
-        .expect("the new Thread should have an ID");
-    let thread = threads_host
-        .held_thread(thread_id, cx)
-        .expect("the Host should hold the Thread the device has open");
-
-    cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
-        .expect("the window should be open");
-    cx.run_until_parked();
-
-    let sibling_threads = cx
-        .update(|cx| {
-            thread
-                .read(cx)
-                .connection()
-                .clone()
-                .downcast::<agent::NativeAgentConnection>()
-                .and_then(|native| native.0.read(cx).sibling_thread_host())
-        })
-        .expect("Zed's agent should have someone to start its sibling Threads");
-    let in_worktree = cx
-        .update(|cx| {
-            let mut async_cx = cx.to_async();
-            sibling_threads.create_sibling_thread(sibling_request(true), &mut async_cx)
-        })
-        .await
-        .expect_err("a new git worktree needs a window");
-    assert_eq!(in_worktree.to_string(), NEW_WORKTREE_NEEDS_A_WINDOW);
 }
 
 #[gpui::test]

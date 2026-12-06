@@ -14,7 +14,6 @@ path = "src/language_model_selector.rs"
 doctest = false
 
 [dependencies]
-agent_settings.workspace = true
 collections.workspace = true
 fs.workspace = true
 fuzzy.workspace = true

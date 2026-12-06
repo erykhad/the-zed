@@ -152,7 +152,7 @@ Each `SessionInfo` has the Thread's first Project folder as `cwd`, the others as
 
 | Field                 | Type             | Meaning                                                                                                                                                                                               |
 | --------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent`               | string           | The ID of the agent running the Thread. `Zed Agent` is Zed's own agent.                                                                                                                               |
+| `agent`               | string           | The ID of the agent running the Thread.                                                                                                                                                               |
 | `status`              | string           | `running`, `waiting_for_permission`, `idle` or `failed`. A Thread that isn't loaded on the Host is `idle`.                                                                                            |
 | `project.id`          | string           | The Project's ID, the same as in `_zed/projects`. Use it to start a Thread in the same Project.                                                                                                       |
 | `project.paths`       | array of strings | The Project's folders. For a remote Project, these are paths on the remote computer.                                                                                                                  |
@@ -284,14 +284,14 @@ A Project on a remote computer that Zed can't reach now has an `unavailable` obj
   "id": 4,
   "result": {
     "agents": [
-      { "id": "Zed Agent", "name": "Zed Agent" },
-      { "id": "claude-acp", "name": "Claude Agent" }
+      { "id": "claude-acp", "name": "Claude Agent" },
+      { "id": "cursor", "name": "Cursor" }
     ]
   }
 }
 ```
 
-Zed's own agent comes first, then the external agents configured in Zed's settings, by name. The list is the Host's configuration; a remote Project uses the agents configured on its remote computer, so an external agent can be missing there.
+The list holds the external agents configured in Zed's settings, by name. The list is the Host's configuration; a remote Project uses the agents configured on its remote computer, so an external agent can be missing there.
 
 ### Creating a session
 
@@ -326,7 +326,6 @@ The Host ignores `mcpServers`: a Thread uses the MCP servers Zed configures. The
 - If no window shows the Project, the Host opens it without a window, and no window appears on the computer. Opening the Project in Zed later shows the Thread in its agent panel while the Thread is running or a device has it open.
 - The new Thread appears in other devices' `session/list` and in Zed's threads sidebar once it has its first message. Until then it's a draft.
 - A remote Project that Zed can't reach fails with `-32050`, as for `session/load`.
-- In a Thread whose Project has no window, Zed's agent can't start a Thread in a new git worktree; the agent's tool fails with an error that asks the user to open the Project in Zed. It can still start other Threads, which the Host runs without a window.
 
 ### Model and mode
 
@@ -346,7 +345,7 @@ A Thread's model and mode are ACP session configuration options. `session/new` a
 ```
 
 - When the agent reports configuration options of its own, those are the options, as the agent describes them.
-- Otherwise the Host offers a `mode` option (category `mode`) when the agent has modes, and a `model` option (category `model`) when it has models, with the same choices as Zed's agent panel. Zed's agent has a `model` option; its profiles aren't offered.
+- Otherwise the Host offers a `mode` option (category `mode`) when the agent has modes, and a `model` option (category `model`) when it has models, with the same choices as Zed's agent panel.
 
 ## Steering a Thread
 
@@ -368,7 +367,7 @@ Load a Thread with `session/load` before you prompt or stop it; the Host sends a
 
 The message then appears in the Thread's updates as `user_message_chunk`s, as it does on every other screen showing the Thread, so don't add it to the transcript yourself.
 
-A message that starts with one of the agent's built-in commands, such as `/compact` for Zed's agent, runs the bare command, which doesn't show as a message. The rest of the message, if any, goes to the front of the queue and is sent when the command's turn ends, as in the agent panel.
+A message that starts with one of the agent's built-in commands runs the bare command, which doesn't show as a message. The rest of the message, if any, goes to the front of the queue and is sent when the command's turn ends, as in the agent panel.
 
 ### The queue
 
@@ -431,7 +430,7 @@ When the agent asks for permission, the Host sends `session/request_permission` 
 ```
 
 - `toolCall` refers to a tool call already sent in the Thread's updates, unless a subagent of the Thread asked. A subagent's requests come in its parent Thread's session, so that the parent doesn't stall, with `_meta.zed.subagent.title` naming the subagent's Thread; its tool calls aren't in the parent's updates. A request that isn't about a tool call gets a `toolCallId` of `permission-` followed by its `requestId`, and its `title`. `_meta.zed.description` then explains the request when the agent gave a reason.
-- `options` are what the user can choose: usually allow once, always allow and deny. Show each option's `name`. For Zed's own agent, choosing command patterns to always allow needs the computer.
+- `options` are what the user can choose: usually allow once, always allow and deny. Show each option's `name`.
 - Answer with `{"outcome": {"outcome": "selected", "optionId": "..."}}`. "Always allow" from a device has the same effect as in Zed. Answering `cancelled` only dismisses the prompt on this device; it stays open on the other screens.
 
 The first answer from any screen wins. The Host then sends every other device that was asked `_zed/permission_withdrawn`, and cancels its request with `$/cancel_request`. The Host also withdraws a request when the agent no longer needs an answer, for example after `session/cancel`. Any answer to a withdrawn request is ignored.

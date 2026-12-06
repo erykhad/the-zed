@@ -46,7 +46,7 @@ For company-specific setup paths, including Claude, Codex, Gemini, OpenCode, Cop
 
 Use Claude Agent when you want Claude running as an ACP-integrated External Agent in Zed.
 
-Install Claude Agent from the [ACP Registry](#registry), then start a Claude Agent thread from the Agent Panel or Threads Sidebar. Claude Agent owns its own authentication and billing. An Anthropic API key configured for [Zed Agent](./zed-agent.md) does not automatically configure Claude Agent.
+Install Claude Agent from the [ACP Registry](#registry), then start a Claude Agent thread from the Agent Panel or Threads Sidebar. Claude Agent owns its own authentication and billing.
 
 To choose your billing method, open a Claude Agent thread, run `/login`, and authenticate with an API key or with Claude Code where supported. Claude-specific files such as `CLAUDE.md` may be read by Claude Agent directly.
 
@@ -54,7 +54,7 @@ To choose your billing method, open a Claude Agent thread, run `/login`, and aut
 
 Use Codex when you want Codex running as an ACP-integrated External Agent in Zed.
 
-Install Codex from the [ACP Registry](#registry), then start a Codex thread from the Agent Panel or Threads Sidebar. Codex owns its own authentication and billing. An OpenAI API key configured for [Zed Agent](./zed-agent.md) does not automatically configure Codex.
+Install Codex from the [ACP Registry](#registry), then start a Codex thread from the Agent Panel or Threads Sidebar. Codex owns its own authentication and billing.
 
 Codex may support ChatGPT login, Codex API keys, OpenAI API keys, or Codex-native configuration depending on the installed version and environment. To change authentication, use the Codex thread's native login/logout flow.
 
@@ -132,14 +132,11 @@ External Agents run as separate processes that communicate with Zed over ACP. Th
 | ----------------------------------------- | ------------------------------------------------------------------------------------------ |
 | Model/provider config                     | Usually owned by the External Agent                                                        |
 | Auth/API keys/subscriptions               | Usually owned by the External Agent                                                        |
-| [Zed Agent profiles](./agent-profiles.md) | Do not apply unless the integration says otherwise                                         |
 | Zed Skills                                | Do not apply as Zed Skills                                                                 |
 | Native agent skills/instructions          | Depends on the agent                                                                       |
 | Zed MCP servers                           | May be forwarded over ACP                                                                  |
 | Native MCP config                         | May also be read by the agent                                                              |
-| Tool permissions                          | Zed ACP/tool forwarding permissions may apply; native tool permissions depend on the agent |
-
-For Zed's native agent configuration, see [Zed Agent](./zed-agent.md).
+| Tool permissions                          | The agent asks Zed for permission; its own permission settings decide when                 |
 
 ## Agent-Specific Auth and Config {#agent-auth-config}
 

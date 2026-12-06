@@ -1,8 +1,5 @@
 use crate::diagnostics::{DiagnosticsOptions, codeblock_fence_for_path, collect_diagnostics};
 use acp_thread::{MentionUri, outline, selection_name};
-use agent::ThreadStore;
-use agent_client_protocol::v2::schema as acp;
-use agent_servers::{AgentServer, AgentServerDelegate};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
 use editor::{
@@ -59,16 +56,14 @@ pub struct MentionImage {
 
 pub struct MentionSet {
     project: WeakEntity<Project>,
-    thread_store: Option<Entity<ThreadStore>>,
     mentions: HashMap<CreaseId, (MentionUri, MentionTask)>,
     crease_entities: HashMap<CreaseId, Entity<LoadingContext>>,
 }
 
 impl MentionSet {
-    pub fn new(project: WeakEntity<Project>, thread_store: Option<Entity<ThreadStore>>) -> Self {
+    pub fn new(project: WeakEntity<Project>) -> Self {
         Self {
             project,
-            thread_store,
             mentions: HashMap::default(),
             crease_entities: HashMap::default(),
         }
@@ -137,7 +132,7 @@ impl MentionSet {
         match mention_uri {
             MentionUri::Fetch { url } => self.confirm_mention_for_fetch(url, http_client, cx),
             MentionUri::Directory { .. } => Task::ready(Ok(Mention::Link)),
-            MentionUri::Thread { id, .. } => self.confirm_mention_for_thread(id, cx),
+            MentionUri::Thread { .. } => self.confirm_mention_for_thread(),
             MentionUri::File { abs_path } => {
                 self.confirm_mention_for_file(abs_path, supports_images, cx)
             }
@@ -303,7 +298,7 @@ impl MentionSet {
                 self.confirm_mention_for_fetch(url, workspace.read(cx).client().http_client(), cx)
             }
             MentionUri::Directory { .. } => Task::ready(Ok(Mention::Link)),
-            MentionUri::Thread { id, .. } => self.confirm_mention_for_thread(id, cx),
+            MentionUri::Thread { .. } => self.confirm_mention_for_thread(),
             MentionUri::File { abs_path } => {
                 self.confirm_mention_for_file(abs_path, supports_images, cx)
             }
@@ -624,41 +619,8 @@ impl MentionSet {
         });
     }
 
-    fn confirm_mention_for_thread(
-        &mut self,
-        id: acp::SessionId,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Mention>> {
-        let Some(thread_store) = self.thread_store.clone() else {
-            return Task::ready(Err(anyhow!(
-                "Thread mentions are only supported for the native agent"
-            )));
-        };
-        let Some(project) = self.project.upgrade() else {
-            return Task::ready(Err(anyhow!("project not found")));
-        };
-
-        let server = Rc::new(agent::NativeAgentServer::new(
-            project.read(cx).fs().clone(),
-            thread_store,
-        ));
-        let delegate =
-            AgentServerDelegate::new(project.read(cx).agent_server_store().clone(), None, None);
-        let connection = server.connect(delegate, project.clone(), cx);
-        cx.spawn(async move |_, cx| {
-            let agent = connection.await?;
-            let agent = agent.downcast::<agent::NativeAgentConnection>().unwrap();
-            let summary = agent
-                .0
-                .update(cx, |agent, cx| {
-                    agent.thread_summary(id, project.clone(), cx)
-                })
-                .await?;
-            Ok(Mention::Text {
-                content: summary.to_string(),
-                tracked_buffers: Vec::new(),
-            })
-        })
+    fn confirm_mention_for_thread(&self) -> Task<Result<Mention>> {
+        Task::ready(Err(anyhow!("Thread mentions aren't supported")))
     }
 
     fn confirm_mention_for_diagnostics(
@@ -814,29 +776,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_thread_mentions_disabled(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree("/project", json!({"file": ""})).await;
-        let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
-        let thread_store = None;
-        let mention_set = cx.new(|_cx| MentionSet::new(project.downgrade(), thread_store));
-
-        let task = mention_set.update(cx, |mention_set, cx| {
-            mention_set.confirm_mention_for_thread(acp::SessionId::new("thread-1"), cx)
-        });
-
-        let error = task.await.unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Thread mentions are only supported for the native agent"),
-            "Unexpected error: {error:#}"
-        );
-    }
-
-    #[gpui::test]
     async fn test_selection_mentions_supported_for_paste(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -847,7 +786,7 @@ mod tests {
         )
         .await;
         let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
-        let mention_set = cx.new(|_cx| MentionSet::new(project.downgrade(), None));
+        let mention_set = cx.new(|_cx| MentionSet::new(project.downgrade()));
 
         let mention_task = mention_set.update(cx, |mention_set, cx| {
             let http_client = project.read(cx).client().http_client();
@@ -908,7 +847,7 @@ mod tests {
             .insert_tree(skill_directory, json!({ "SKILL.md": "project copy" }))
             .await;
         let project = Project::test(project_fs, [Path::new(worktree_root)], cx).await;
-        let mention_set = cx.new(|_cx| MentionSet::new(project.downgrade(), None));
+        let mention_set = cx.new(|_cx| MentionSet::new(project.downgrade()));
 
         let mention_task = mention_set.update(cx, |mention_set, cx| {
             let http_client = project.read(cx).client().http_client();

@@ -9,7 +9,7 @@ Zed's AI docs are organized around two areas:
 
 | Area     | Use it to choose                  | Examples                                                       |
 | -------- | --------------------------------- | -------------------------------------------------------------- |
-| Agents   | How agentic work runs in Zed      | Zed Agent, External Agents, Terminal Threads                   |
+| Agents   | How agentic work runs in Zed      | External Agents, Terminal Threads                              |
 | Features | Which AI workflow you want to use | Agentic editing, edit prediction, Git assistance               |
 
 Start with [AI Quick Start](./quick-start.md) if you know what you want to do. Use [AI by Company](./by-company.md) if you know the company, agent, or CLI you want to use.
@@ -18,7 +18,6 @@ Start with [AI Quick Start](./quick-start.md) if you know what you want to do. U
 
 Agent paths decide how agentic work runs in Zed.
 
-- [Zed Agent](./zed-agent.md): Zed's native agent. It uses built-in tools, profiles, skills, instructions, and MCP servers.
 - [External Agents](./external-agents.md): ACP-integrated agents that run through their own process and configuration.
 - [Terminal Threads](./terminal-threads.md): terminal-backed threads for running an agent CLI or TUI directly in Zed.
 
@@ -36,6 +35,6 @@ Zed has several AI-powered workflows:
 
 ## Configure AI {#configure-ai}
 
-Use [AI Quick Start](./quick-start.md) to choose the right setup path, add agents or MCP servers, control tools, and turn AI off.
+Use [AI Quick Start](./quick-start.md) to choose the right setup path, add agents or MCP servers, and turn AI off.
 
 For privacy, data boundaries, and opt-in data sharing, see [AI Privacy](./privacy-and-security.md) and [Feedback and Training Data](./ai-improvement.md).

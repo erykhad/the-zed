@@ -1,5 +1,4 @@
 mod mention_crease;
-mod sandbox_status_tooltip;
 mod session_notice;
 mod terminal_tool_header;
 mod undo_reject_toast;
@@ -8,7 +7,6 @@ pub use language_model_selector::{
     ModelSelectorFooter, ModelSelectorHeader, ModelSelectorListItem, ModelSelectorTooltip,
 };
 pub use mention_crease::*;
-pub use sandbox_status_tooltip::*;
 pub use session_notice::*;
 pub use terminal_tool_header::*;
 pub use undo_reject_toast::*;

@@ -18,7 +18,6 @@ mod mode_selector;
 mod model_search;
 mod model_selector;
 mod model_selector_popover;
-mod profile_selector;
 mod system_notifications;
 pub mod terminal_thread_metadata_store;
 #[cfg(any(test, feature = "test-support"))]
@@ -36,26 +35,24 @@ use std::sync::Arc;
 
 use ::ui::IconName;
 use agent_client_protocol::v2::schema as acp_v2;
-use agent_settings::{AgentProfileId, AgentSettings};
+use agent_settings::AgentSettings;
 use anyhow::Context as _;
 use command_palette_hooks::CommandPaletteFilter;
 use editor::{Editor, scroll::Autoscroll};
 use fs::Fs;
 use gpui::{
-    Action, App, Context, ImageSource, ReadGlobal as _, Resource, SharedString, SharedUri, TaskExt,
-    Window, actions,
+    Action, App, Context, ImageSource, Resource, SharedString, SharedUri, TaskExt, Window, actions,
 };
 use language::{
     LanguageRegistry,
     language_settings::{AllLanguageSettings, EditPredictionProvider},
 };
-use language_model::{LanguageModelId, LanguageModelProviderId, LanguageModelRegistry};
 use project::{AgentId, DisableAiSettings, Project, ProjectPath};
 use prompt_store::{self, rules_to_skills_migration};
 use rope::Point;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use settings::{LanguageModelSelection, Settings as _, SettingsStore};
+use settings::{Settings as _, SettingsStore};
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
 use terminal_view::terminal_panel::TerminalPanel;
@@ -65,11 +62,9 @@ use util::{
 };
 use workspace::Workspace;
 
-use crate::agent_configuration::ManageProfilesModal;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
-    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, ThreadTitleRegenerationResult,
-    default_agent,
+    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, default_agent,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
 pub use crate::message_editor::MessageEditorEvent;
@@ -284,10 +279,6 @@ actions!(
         OpenActiveThreadAsMarkdown,
         /// Opens the agent diff view to review changes.
         OpenAgentDiff,
-        /// Copies the current thread to the clipboard as JSON for debugging.
-        CopyThreadToClipboard,
-        /// Loads a thread from the clipboard JSON for debugging.
-        LoadThreadFromClipboard,
         /// Reruns the rules-to-skills migration.
         RerunRulesToSkillsMigration,
         /// Keeps the current suggestion or change.
@@ -308,8 +299,6 @@ actions!(
         RejectOnce,
         /// Follows the agent's suggestions.
         Follow,
-        /// Re-enables the fast mode warning for every provider and model.
-        ResetFastModeWarnings,
         /// Opens the "Add Context" menu in the message editor.
         OpenAddContextMenu,
         /// Interrupts the current generation and sends the message immediately.
@@ -320,27 +309,16 @@ actions!(
         RemoveFirstQueuedMessage,
         /// Edits the first message in the queue (the next one to be sent).
         EditFirstQueuedMessage,
-        /// Toggles steering for the first queued message: when on, it interrupts
-        /// the agent at its next step instead of waiting for it to finish.
-        ToggleSteerFirstQueuedMessage,
         /// Clears all messages from the queue.
         ClearMessageQueue,
         /// Opens the permission granularity dropdown for the current tool call.
         OpenPermissionDropdown,
-        /// Toggles thinking mode for models that support extended thinking.
-        ToggleThinkingMode,
         /// Cycles through available thinking effort levels for the current model.
         CycleThinkingEffort,
         /// Toggles the thinking effort selector menu open or closed.
         ToggleThinkingEffortMenu,
         /// Toggles fast mode for models that support it.
         ToggleFastMode,
-        /// Switches between Fast and Ultrafast when faster responses are enabled.
-        CycleResponseSpeed,
-        /// Resets a thread-only thread to your default profile, model, and model options.
-        ResetThreadToDefaults,
-        /// Saves a thread-only thread's profile, model, and model options as your defaults.
-        SaveThreadAsDefaults,
         /// Scroll the output by one page up.
         ScrollOutputPageUp,
         /// Scroll the output by one page down.
@@ -458,26 +436,15 @@ where
     match AgentIdOrLegacyAgent::deserialize(deserializer)? {
         AgentIdOrLegacyAgent::AgentId(agent_id) => Ok(agent_id),
         AgentIdOrLegacyAgent::LegacyAgent(Agent::Custom { id }) => Ok(id),
-        AgentIdOrLegacyAgent::LegacyAgent(Agent::NativeAgent) => Ok(Agent::NativeAgent.id()),
         #[cfg(any(test, feature = "test-support"))]
         AgentIdOrLegacyAgent::LegacyAgent(Agent::Stub) => Ok(Agent::Stub.id()),
     }
 }
 
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
-#[action(namespace = agent)]
-#[serde(deny_unknown_fields)]
-pub struct NewNativeAgentThreadFromSummary {
-    from_session_id: acp_v2::SessionId,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Agent {
-    #[default]
-    #[serde(alias = "NativeAgent", alias = "TextThread")]
-    NativeAgent,
     #[serde(alias = "Custom")]
     Custom {
         #[serde(rename = "name")]
@@ -489,9 +456,6 @@ pub enum Agent {
 
 impl From<AgentId> for Agent {
     fn from(id: AgentId) -> Self {
-        if id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
-            return Self::NativeAgent;
-        }
         #[cfg(any(test, feature = "test-support"))]
         if id.as_ref() == "stub" {
             return Self::Stub;
@@ -503,20 +467,14 @@ impl From<AgentId> for Agent {
 impl Agent {
     pub fn id(&self) -> AgentId {
         match self {
-            Self::NativeAgent => agent::ZED_AGENT_ID.clone(),
             Self::Custom { id } => id.clone(),
             #[cfg(any(test, feature = "test-support"))]
             Self::Stub => "stub".into(),
         }
     }
 
-    pub fn is_native(&self) -> bool {
-        matches!(self, Self::NativeAgent)
-    }
-
     pub fn label(&self) -> SharedString {
         match self {
-            Self::NativeAgent => "Zed Agent".into(),
             Self::Custom { id, .. } => id.0.clone(),
             #[cfg(any(test, feature = "test-support"))]
             Self::Stub => "Stub Agent".into(),
@@ -525,19 +483,14 @@ impl Agent {
 
     pub fn icon(&self) -> Option<IconName> {
         match self {
-            Self::NativeAgent => None,
             Self::Custom { .. } => Some(IconName::Sparkle),
             #[cfg(any(test, feature = "test-support"))]
             Self::Stub => None,
         }
     }
 
-    pub fn server(&self, fs: Arc<dyn fs::Fs>, cx: &App) -> Rc<dyn agent_servers::AgentServer> {
+    pub fn server(&self) -> Rc<dyn agent_servers::AgentServer> {
         match self {
-            Self::NativeAgent => Rc::new(agent::NativeAgentServer::new(
-                fs,
-                agent::ThreadStore::global(cx),
-            )),
             Self::Custom { id: name } => {
                 Rc::new(agent_servers::CustomAgentServer::new(name.clone()))
             }
@@ -549,10 +502,6 @@ impl Agent {
 
 /// Content to initialize new external agent with.
 pub enum AgentInitialContent {
-    ThreadSummary {
-        session_id: acp_v2::SessionId,
-        title: Option<SharedString>,
-    },
     ContentBlock {
         blocks: Vec<acp_v2::ContentBlock>,
         auto_submit: bool,
@@ -564,15 +513,6 @@ impl From<ExternalSourcePrompt> for AgentInitialContent {
     fn from(prompt: ExternalSourcePrompt) -> Self {
         Self::FromExternalSource(prompt)
     }
-}
-
-/// Opens the profile management interface for configuring agent tools and settings.
-#[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
-#[action(namespace = agent)]
-#[serde(deny_unknown_fields)]
-pub struct ManageProfiles {
-    #[serde(default)]
-    pub customize_tools: Option<AgentProfileId>,
 }
 
 pub(crate) fn humanize_token_count(count: u64) -> String {
@@ -641,36 +581,24 @@ pub fn init(
     fs: Arc<dyn Fs>,
     language_registry: Arc<LanguageRegistry>,
     is_new_install: bool,
-    is_eval: bool,
     cx: &mut App,
 ) {
-    agent::ThreadStore::init_global(cx);
     prompt_store::init(cx);
 
-    cx.set_global(agent_skills::SkillsUpdatedHook(std::rc::Rc::new(|cx| {
-        let workspaces: Vec<_> = workspace::AppState::global(cx)
-            .workspace_store
-            .read(cx)
-            .workspaces()
-            .cloned()
-            .collect();
-
-        for workspace in workspaces {
-            workspace
-                .update(cx, |workspace, cx| {
-                    if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
-                        panel.update(cx, |panel, cx| panel.refresh_skills(cx));
-                    }
-                })
-                .ok();
+    cx.set_global(agent_skills::SkillsUpdatedHook(std::rc::Rc::new(
+        agent_skills::SkillIndex::refresh,
+    )));
+    cx.observe_new(move |workspace: &mut Workspace, window, cx| {
+        if window.is_some() {
+            agent_skills::SkillIndex::track_project(
+                workspace.project(),
+                workspace.app_state().fs.clone(),
+                cx,
+            );
         }
-    })));
+    })
+    .detach();
 
-    if !is_eval {
-        // Initializing the language model from the user settings messes with the eval, so we only initialize them when
-        // we're not running inside of the eval.
-        init_language_model_settings(cx);
-    }
     agent_panel::init(cx);
     host_threads::init(cx);
     context_server_configuration::init(language_registry, fs.clone(), cx);
@@ -714,7 +642,6 @@ pub fn init(
         );
     })
     .detach();
-    cx.observe_new(ManageProfilesModal::register).detach();
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(
             |workspace: &mut Workspace,
@@ -910,62 +837,10 @@ fn update_command_palette_filter(cx: &mut App) {
     });
 }
 
-fn init_language_model_settings(cx: &mut App) {
-    update_active_language_model_from_settings(cx);
-
-    cx.observe_global::<SettingsStore>(update_active_language_model_from_settings)
-        .detach();
-    cx.subscribe(
-        &LanguageModelRegistry::global(cx),
-        |registry, event: &language_model::Event, cx| match event {
-            language_model::Event::ProviderStateChanged(_)
-            | language_model::Event::AddedProvider(_)
-            | language_model::Event::RemovedProvider(_)
-            | language_model::Event::ProvidersChanged => {
-                registry.update(cx, |registry, cx| registry.refresh_fallback_model(cx));
-                update_active_language_model_from_settings(cx);
-            }
-            _ => {}
-        },
-    )
-    .detach();
-}
-
-fn update_active_language_model_from_settings(cx: &mut App) {
-    let settings = AgentSettings::get_global(cx);
-
-    fn to_selected_model(selection: &LanguageModelSelection) -> language_model::SelectedModel {
-        language_model::SelectedModel {
-            provider: LanguageModelProviderId::from(selection.provider.0.clone()),
-            model: LanguageModelId::from(selection.model.clone()),
-        }
-    }
-
-    let should_use_fallback = SettingsStore::global(cx)
-        .raw_user_settings()
-        .and_then(|user| user.content.agent.as_ref())
-        .and_then(|agent| agent.default_model.as_ref())
-        .is_none();
-
-    let default = settings.default_model.as_ref().map(to_selected_model);
-    let thread_summary = settings
-        .thread_summary_model
-        .as_ref()
-        .map(to_selected_model);
-    let compaction = settings.compaction_model.as_ref().map(to_selected_model);
-
-    LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-        registry.select_default_model(default.as_ref(), cx);
-        registry.select_thread_summary_model(thread_summary.as_ref(), cx);
-        registry.select_compaction_model(compaction.as_ref(), cx);
-        registry.set_should_use_fallback(should_use_fallback);
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_settings::{AgentProfileId, AgentSettings};
+    use agent_settings::AgentSettings;
     use command_palette_hooks::CommandPaletteFilter;
     use db::kvp::KeyValueStore;
     use editor::actions::AcceptEditPrediction;
@@ -974,132 +849,6 @@ mod tests {
     use settings::{
         DockPosition, NotifyWhenAgentWaiting, PlaySoundWhenAgentDone, Settings, SettingsStore,
     };
-
-    #[gpui::test]
-    fn test_removed_saved_hosted_default_and_background_model_recovery(cx: &mut TestAppContext) {
-        use language_model::{
-            LanguageModelProvider, LanguageModelProviderName,
-            fake_provider::FakeLanguageModelProvider,
-        };
-
-        let hosted = Arc::new(FakeLanguageModelProvider::new(
-            LanguageModelProviderId("hosted".into()),
-            LanguageModelProviderName("Hosted".into()),
-        ));
-        let claude = hosted.update_model("fake", |model| {
-            model.id = LanguageModelId("claude-opus-4-6".into());
-            model.name = "Claude Opus 4.6".to_string().into();
-        });
-        let personal = Arc::new(FakeLanguageModelProvider::new(
-            LanguageModelProviderId("personal".into()),
-            LanguageModelProviderName("Personal API key".into()),
-        ));
-        let personal_model = personal.model("personal-model");
-        let selection = |provider: &str, model: &str| LanguageModelSelection {
-            provider: provider.to_string().into(),
-            model: model.to_string(),
-            enable_thinking: false,
-            effort: None,
-            speed: None,
-        };
-        cx.update(|cx| {
-            let store = SettingsStore::test(cx);
-            cx.set_global(store);
-            AgentSettings::register(cx);
-            language_model::init(cx);
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(hosted.clone(), cx);
-                registry.register_provider(personal.clone(), cx);
-            });
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("hosted", "claude-opus-4-6"));
-                });
-            });
-            init_language_model_settings(cx);
-            let registry = LanguageModelRegistry::read_global(cx);
-            assert_eq!(registry.default_model().unwrap().id(), claude.id());
-            assert_eq!(registry.default_fast_model(cx).unwrap().id(), claude.id());
-        });
-        cx.run_until_parked();
-
-        let luna_only = Arc::new(FakeLanguageModelProvider::new(
-            LanguageModelProviderId("hosted".into()),
-            LanguageModelProviderName("Hosted".into()),
-        ));
-        let luna = luna_only.update_model("fake", |model| {
-            model.id = LanguageModelId("gpt-6-luna".into());
-            model.name = "GPT-6 Luna".to_string().into();
-        });
-        cx.update(|cx| {
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(luna_only.clone(), cx);
-            });
-        });
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let registry = LanguageModelRegistry::read_global(cx);
-            assert!(luna_only.default_fast_model(cx).is_some());
-            assert!(registry.default_model().is_none());
-            assert!(registry.default_fast_model(cx).is_none());
-            assert!(registry.thread_summary_model(cx).is_none());
-            assert_eq!(
-                AgentSettings::get_global(cx)
-                    .default_model
-                    .as_ref()
-                    .unwrap()
-                    .model,
-                "claude-opus-4-6",
-                "catalog updates must not rewrite saved preferences"
-            );
-            assert!(registry.provider_for_model(&personal_model).is_ok());
-        });
-
-        // Explicitly changing the saved default restores background selection.
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("hosted", "gpt-6-luna"));
-                    agent.thread_summary_model = Some(selection("hosted", "claude-opus-4-6"));
-                });
-            });
-        });
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let registry = LanguageModelRegistry::read_global(cx);
-            assert_eq!(registry.default_model().unwrap().id(), luna.id());
-            assert_eq!(registry.default_fast_model(cx).unwrap().id(), luna.id());
-            assert_eq!(registry.thread_summary_model(cx).unwrap().id(), luna.id());
-        });
-
-        // A personal default and explicit background override remain independent.
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("personal", "personal-model"));
-                    agent.thread_summary_model = Some(selection("personal", "personal-model"));
-                });
-            });
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(luna_only, cx);
-            });
-        });
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let registry = LanguageModelRegistry::read_global(cx);
-            assert_eq!(
-                registry.default_model().unwrap().provider_id(),
-                personal.id()
-            );
-            assert_eq!(
-                registry.thread_summary_model(cx).unwrap().provider_id(),
-                personal.id()
-            );
-        });
-    }
 
     #[gpui::test]
     fn test_agent_command_palette_visibility(cx: &mut TestAppContext) {
@@ -1121,33 +870,18 @@ mod tests {
             default_width: px(300.),
             default_height: px(600.),
             max_content_width: Some(px(850.)),
-            default_model: None,
-            subagent_model: None,
-            thread_summary_model: None,
-            compaction_model: None,
-            favorite_models: vec![],
-            default_profile: AgentProfileId::default(),
-            profiles: Default::default(),
             notify_when_agent_waiting: NotifyWhenAgentWaiting::default(),
             play_sound_when_agent_done: PlaySoundWhenAgentDone::Never,
             prevent_idle_sleep: true,
             single_file_review: false,
-            model_parameters: vec![],
-            auto_compact: agent_settings::AutoCompactSettings {
-                enabled: false,
-                threshold: agent_settings::AutoCompactThreshold::DEFAULT,
-            },
             expand_edit_card: true,
             expand_terminal_card: true,
             terminal_init_command: None,
             cancel_generation_on_terminal_stop: true,
             use_modifier_to_send: true,
             message_editor_min_lines: 1,
-            tool_permissions: Default::default(),
-            sandbox_permissions: Default::default(),
             show_turn_stats: false,
             show_merge_conflict_indicator: true,
-            auto_generate_thread_titles: true,
             max_idle_retained_threads: 5,
             threads_sidebar: agent_settings::ThreadsSidebarSettings {
                 auto_open: true,
@@ -1156,7 +890,6 @@ mod tests {
                 worktree_label: settings::AgentThreadWorktreeLabel::Both,
             },
             thinking_display: Default::default(),
-            terminal_output_limit_bytes: agent_settings::DEFAULT_TERMINAL_OUTPUT_LIMIT_BYTES,
         };
 
         cx.update(|cx| {
@@ -1185,10 +918,6 @@ mod tests {
             assert!(
                 !filter.is_hidden(&zed_actions::assistant::CreateSkillFromUrl),
                 "CreateSkillFromUrl should be visible by default"
-            );
-            assert!(
-                !filter.is_hidden(&zed_actions::assistant::OpenGlobalAgentsMdRules),
-                "OpenGlobalAgentsMdRules should be visible by default"
             );
             assert!(
                 !filter.is_hidden(&zed_actions::assistant::OpenProjectAgentsMdRules),
@@ -1220,10 +949,6 @@ mod tests {
             assert!(
                 filter.is_hidden(&NewTerminalThread),
                 "NewTerminalThread should be hidden when agent is disabled"
-            );
-            assert!(
-                filter.is_hidden(&zed_actions::assistant::OpenGlobalAgentsMdRules),
-                "OpenGlobalAgentsMdRules should be hidden when agent is disabled"
             );
             assert!(
                 filter.is_hidden(&zed_actions::assistant::OpenProjectAgentsMdRules),
@@ -1397,10 +1122,6 @@ mod tests {
     #[test]
     fn test_deserialize_external_agent_variants() {
         assert_eq!(
-            serde_json::from_str::<Agent>(r#""NativeAgent""#).unwrap(),
-            Agent::NativeAgent,
-        );
-        assert_eq!(
             serde_json::from_str::<Agent>(r#"{"Custom":{"name":"my-agent"}}"#).unwrap(),
             Agent::Custom {
                 id: "my-agent".into(),
@@ -1419,10 +1140,6 @@ mod tests {
         )
         .expect("should deserialize legacy custom agent payload");
         assert_eq!(action.agent, AgentId::from("gemini"));
-
-        let action = serde_json::from_str::<NewExternalAgentThread>(r#"{"agent":"NativeAgent"}"#)
-            .expect("should deserialize legacy native agent payload");
-        assert_eq!(action.agent, Agent::NativeAgent.id());
 
         assert!(serde_json::from_str::<NewExternalAgentThread>(r#"{}"#).is_err());
     }

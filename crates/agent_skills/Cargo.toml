@@ -20,6 +20,7 @@ const_format.workspace = true
 fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
+log.workspace = true
 paths.workspace = true
 project.workspace = true
 proto.workspace = true
@@ -32,4 +33,6 @@ util.workspace = true
 [dev-dependencies]
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
+settings = { workspace = true, features = ["test-support"] }

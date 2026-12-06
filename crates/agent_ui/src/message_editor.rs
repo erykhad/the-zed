@@ -1,4 +1,3 @@
-use crate::DEFAULT_THREAD_TITLE;
 use crate::SendImmediately;
 use crate::{
     ChatWithFollow,
@@ -10,7 +9,6 @@ use crate::{
     mention_set::{Mention, MentionImage, MentionSet, insert_crease_for_mention},
 };
 use acp_thread::{AgentDescriptionFormat, MentionUri};
-use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::{Result, anyhow};
 use base64::Engine as _;
@@ -105,12 +103,9 @@ impl SessionCapabilities {
         !self.available_commands.is_empty() || !self.available_skills.is_empty()
     }
 
-    fn supported_modes(&self, has_thread_store: bool) -> Vec<PromptContextType> {
+    fn supported_modes(&self) -> Vec<PromptContextType> {
         let mut supported = vec![PromptContextType::File, PromptContextType::Symbol];
         if self.supports_embedded_context() {
-            if has_thread_store {
-                supported.push(PromptContextType::Thread);
-            }
             supported.extend(&[
                 PromptContextType::Diagnostics,
                 PromptContextType::Fetch,
@@ -167,7 +162,6 @@ pub type SharedSessionCapabilities = Arc<RwLock<SessionCapabilities>>;
 
 struct MessageEditorCompletionDelegate {
     session_capabilities: SharedSessionCapabilities,
-    has_thread_store: bool,
     message_editor: WeakEntity<MessageEditor>,
 }
 
@@ -177,9 +171,7 @@ impl PromptCompletionProviderDelegate for MessageEditorCompletionDelegate {
     }
 
     fn supported_modes(&self, _cx: &App) -> Vec<PromptContextType> {
-        self.session_capabilities
-            .read()
-            .supported_modes(self.has_thread_store)
+        self.session_capabilities.read().supported_modes()
     }
 
     fn available_commands(&self, _cx: &App) -> Vec<AvailableCommand> {
@@ -215,7 +207,6 @@ pub struct MessageEditor {
     workspace: WeakEntity<Workspace>,
     session_capabilities: SharedSessionCapabilities,
     agent_id: AgentId,
-    thread_store: Option<Entity<ThreadStore>>,
     _subscriptions: Vec<Subscription>,
     _parse_slash_command_task: Task<()>,
 }
@@ -235,8 +226,7 @@ pub enum MessageEditorEvent {
     LostFocus,
     Edited,
     /// Emitted when the user opens slash-command autocomplete in this
-    /// editor. Used by `ThreadView` to fire the global-skills scan
-    /// trigger; see `NativeAgent::ensure_skills_scan_started`.
+    /// editor.
     SlashAutocompleteOpened,
     InputAttempted {
         attempt: InputAttempt,
@@ -477,7 +467,6 @@ impl MessageEditor {
     pub fn new(
         workspace: WeakEntity<Workspace>,
         project: WeakEntity<Project>,
-        thread_store: Option<Entity<ThreadStore>>,
         session_capabilities: SharedSessionCapabilities,
         agent_id: AgentId,
         placeholder: &str,
@@ -531,11 +520,10 @@ impl MessageEditor {
 
             editor
         });
-        let mention_set = cx.new(|_cx| MentionSet::new(project, thread_store.clone()));
+        let mention_set = cx.new(|_cx| MentionSet::new(project));
         let completion_provider = Rc::new(PromptCompletionProvider::new(
             MessageEditorCompletionDelegate {
                 session_capabilities: session_capabilities.clone(),
-                has_thread_store: thread_store.is_some(),
                 message_editor: cx.weak_entity(),
             },
             editor.downgrade(),
@@ -632,7 +620,6 @@ impl MessageEditor {
             workspace,
             session_capabilities,
             agent_id,
-            thread_store,
             _subscriptions: subscriptions,
             _parse_slash_command_task: Task::ready(()),
         }
@@ -690,58 +677,6 @@ impl MessageEditor {
                 resolve_state: project::ResolveState::Resolved,
             },
         ))
-    }
-
-    pub fn insert_thread_summary(
-        &mut self,
-        session_id: acp_v2::SessionId,
-        title: Option<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.thread_store.is_none() {
-            return;
-        }
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
-        let thread_title = title
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| SharedString::new_static(DEFAULT_THREAD_TITLE));
-        let uri = MentionUri::Thread {
-            id: session_id,
-            name: thread_title.to_string(),
-        };
-        let content = format!("{}\n", uri.as_link());
-
-        let content_len = content.len() - 1;
-
-        let start = self.editor.update(cx, |editor, cx| {
-            editor.set_text(content, window, cx);
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            snapshot
-                .anchor_to_buffer_anchor(snapshot.anchor_before(Point::zero()))
-                .unwrap()
-                .0
-        });
-
-        let supports_images = self.session_capabilities.read().supports_images();
-
-        self.mention_set
-            .update(cx, |mention_set, cx| {
-                mention_set.confirm_mention_completion(
-                    thread_title,
-                    start,
-                    content_len,
-                    uri,
-                    supports_images,
-                    self.editor.clone(),
-                    &workspace,
-                    window,
-                    cx,
-                )
-            })
-            .detach();
     }
 
     pub(crate) fn editor(&self) -> &Entity<Editor> {
@@ -2306,7 +2241,6 @@ mod tests {
     use std::{ops::Range, path::Path, path::PathBuf, sync::Arc};
 
     use acp_thread::{AgentDescriptionFormat, MentionUri, outline};
-    use agent::ThreadStore;
     use agent_client_protocol::v2::schema as acp_v2;
     use base64::Engine as _;
     use editor::{
@@ -2320,7 +2254,6 @@ mod tests {
         AppContext, ClipboardEntry, ClipboardItem, Entity, EventEmitter, ExternalPaths,
         FocusHandle, Focusable, Task, TestAppContext, VisualContext, VisualTestContext,
     };
-    use language_model::LanguageModelRegistry;
     use lsp::{CompletionContext, CompletionTriggerKind};
     use parking_lot::RwLock;
     use project::{AgentId, CompletionIntent, Project, ProjectPath};
@@ -2676,14 +2609,11 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = None;
-
         let message_editor = cx.update(|window, cx| {
             cx.new(|cx| {
                 MessageEditor::new(
                     workspace.downgrade(),
                     project.downgrade(),
-                    thread_store.clone(),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -2768,7 +2698,6 @@ mod tests {
         .await;
 
         let project = Project::test(fs.clone(), ["/test".as_ref()], cx).await;
-        let thread_store = None;
         let session_capabilities = Arc::new(RwLock::new(SessionCapabilities::from_acp_commands(
             acp_v2::PromptCapabilities::default(),
             vec![],
@@ -2783,7 +2712,6 @@ mod tests {
                 MessageEditor::new(
                     workspace_handle.clone(),
                     project.downgrade(),
-                    thread_store.clone(),
                     session_capabilities.clone(),
                     "Claude Agent".into(),
                     "Test",
@@ -2929,7 +2857,6 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window.into(), cx);
 
-        let thread_store = None;
         let session_capabilities = Arc::new(RwLock::new(SessionCapabilities::from_acp_commands(
             acp_v2::PromptCapabilities::default(),
             vec![
@@ -2953,7 +2880,6 @@ mod tests {
                 MessageEditor::new(
                     workspace_handle,
                     project.downgrade(),
-                    thread_store.clone(),
                     session_capabilities.clone(),
                     "Test Agent".into(),
                     "Test",
@@ -3083,11 +3009,7 @@ mod tests {
     }
 
     /// Opening slash-command autocomplete must emit
-    /// [`MessageEditorEvent::SlashAutocompleteOpened`]. `ThreadView`
-    /// subscribes to that event to fire the global-skills scan trigger
-    /// (see `NativeAgent::ensure_skills_scan_started`); without the
-    /// event the trigger never runs and lazily-discovered skills never
-    /// appear in autocomplete.
+    /// [`MessageEditorEvent::SlashAutocompleteOpened`].
     #[gpui::test]
     async fn test_slash_autocomplete_emits_opened_event(cx: &mut TestAppContext) {
         init_test(cx);
@@ -3128,7 +3050,6 @@ mod tests {
                 MessageEditor::new(
                     workspace_handle,
                     project.downgrade(),
-                    None,
                     session_capabilities.clone(),
                     "Test Agent".into(),
                     "Test",
@@ -3264,7 +3185,6 @@ mod tests {
             opened_editors.push(buffer);
         }
 
-        let thread_store = cx.new(|cx| ThreadStore::new(cx));
         let session_capabilities = Arc::new(RwLock::new(SessionCapabilities::from_acp_commands(
             acp_v2::PromptCapabilities::default(),
             vec![],
@@ -3276,7 +3196,6 @@ mod tests {
                 MessageEditor::new(
                     workspace_handle,
                     project.downgrade(),
-                    Some(thread_store),
                     session_capabilities.clone(),
                     "Test Agent".into(),
                     "Test",
@@ -3353,7 +3272,6 @@ mod tests {
                     format!("five.txt b{slash}"),
                     "Files & Directories".into(),
                     "Symbols".into(),
-                    "Threads".into(),
                     "Fetch".into()
                 ]
             );
@@ -3761,14 +3679,11 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = Some(cx.new(|cx| ThreadStore::new(cx)));
-
         let message_editor = cx.update(|window, cx| {
             cx.new(|cx| {
                 let editor = MessageEditor::new(
                     workspace.downgrade(),
                     project.downgrade(),
-                    thread_store.clone(),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -3846,130 +3761,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_insert_thread_summary(cx: &mut TestAppContext) {
-        init_test(cx);
-        cx.update(LanguageModelRegistry::test);
-
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree("/project", json!({"file": ""})).await;
-        let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
-
-        let (multi_workspace, cx) =
-            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-
-        let thread_store = Some(cx.new(|cx| ThreadStore::new(cx)));
-
-        let session_id = acp_v2::SessionId::new("thread-123");
-        let title = Some("Previous Conversation".into());
-
-        let message_editor = cx.update(|window, cx| {
-            cx.new(|cx| {
-                let mut editor = MessageEditor::new(
-                    workspace.downgrade(),
-                    project.downgrade(),
-                    thread_store.clone(),
-                    Default::default(),
-                    "Test Agent".into(),
-                    "Test",
-                    EditorMode::AutoHeight {
-                        min_lines: 1,
-                        max_lines: None,
-                    },
-                    window,
-                    cx,
-                );
-                editor.insert_thread_summary(session_id.clone(), title.clone(), window, cx);
-                editor
-            })
-        });
-
-        // Construct expected values for verification
-        let expected_uri = MentionUri::Thread {
-            id: session_id.clone(),
-            name: title.as_ref().unwrap().to_string(),
-        };
-        let expected_title = title.as_ref().unwrap();
-        let expected_link = format!("[@{}]({})", expected_title, expected_uri.to_uri());
-
-        message_editor.read_with(cx, |editor, cx| {
-            let text = editor.text(cx);
-
-            assert!(
-                text.contains(&expected_link),
-                "Expected editor text to contain thread mention link.\nExpected substring: {}\nActual text: {}",
-                expected_link,
-                text
-            );
-
-            let mentions = editor.mention_set().read(cx).mentions();
-            assert_eq!(
-                mentions.len(),
-                1,
-                "Expected exactly one mention after inserting thread summary"
-            );
-
-            assert!(
-                mentions.contains(&expected_uri),
-                "Expected mentions to contain the thread URI"
-            );
-        });
-    }
-
-    #[gpui::test]
-    async fn test_insert_thread_summary_skipped_for_external_agents(cx: &mut TestAppContext) {
-        init_test(cx);
-        cx.update(LanguageModelRegistry::test);
-
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree("/project", json!({"file": ""})).await;
-        let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
-
-        let (multi_workspace, cx) =
-            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-
-        let thread_store = None;
-
-        let message_editor = cx.update(|window, cx| {
-            cx.new(|cx| {
-                let mut editor = MessageEditor::new(
-                    workspace.downgrade(),
-                    project.downgrade(),
-                    thread_store.clone(),
-                    Default::default(),
-                    "Test Agent".into(),
-                    "Test",
-                    EditorMode::AutoHeight {
-                        min_lines: 1,
-                        max_lines: None,
-                    },
-                    window,
-                    cx,
-                );
-                editor.insert_thread_summary(
-                    acp_v2::SessionId::new("thread-123"),
-                    Some("Previous Conversation".into()),
-                    window,
-                    cx,
-                );
-                editor
-            })
-        });
-
-        message_editor.read_with(cx, |editor, cx| {
-            assert!(
-                editor.text(cx).is_empty(),
-                "Expected thread summary to be skipped for external agents"
-            );
-            assert!(
-                editor.mention_set().read(cx).mentions().is_empty(),
-                "Expected no mentions when thread summary is skipped"
-            );
-        });
-    }
-
-    #[gpui::test]
     async fn test_thread_mode_hidden_when_disabled(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -3981,14 +3772,11 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = None;
-
         let message_editor = cx.update(|window, cx| {
             cx.new(|cx| {
                 MessageEditor::new(
                     workspace.downgrade(),
                     project.downgrade(),
-                    thread_store.clone(),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -4016,68 +3804,12 @@ mod tests {
                 .read(&app)
                 .session_capabilities
                 .read()
-                .supported_modes(false)
+                .supported_modes()
         };
 
         assert!(
             !supported_modes.contains(&PromptContextType::Thread),
             "Expected thread mode to be hidden when thread mentions are disabled"
-        );
-    }
-
-    #[gpui::test]
-    async fn test_thread_mode_visible_when_enabled(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree("/project", json!({"file": ""})).await;
-        let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
-
-        let (multi_workspace, cx) =
-            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-
-        let thread_store = Some(cx.new(|cx| ThreadStore::new(cx)));
-
-        let message_editor = cx.update(|window, cx| {
-            cx.new(|cx| {
-                MessageEditor::new(
-                    workspace.downgrade(),
-                    project.downgrade(),
-                    thread_store.clone(),
-                    Default::default(),
-                    "Test Agent".into(),
-                    "Test",
-                    EditorMode::AutoHeight {
-                        min_lines: 1,
-                        max_lines: None,
-                    },
-                    window,
-                    cx,
-                )
-            })
-        });
-
-        message_editor.update(cx, |editor, _cx| {
-            editor.session_capabilities.write().set_prompt_capabilities(
-                acp_v2::PromptCapabilities::new()
-                    .embedded_context(acp_v2::PromptEmbeddedContextCapabilities::new()),
-            );
-        });
-
-        let supported_modes = {
-            let app = cx.app.borrow();
-            let _ = &app;
-            message_editor
-                .read(&app)
-                .session_capabilities
-                .read()
-                .supported_modes(true)
-        };
-
-        assert!(
-            supported_modes.contains(&PromptContextType::Thread),
-            "Expected thread mode to be visible when enabled"
         );
     }
 
@@ -4094,14 +3826,11 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = Some(cx.new(|cx| ThreadStore::new(cx)));
-
         let message_editor = cx.update(|window, cx| {
             cx.new(|cx| {
                 MessageEditor::new(
                     workspace.downgrade(),
                     project.downgrade(),
-                    thread_store.clone(),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -4154,15 +3883,12 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        let thread_store = Some(cx.new(|cx| ThreadStore::new(cx)));
-
         let (message_editor, editor) = workspace.update_in(cx, |workspace, window, cx| {
             let workspace_handle = cx.weak_entity();
             let message_editor = cx.new(|cx| {
                 MessageEditor::new(
                     workspace_handle,
                     project.downgrade(),
-                    thread_store.clone(),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -4313,8 +4039,6 @@ mod tests {
             });
         });
 
-        let thread_store = Some(cx.new(|cx| ThreadStore::new(cx)));
-
         // Create a new `MessageEditor`. The `EditorMode::full()` has to be used
         // to ensure we have a fixed viewport, so we can eventually actually
         // place the cursor outside of the visible area.
@@ -4324,7 +4048,6 @@ mod tests {
                 MessageEditor::new(
                     workspace_handle,
                     project.downgrade(),
-                    thread_store.clone(),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -4435,15 +4158,12 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window.into(), cx);
 
-        let thread_store = cx.new(|cx| ThreadStore::new(cx));
-
         let (message_editor, editor) = workspace.update_in(&mut cx, |workspace, window, cx| {
             let workspace_handle = cx.weak_entity();
             let message_editor = cx.new(|cx| {
                 MessageEditor::new(
                     workspace_handle,
                     project.downgrade(),
-                    Some(thread_store.clone()),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -4513,15 +4233,12 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window.into(), cx);
 
-        let thread_store = cx.new(|cx| ThreadStore::new(cx));
-
         let (message_editor, editor) = workspace.update_in(&mut cx, |workspace, window, cx| {
             let workspace_handle = cx.weak_entity();
             let message_editor = cx.new(|cx| {
                 MessageEditor::new(
                     workspace_handle,
                     project.downgrade(),
-                    Some(thread_store),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -4693,12 +4410,10 @@ mod tests {
 
         let target_message_editor = workspace.update_in(&mut cx, |workspace, window, cx| {
             let workspace_handle = cx.weak_entity();
-            let thread_store = cx.new(|cx| ThreadStore::new(cx));
             let message_editor = cx.new(|cx| {
                 MessageEditor::new(
                     workspace_handle,
                     project.downgrade(),
-                    Some(thread_store),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -5100,15 +4815,12 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window.into(), cx);
 
-        let thread_store = cx.new(|cx| ThreadStore::new(cx));
-
         let (_message_editor, editor) = workspace.update_in(&mut cx, |workspace, window, cx| {
             let workspace_handle = cx.weak_entity();
             let message_editor = cx.new(|cx| {
                 MessageEditor::new(
                     workspace_handle,
                     project.downgrade(),
-                    Some(thread_store),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -5614,15 +5326,12 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window.into(), cx);
 
-        let thread_store = cx.new(|cx| ThreadStore::new(cx));
-
         let (message_editor, editor) = workspace.update_in(&mut cx, |workspace, window, cx| {
             let workspace_handle = cx.weak_entity();
             let message_editor = cx.new(|cx| {
                 MessageEditor::new(
                     workspace_handle,
                     project.downgrade(),
-                    Some(thread_store),
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -5744,7 +5453,6 @@ mod tests {
                 MessageEditor::new(
                     workspace.downgrade(),
                     project.downgrade(),
-                    None,
                     Default::default(),
                     "Test Agent".into(),
                     "Test",
@@ -6002,7 +5710,6 @@ mod tests {
                 MessageEditor::new(
                     workspace.downgrade(),
                     project.downgrade(),
-                    None,
                     Default::default(),
                     "Test Agent".into(),
                     "Test",

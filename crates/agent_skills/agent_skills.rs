@@ -1,5 +1,6 @@
 mod global_skill_paths;
 mod remote_global_skills;
+mod skill_index;
 
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
@@ -241,7 +242,7 @@ impl SkillSource {
     }
 }
 
-/// App-wide index of loaded skills, published by NativeAgent and read
+/// App-wide index of loaded skills, kept by `SkillIndex::track_project` and read
 /// by any UI that needs to display the skill list (e.g. Settings UI).
 #[derive(Default)]
 pub struct SkillIndex {
@@ -273,34 +274,6 @@ pub struct SkillMetadata {
     pub description: String,
     #[serde(default, rename = "disable-model-invocation")]
     pub disable_model_invocation: bool,
-}
-
-/// Minimal skill info for system prompt.
-///
-/// `Serialize` is required for handlebars rendering of the system prompt
-/// template (see `ProjectContext` in `prompt_store`). `PartialEq, Eq` lets
-/// the agent compare freshly-built `ProjectContext`s and skip pushing an
-/// unchanged value through the project_context entity (which would
-/// otherwise look like a system-prompt change to the model and invalidate
-/// the API's prompt cache).
-#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
-pub struct SkillSummary {
-    pub name: String,
-    pub description: String,
-    /// Absolute path to the SKILL.md file, so the model can resolve
-    /// references relative to the skill's directory when reading bundled
-    /// resources.
-    pub location: String,
-}
-
-impl From<&Skill> for SkillSummary {
-    fn from(skill: &Skill) -> Self {
-        Self {
-            name: skill.name.clone(),
-            description: skill.description.clone(),
-            location: skill.skill_file_path.to_string_lossy().into_owned(),
-        }
-    }
 }
 
 /// Error that occurred while loading a skill
@@ -2063,25 +2036,6 @@ description: A skill with no body content
         .await;
 
         assert!(results.is_empty());
-    }
-
-    #[test]
-    fn test_skill_summary_from_skill() {
-        let skill = Skill {
-            name: "test-skill".to_string(),
-            description: "A test description".to_string(),
-            source: SkillSource::Global,
-            directory_path: PathBuf::from("/skills/test-skill"),
-            skill_file_path: PathBuf::from("/skills/test-skill/SKILL.md"),
-            load_warnings: Vec::new(),
-            disable_model_invocation: false,
-            embedded_body: None,
-        };
-
-        let summary = SkillSummary::from(&skill);
-        assert_eq!(summary.name, "test-skill");
-        assert_eq!(summary.description, "A test description");
-        assert_eq!(summary.location, "/skills/test-skill/SKILL.md");
     }
 
     #[gpui::test]

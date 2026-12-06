@@ -151,10 +151,6 @@ pub struct OpenSettingsPage {
 /// `OpenSettingsAt` path of the agent skills page in the settings UI.
 pub const AGENT_SKILLS_SETTINGS_PATH: &str = "agent.skills";
 
-/// `OpenSettingsAt` path of the agent sandbox permissions page in the settings
-/// UI.
-pub const AGENT_SANDBOX_SETTINGS_PATH: &str = "agent.sandbox_permissions";
-
 /// `OpenSettingsAt` path of the Paired Devices page in the settings UI.
 pub const PAIRED_DEVICES_SETTINGS_PATH: &str = "paired_devices";
 
@@ -655,9 +651,6 @@ pub mod assistant {
             OpenSkillCreator,
             /// Opens the skill creator window to import a skill from a GitHub URL.
             CreateSkillFromUrl,
-            /// Opens the user-global AGENTS.md rules file.
-            #[action(name = "OpenGlobalAGENTS.mdRules")]
-            OpenGlobalAgentsMdRules,
             /// Opens the project AGENTS.md rules file.
             #[action(name = "OpenProjectAGENTS.mdRules")]
             OpenProjectAgentsMdRules,
