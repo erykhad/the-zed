@@ -242,83 +242,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent"
-version = "0.1.0"
-dependencies = [
- "acp_thread",
- "action_log",
- "agent-client-protocol",
- "agent_servers",
- "agent_settings",
- "agent_skills",
- "anyhow",
- "async-channel 2.5.0",
- "async-io",
- "chrono",
- "client",
- "clock",
- "collections",
- "const_format",
- "context_server",
- "ctor",
- "db",
- "dunce",
- "editor",
- "env_logger 0.11.8",
- "fs",
- "futures",
- "git",
- "gpui",
- "gpui_tokio",
- "handlebars",
- "heck 0.5.0",
- "html_to_markdown",
- "http_client",
- "http_proxy",
- "indoc",
- "itertools 0.14.0",
- "language",
- "language_model",
- "log",
- "lsp",
- "parking_lot",
- "paths",
- "pretty_assertions",
- "project",
- "prompt_store",
- "proptest",
- "quick-xml 0.41.0",
- "rand 0.9.4",
- "regex",
- "reqwest_client",
- "sandbox",
- "schemars 1.0.4",
- "serde",
- "serde_json",
- "settings",
- "shell_command_parser",
- "smallvec",
- "sqlez",
- "streaming_diff",
- "strsim",
- "task",
- "tempfile",
- "text",
- "theme",
- "theme_settings",
- "thiserror 2.0.21",
- "ui",
- "unindent",
- "url",
- "util",
- "uuid",
- "watch",
- "zed_env_vars",
- "zlog",
- "zstd",
-]
-
-[[package]]
 name = "agent-client-protocol"
 version = "5.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -408,22 +331,14 @@ name = "agent_settings"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "collections",
- "convert_case 0.11.0",
  "fs",
  "futures",
  "gpui",
- "language_model",
- "log",
  "paths",
  "project",
- "regex",
- "schemars 1.0.4",
- "serde",
  "serde_json",
  "serde_json_lenient",
  "settings",
- "util",
 ]
 
 [[package]]
@@ -437,6 +352,7 @@ dependencies = [
  "fs",
  "futures",
  "gpui",
+ "log",
  "paths",
  "project",
  "proto",
@@ -444,6 +360,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "settings",
  "url",
  "util",
 ]
@@ -454,7 +371,6 @@ version = "0.1.0"
 dependencies = [
  "acp_thread",
  "action_log",
- "agent",
  "agent-client-protocol",
  "agent_servers",
  "agent_settings",
@@ -5620,21 +5536,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "handlebars"
-version = "4.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "faa67bab9ff362228eb3d00bd024a4965d8231bbb7921167f0cfa66c6626b225"
-dependencies = [
- "log",
- "pest",
- "pest_derive",
- "rust-embed",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "harfrust"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7163,7 +7064,6 @@ dependencies = [
 name = "language_model_selector"
 version = "0.1.0"
 dependencies = [
- "agent_settings",
  "collections",
  "fs",
  "fuzzy",
@@ -9334,7 +9234,6 @@ version = "0.1.0"
 dependencies = [
  "acp_thread",
  "action_log",
- "agent",
  "agent-client-protocol",
  "agent_servers",
  "agent_ui",
@@ -9597,49 +9496,6 @@ dependencies = [
  "memmap2",
  "perf-event-data",
  "perf-event-open-sys2",
-]
-
-[[package]]
-name = "pest"
-version = "2.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "989e7521a040efde50c3ab6bbadafbe15ab6dc042686926be59ac35d74607df4"
-dependencies = [
- "memchr",
- "ucd-trie",
-]
-
-[[package]]
-name = "pest_derive"
-version = "2.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "187da9a3030dbafabbbfb20cb323b976dc7b7ce91fcd84f2f74d6e31d378e2de"
-dependencies = [
- "pest",
- "pest_generator",
-]
-
-[[package]]
-name = "pest_generator"
-version = "2.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49b401d98f5757ebe97a26085998d6c0eecec4995cad6ab7fc30ffdf4b052843"
-dependencies = [
- "pest",
- "pest_meta",
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
-name = "pest_meta"
-version = "2.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72f27a2cfee9f9039c4d86faa5af122a0ac3851441a34865b8a043b46be0065a"
-dependencies = [
- "pest",
- "sha2",
 ]
 
 [[package]]
@@ -11660,10 +11516,6 @@ dependencies = [
 name = "remote_server"
 version = "0.1.0"
 dependencies = [
- "acp_thread",
- "action_log",
- "agent",
- "agent-client-protocol",
  "agent_servers",
  "agent_skills",
  "anyhow",
@@ -11691,7 +11543,6 @@ dependencies = [
  "json_schema_store",
  "language",
  "language_extension",
- "language_model",
  "languages",
  "libc",
  "log",
@@ -12704,8 +12555,6 @@ dependencies = [
 name = "settings_ui"
 version = "0.1.0"
 dependencies = [
- "agent",
- "agent_settings",
  "agent_skills",
  "anyhow",
  "audio",
@@ -12829,7 +12678,6 @@ version = "0.1.0"
 dependencies = [
  "acp_thread",
  "action_log",
- "agent",
  "agent-client-protocol",
  "agent_settings",
  "agent_ui",
@@ -17535,7 +17383,6 @@ dependencies = [
  "acp_tools",
  "action_log",
  "activity_indicator",
- "agent",
  "agent-client-protocol",
  "agent_servers",
  "agent_settings",
