@@ -530,7 +530,7 @@ Note that a save will be triggered when an unsaved tab is closed, even if this i
 
 ## Auto Update
 
-- Description: Whether to periodically check for a newer version of Zed. Updates are not downloaded or installed.
+- Description: Whether to download and install updates from this fork's [GitHub releases](https://github.com/erykhad/the-zed/releases). Zed checks when it starts and then every hour. See [Update Zed](../update.md).
 - Setting: `auto_update`
 - Default: `true`
 

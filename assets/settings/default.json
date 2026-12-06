@@ -1522,9 +1522,9 @@
   //
   // Default: false
   "disable_ai": false,
-  // Whether to periodically check for a newer Zed version. Updates are not
-  // downloaded or installed. This setting may be ignored on Linux if installed
-  // through a package manager.
+  // Whether to download and install updates from this fork's GitHub releases.
+  // Zed checks when it starts and then every hour. This setting may be ignored
+  // on Linux if installed through a package manager.
   "auto_update": true,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
