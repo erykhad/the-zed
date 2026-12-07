@@ -1,5 +1,5 @@
 use crate::{
-    Event, ExtensionIndex, ExtensionIndexEntry, ExtensionIndexLanguageEntry,
+    Event, ExtensionIndex, ExtensionIndexEntry, ExtensionIndexLanguageEntry, ExtensionOperation,
     ExtensionIndexThemeEntry, ExtensionManifest, ExtensionStore, GrammarManifestEntry,
     MAX_REMOTE_SYNC_ATTEMPTS, MAX_REMOTE_SYNC_RETRY_DELAY, RELOAD_DEBOUNCE_DURATION,
     REMOTE_SYNC_TIMEOUT, SchemaVersion,
@@ -1279,6 +1279,109 @@ async fn test_extension_store_with_test_extension(cx: &mut TestAppContext) {
         .unwrap()
         .is_none()
     );
+}
+
+#[gpui::test]
+async fn test_install_unpacks_through_store_fs(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/the-extension-dir", json!({ "installed": {} }))
+        .await;
+    let store = store_serving_extension_archive(fs.clone(), cx).await;
+
+    install_test_extension(&store, cx).await.unwrap();
+
+    assert!(
+        fs.is_file(Path::new(
+            "/the-extension-dir/installed/test-extension/extension.json"
+        ))
+        .await
+    );
+    assert_eq!(staging_dir_entries(&fs).await, Vec::<PathBuf>::new());
+}
+
+#[gpui::test]
+async fn test_failed_install_cleans_up_staging_dir(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/the-extension-dir", json!({ "installed": {} }))
+        .await;
+    fs.set_remove_dir_error(
+        "/the-extension-dir/installed/test-extension",
+        "simulated install failure".into(),
+    );
+    let store = store_serving_extension_archive(fs.clone(), cx).await;
+
+    assert!(install_test_extension(&store, cx).await.is_err());
+
+    assert_eq!(staging_dir_entries(&fs).await, Vec::<PathBuf>::new());
+    store.read_with(cx, |store, _| {
+        assert!(store.outstanding_operations().is_empty());
+    });
+}
+
+async fn store_serving_extension_archive(
+    fs: Arc<FakeFs>,
+    cx: &mut TestAppContext,
+) -> Entity<ExtensionStore> {
+    let manifest = r#"{"id": "test-extension", "name": "Test Extension", "version": "1.0.0"}"#;
+    let mut tar_bytes = Vec::new();
+    let mut archive = async_tar::Builder::new(&mut tar_bytes);
+    let mut header = async_tar::Header::new_gnu();
+    header.set_size(manifest.len() as u64);
+    archive
+        .append_data(&mut header, "extension.json", manifest.as_bytes())
+        .await
+        .unwrap();
+    archive.into_inner().await.unwrap();
+    let mut gzipped_bytes = Vec::new();
+    GzipEncoder::new(BufReader::new(tar_bytes.as_slice()))
+        .read_to_end(&mut gzipped_bytes)
+        .await
+        .unwrap();
+
+    let http_client = FakeHttpClient::create(move |_| {
+        let gzipped_bytes = gzipped_bytes.clone();
+        async move { Ok(Response::new(gzipped_bytes.into())) }
+    });
+    let proxy = Arc::new(ExtensionHostProxy::new());
+    cx.new(|cx| {
+        ExtensionStore::new(
+            PathBuf::from("/the-extension-dir"),
+            None,
+            proxy,
+            fs,
+            http_client.clone(),
+            http_client,
+            NodeRuntime::unavailable(),
+            cx,
+        )
+    })
+}
+
+async fn install_test_extension(
+    store: &Entity<ExtensionStore>,
+    cx: &mut TestAppContext,
+) -> anyhow::Result<()> {
+    store
+        .update(cx, |store, cx| {
+            store.install_or_upgrade_extension_at_endpoint(
+                "test-extension".into(),
+                "https://example.com/test-extension.tar.gz".parse().unwrap(),
+                ExtensionOperation::Install,
+                cx,
+            )
+        })
+        .await
+}
+
+async fn staging_dir_entries(fs: &FakeFs) -> Vec<PathBuf> {
+    fs.read_dir(Path::new("/the-extension-dir/staging"))
+        .await
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .collect()
+        .await
 }
 
 fn init_test(cx: &mut TestAppContext) {

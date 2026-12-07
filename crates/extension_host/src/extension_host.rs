@@ -863,6 +863,9 @@ impl ExtensionStore {
     ) -> Task<Result<()>> {
         let extension_dir = self.installed_dir.join(extension_id.as_ref());
         let staging_dir = self.staging_dir.clone();
+        // Staged through `fs` rather than `tempfile`, so a fake filesystem
+        // keeps the whole install off the real disk.
+        let temp_dir = staging_dir.join(format!("{extension_id}-{}", std::process::id()));
         let http_client = self.http_client.clone();
         let fs = self.fs.clone();
 
@@ -907,7 +910,7 @@ impl ExtensionStore {
                 }
 
                 let decompressed_bytes = GzipDecoder::new(BufReader::new(tar_gz_bytes.as_slice()));
-                let archive = Archive::new(decompressed_bytes);
+                futures::pin_mut!(decompressed_bytes);
 
                 let remove_dir = || {
                     fs.remove_dir(
@@ -919,29 +922,49 @@ impl ExtensionStore {
                     )
                 };
 
-                let temp_dir = fs
-                    .create_dir(&staging_dir)
-                    .await
-                    .and_then(|()| tempfile::tempdir_in(&staging_dir).map_err(Into::into));
+                let remove_temp_dir = || {
+                    fs.remove_dir(
+                        &temp_dir,
+                        RemoveOptions {
+                            recursive: true,
+                            ignore_if_not_exists: true,
+                        },
+                    )
+                };
+                let staged = async {
+                    fs.create_dir(&staging_dir).await?;
+                    remove_temp_dir().await?;
+                    fs.create_dir(&temp_dir).await
+                }
+                .await;
 
-                match temp_dir {
-                    Ok(temp_dir) => {
-                        archive.unpack(temp_dir.path()).await?;
-                        remove_dir().await?;
-                        fs.rename(
-                            temp_dir.path(),
-                            &extension_dir,
-                            RenameOptions {
-                                overwrite: true,
-                                ignore_if_exists: true,
-                                create_parents: true,
-                            },
-                        )
-                        .await
+                match staged {
+                    Ok(()) => {
+                        let result = async {
+                            fs.extract_tar_file(&temp_dir, Archive::new(decompressed_bytes))
+                                .await?;
+                            remove_dir().await?;
+                            fs.rename(
+                                &temp_dir,
+                                &extension_dir,
+                                RenameOptions {
+                                    overwrite: true,
+                                    ignore_if_exists: true,
+                                    create_parents: true,
+                                },
+                            )
+                            .await
+                        }
+                        .await;
+                        if result.is_err() {
+                            remove_temp_dir().await.log_err();
+                        }
+                        result
                     }
                     Err(_) => {
                         remove_dir().await?;
-                        archive.unpack(extension_dir).await.map_err(Into::into)
+                        fs.extract_tar_file(&extension_dir, Archive::new(decompressed_bytes))
+                            .await
                     }
                 }
             })
