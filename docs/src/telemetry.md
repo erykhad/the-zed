@@ -23,7 +23,7 @@ These are all the requests Zed itself makes over the network:
   `cdn.agentclientprotocol.com` when you open the registry, and at most once an
   hour when an agent installed from it starts. Installing or updating an agent
   downloads it from the address the registry lists, or through npm.
-- **External agents and Terminal Threads.** They run as their own processes
+- **Agents and Terminal Threads.** They run as their own processes
   and send their own requests, under their own terms. See
   [AI Privacy](./ai/privacy-and-security.md).
 - **MCP servers.** Zed connects to the remote MCP servers you add, and to their

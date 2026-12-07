@@ -8213,7 +8213,7 @@ fn ai_page(cx: &App) -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SubPageLink(SubPageLink {
-                title: "External Agents".into(),
+                title: "Agents".into(),
                 r#type: Default::default(),
                 json_path: Some("agent_servers"),
                 description: Some(

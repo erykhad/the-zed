@@ -9,7 +9,7 @@ Zed's AI docs are organized around two areas:
 
 | Area     | Use it to choose                  | Examples                                                       |
 | -------- | --------------------------------- | -------------------------------------------------------------- |
-| Agents   | How agentic work runs in Zed      | External Agents, Terminal Threads                              |
+| Agents   | How agentic work runs in Zed      | Agents, Terminal Threads                              |
 | Features | Which AI workflow you want to use | Agentic editing, edit prediction, Git assistance               |
 
 Start with [AI Quick Start](./quick-start.md) if you know what you want to do. Use [AI by Company](./by-company.md) if you know the company, agent, or CLI you want to use.
@@ -18,7 +18,7 @@ Start with [AI Quick Start](./quick-start.md) if you know what you want to do. U
 
 Agent paths decide how agentic work runs in Zed.
 
-- [External Agents](./external-agents.md): ACP-integrated agents that run through their own process and configuration.
+- [Agents](./external-agents.md): ACP-integrated agents that run through their own process and configuration.
 - [Terminal Threads](./terminal-threads.md): terminal-backed threads for running an agent CLI or TUI directly in Zed.
 
 The [Threads Sidebar](./parallel-agents.md#threads-sidebar) is where you organize agent work. You can run multiple agent threads and Terminal Threads at once, each using a different agent and working against different projects.

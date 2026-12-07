@@ -738,7 +738,7 @@ mod tests {
         assert_eq!(
             connection.shutdown_calls(),
             1,
-            "Quit should stop the external agent"
+            "Quit should stop the agent"
         );
         assert!(
             !held_thread.is_upgradable(),

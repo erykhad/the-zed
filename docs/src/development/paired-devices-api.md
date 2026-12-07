@@ -291,7 +291,7 @@ A Project on a remote computer that Zed can't reach now has an `unavailable` obj
 }
 ```
 
-The list holds the external agents configured in Zed's settings, by name. The list is the Host's configuration; a remote Project uses the agents configured on its remote computer, so an external agent can be missing there.
+The list holds the agents configured in Zed's settings, by name. The list is the Host's configuration; a remote Project uses the agents configured on its remote computer, so an agent can be missing there.
 
 ### Creating a session
 

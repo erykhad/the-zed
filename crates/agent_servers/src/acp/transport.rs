@@ -104,7 +104,7 @@ pub(super) fn spawn_stdio(
     let stdin = child.stdin.take().context("Failed to take stdin")?;
     let stderr = child.stderr.take().context("Failed to take stderr")?;
     log::debug!(
-        "Spawning external agent server: {:?}, {:?}",
+        "Spawning agent server: {:?}, {:?}",
         path,
         arguments
     );

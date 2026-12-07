@@ -48,7 +48,7 @@ pub(crate) fn render_external_agents_page(
         .pb_16()
         .track_scroll(scroll_handle)
         .overflow_y_scroll()
-        .child(Label::new("External Agents"))
+        .child(Label::new("Agents"))
         .child(
             Label::new("Agents connected through the Agent Client Protocol.")
                 .size(LabelSize::Small)
@@ -115,7 +115,7 @@ fn render_empty_state(cx: &App) -> AnyElement {
         .border_color(cx.theme().colors().border.opacity(0.6))
         .rounded_sm()
         .child(
-            Label::new("No external agents added yet. Click \"Add Agent\" to get started.")
+            Label::new("No agents added yet. Click \"Add Agent\" to get started.")
                 .color(Color::Muted)
                 .size(LabelSize::Small),
         )
@@ -131,7 +131,7 @@ fn render_no_project_state(cx: &App) -> AnyElement {
         .border_color(cx.theme().colors().border.opacity(0.6))
         .rounded_sm()
         .child(
-            Label::new("No active project found. Open a workspace to manage external agents.")
+            Label::new("No active project found. Open a workspace to manage agents.")
                 .color(Color::Muted)
                 .size(LabelSize::Small),
         )
@@ -465,7 +465,7 @@ pub(crate) fn open_custom_agent_form(
     settings_window.custom_agent_form = Some(CustomAgentForm::new(existing, window, cx));
 
     let title = if is_edit {
-        "Configure External Agent"
+        "Configure Agent"
     } else {
         "Add Custom Agent"
     };

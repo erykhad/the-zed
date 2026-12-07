@@ -6779,11 +6779,11 @@ Timeouts are capped at `600` seconds.
 
 ## Agent Servers {#agent-servers}
 
-- Description: [External agents](../ai/external-agents.md) available in the Agent Panel, keyed by agent ID.
+- Description: [Agents](../ai/external-agents.md) available in the Agent Panel, keyed by agent ID.
 - Setting: `agent_servers`
 - Default: `{}`
 
-Adding a custom agent from the **External Agents** page in Agent Settings writes an entry here.
+Adding a custom agent from the **Agents** page in Agent Settings writes an entry here.
 A custom agent runs a command that speaks the Agent Client Protocol (ACP):
 
 ```json [settings]

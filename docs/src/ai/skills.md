@@ -1,13 +1,13 @@
 ---
 title: Agent Skills - Zed
-description: Create, share, and manage reusable agent skill files that external agents load.
+description: Create, share, and manage reusable agent skill files that agents load.
 ---
 
 # Skills {#skills}
 
 Skills are reusable instruction packages that give the agent specialized knowledge for specific tasks: test-driven development workflows, document processing, database integrations, or your team's internal coding standards.
 
-A skill is a folder containing a `SKILL.md` file with metadata and instructions. Zed manages the skill folders in `~/.agents/skills/` and your projects' `.agents/skills/`. External Agents that support [Agent Skills](https://agentskills.io/specification), such as Cursor, load them from there.
+A skill is a folder containing a `SKILL.md` file with metadata and instructions. Zed manages the skill folders in `~/.agents/skills/` and your projects' `.agents/skills/`. Agents that support [Agent Skills](https://agentskills.io/specification), such as Cursor, load them from there.
 
 ## Adding Skills {#adding-skills}
 
@@ -156,7 +156,7 @@ If a global and a project-local skill share the same name, the project-local ski
 
 ## Agent Path Boundaries {#agent-path-boundaries}
 
-Zed doesn't send skills to agents. Each [External Agent](./external-agents.md) or Terminal Thread CLI decides which skill folders it reads, if any. Check the agent's documentation for where it looks.
+Zed doesn't send skills to agents. Each [agent](./external-agents.md) or Terminal Thread CLI decides which skill folders it reads, if any. Check the agent's documentation for where it looks.
 
 ## Limitations {#limitations}
 

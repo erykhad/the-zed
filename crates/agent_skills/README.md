@@ -1,6 +1,6 @@
 # agent_skills
 
-Loading, parsing and writing of [Agent Skills](https://agentskills.io/specification) — `SKILL.md` files that extend an agent with task-specific instructions, references, and bundled scripts. Zed doesn't run skills itself: it lists, creates, shares and deletes them on the Skills settings page, and External Agents that support Agent Skills load them from disk.
+Loading, parsing and writing of [Agent Skills](https://agentskills.io/specification) — `SKILL.md` files that extend an agent with task-specific instructions, references, and bundled scripts. Zed doesn't run skills itself: it lists, creates, shares and deletes them on the Skills settings page, and agents that support Agent Skills load them from disk.
 
 This document explains the design decisions that aren't obvious from reading the code.
 

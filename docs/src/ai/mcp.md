@@ -20,7 +20,7 @@ Zed also handles the `notifications/tools/list_changed` notification from MCP se
 
 | Agent path                                | MCP behavior                                                                            |
 | ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| [External Agents](./external-agents.md)   | Zed can forward configured MCP servers over ACP; agents may also read native MCP config |
+| [Agents](./external-agents.md)   | Zed can forward configured MCP servers over ACP; agents may also read native MCP config |
 | [Terminal Threads](./terminal-threads.md) | Native CLIs/TUIs read their own MCP configuration                                       |
 
 ## Installing MCP Servers
@@ -95,11 +95,11 @@ Once installation is complete, you can return to the Agent Panel and start promp
 How reliably MCP tools get called can vary from model to model.
 Mentioning the MCP server by name can help the model pick tools from that server.
 
-### External Agents
+### Agents
 
-MCP servers configured in Zed are forwarded to [External Agents](./external-agents.md) via the [Agent Client Protocol](https://agentclientprotocol.com/). External Agents can also access MCP servers from their own native configuration files.
+MCP servers configured in Zed are forwarded to [Agents](./external-agents.md) via the [Agent Client Protocol](https://agentclientprotocol.com/). Agents can also access MCP servers from their own native configuration files.
 
-For details on what configuration is shared between Zed and External Agents, see [Configuration Boundaries](./external-agents.md#configuration-boundaries).
+For details on what configuration is shared between Zed and agents, see [Configuration Boundaries](./external-agents.md#configuration-boundaries).
 
 ### Error Handling
 

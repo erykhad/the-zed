@@ -370,7 +370,7 @@ pub struct AuthorizeToolCall {
 #[serde(deny_unknown_fields)]
 pub struct NewThread;
 
-/// Creates a new external agent conversation thread.
+/// Creates a new conversation thread with the given agent.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = agent)]
 #[serde(deny_unknown_fields)]
@@ -437,7 +437,7 @@ impl Agent {
     }
 }
 
-/// Content to initialize new external agent with.
+/// Content to initialize a new agent with.
 pub enum AgentInitialContent {
     ContentBlock {
         blocks: Vec<acp_v2::ContentBlock>,

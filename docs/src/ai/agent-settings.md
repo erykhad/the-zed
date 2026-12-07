@@ -1,33 +1,33 @@
 ---
 title: Agent Settings - Zed
-description: Map the AI settings pages to Zed AI setup for External Agents, MCP servers, and related settings.
+description: Map the AI settings pages to Zed AI setup for agents, MCP servers, and related settings.
 ---
 
 # Agent Settings
 
-Agent Settings live in the **AI** section of the Settings Editor, which configures External Agents and MCP servers.
+Agent Settings live in the **AI** section of the Settings Editor, which configures agents and MCP servers.
 Open it with {#action agent::OpenSettings} (also available from the top-right menu in the [Agent Panel](./agent-panel.md)), which takes you straight to the AI page.
 You can also reach the same page with {#action zed::OpenSettings} and selecting **AI** in the sidebar.
 
-Within the AI page, External Agents and MCP Servers each open as their own sub-page under the **General** section.
+Within the AI page, agents and MCP Servers each open as their own sub-page under the **General** section.
 
 | Surface         | Opens with                      | Use it for                                                                  |
 | --------------- | ------------------------------- | --------------------------------------------------------------------------- |
-| Settings Editor | `agent: open settings`          | AI settings: External Agents, MCP servers, and related pages                |
+| Settings Editor | `agent: open settings`          | AI settings: Agents, MCP servers, and related pages                |
 | Settings file   | {#action zed::OpenSettingsFile} | Direct JSON edits and settings not exposed in UI                            |
 
 For general settings mechanics, see [Configuring Zed](../configuring-zed.md).
 
-## External Agents {#external-agents}
+## Agents {#external-agents}
 
-The External Agents section configures ACP-integrated agents.
+The agents section configures ACP-integrated agents.
 
 Use `Add Agent` to:
 
 - `Install from Registry`
 - `Add Custom Agent`
 
-For setup details and support boundaries, see [External Agents](./external-agents.md).
+For setup details and support boundaries, see [Agents](./external-agents.md).
 
 ## MCP Servers {#mcp-servers}
 

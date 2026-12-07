@@ -12,20 +12,20 @@ Open it with {#action agent::NewThread} from [the Command Palette](../command-pa
 
 ## Getting Started {#getting-started}
 
-If you're using the Agent Panel for the first time, set up an [External Agent](./external-agents.md).
+If you're using the Agent Panel for the first time, set up an [agent](./external-agents.md).
 
-- Use [External Agents](./external-agents.md) for ACP-integrated agents.
+- Use [Agents](./external-agents.md) for ACP-integrated agents.
 - Use [AI Quick Start](./quick-start.md) if you are not sure which path to choose.
 
 ## Overview {#overview}
 
-With an External Agent configured, type in the message editor and press `enter` to submit.
+With an agent configured, type in the message editor and press `enter` to submit.
 Expand the editor with {#kb agent::ExpandMessageEditor} if you need more room.
 
 Responses stream in with indicators showing which tools the agent is using.
 The sections below cover what you can do from here.
 
-> Note that some Agent Panel features may not be available for every External Agent. Restoring threads from history, token usage display, and similar features depend on the agent integration.
+> Note that some Agent Panel features may not be available for every agent. Restoring threads from history, token usage display, and similar features depend on the agent integration.
 > Their availability varies depending on the agent.
 
 ### Creating New Threads {#new-thread}
@@ -36,10 +36,10 @@ Start a new thread with {#kb agent::NewThread}, or open the "New Thread…" menu
 
 From the "New Thread…" menu you can:
 
-- Pick any installed [External Agent](./external-agents.md) to start a new thread with that agent.
+- Pick any installed [agent](./external-agents.md) to start a new thread with that agent.
 - Choose **Terminal** to open a terminal thread directly in the Agent Panel — see [Terminal Threads](#terminal-threads) for details.
 
-{#action agent::NewExternalAgentThread} creates a new thread with the specified External Agent id.
+{#action agent::NewExternalAgentThread} creates a new thread with the specified agent id.
 
 You can also start a new thread from the [Threads Sidebar](./parallel-agents.md#threads-sidebar), scoped to a specific project — see [Running Multiple Threads](./parallel-agents.md#running-multiple-threads).
 

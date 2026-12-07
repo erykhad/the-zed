@@ -13,16 +13,16 @@ Use this path for Claude, Codex, OpenCode, Copilot, Cursor, Pi Coding Agent, Gem
 
 | If the agent...                 | Use                                       |
 | ------------------------------- | ----------------------------------------- |
-| Integrates with Zed through ACP | [External Agents](./external-agents.md)   |
+| Integrates with Zed through ACP | [Agents](./external-agents.md)   |
 | Runs as a CLI or TUI            | [Terminal Threads](./terminal-threads.md) |
 
-External Agents and Terminal Threads usually own their own auth, model configuration, subscriptions, tools, instructions, and MCP configuration.
+Agents and Terminal Threads usually own their own auth, model configuration, subscriptions, tools, instructions, and MCP configuration.
 
 ## Change AI Settings {#ai-settings}
 
 | If you want to...                                                           | Go to                                                                    |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Configure External Agents, MCP servers, or Skills                           | [Agent Settings](./agent-settings.md) with `agent: open settings`        |
+| Configure agents, MCP servers, or Skills                           | [Agent Settings](./agent-settings.md) with `agent: open settings`        |
 | Disable AI or set up edit prediction providers                              | Settings Editor with `zed: open settings`                                |
 | Edit advanced JSON-only settings                                            | Settings file with {#action zed::OpenSettingsFile}                       |
 
