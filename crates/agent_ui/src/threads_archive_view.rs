@@ -9,7 +9,6 @@ use crate::thread_metadata_store::{
 };
 use crate::{Agent, ArchiveSelectedThread, RemoveSelectedThread};
 
-use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
 use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeDelta, Utc};
@@ -631,11 +630,7 @@ impl ThreadsArchiveView {
                     .upgrade()
                     .and_then(|store| store.read(cx).agent_icon(&thread.agent_id));
 
-                let icon = if thread.agent_id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
-                    IconName::ZedAgent
-                } else {
-                    IconName::Sparkle
-                };
+                let icon = IconName::Sparkle;
 
                 let is_restoring = self.restoring.contains(&thread.thread_id);
 
@@ -816,11 +811,9 @@ impl ThreadsArchiveView {
         let Some(agent_connection_store) = self.agent_connection_store.upgrade() else {
             return;
         };
-        let fs = <dyn Fs>::global(cx);
-
         let task = agent_connection_store.update(cx, |store, cx| {
             store
-                .request_connection(agent.clone(), agent.server(fs, ThreadStore::global(cx)), cx)
+                .request_connection(agent.clone(), agent.server(), cx)
                 .read(cx)
                 .wait_for_connection()
         });
@@ -2039,7 +2032,7 @@ mod tests {
         let metadata = ThreadMetadata {
             thread_id: ThreadId::new(),
             session_id: Some(acp::SessionId::new("session")),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: crate::Agent::Stub.id(),
             title: Some("Generated".into()),
             title_override: Some("Renamed".into()),
             updated_at: Utc::now(),

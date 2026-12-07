@@ -299,6 +299,13 @@ pub fn active_thread_id(
     panel.read_with(cx, |panel, cx| panel.active_thread_id(cx).unwrap())
 }
 
+/// Records the agent with `agent_id` as the one used last, as starting a Thread in the agent panel
+/// does.
+pub async fn set_last_used_agent(agent_id: AgentId, cx: &mut TestAppContext) {
+    let kvp = cx.update(|cx| db::kvp::KeyValueStore::global(cx));
+    agent_panel::write_global_last_used_agent(kvp, crate::Agent::from(agent_id)).await;
+}
+
 /// Sets up the Host's hold on running Threads, as `agent_ui::init` does, so that a window opened
 /// on a Project the Host holds reuses it.
 pub fn init_host_threads(cx: &mut App) {

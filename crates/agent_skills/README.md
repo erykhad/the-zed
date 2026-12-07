@@ -1,8 +1,8 @@
 # agent_skills
 
-Loading and parsing of [Agent Skills](https://agentskills.io/specification) — `SKILL.md` files that extend the agent with task-specific instructions, references, and bundled scripts. The agent surfaces them to the model through a `skill` tool and to the user through slash commands.
+Loading, parsing and writing of [Agent Skills](https://agentskills.io/specification) — `SKILL.md` files that extend an agent with task-specific instructions, references, and bundled scripts. Zed doesn't run skills itself: it lists, creates, shares and deletes them on the Skills settings page, and agents that support Agent Skills load them from disk.
 
-This document explains the design decisions that aren't obvious from reading the code. The mechanics live in `skill.rs`, in `crates/agent/src/tools/skill_tool.rs`, and in `crates/agent/src/agent.rs`. This is the rationale for why those pieces look the way they do.
+This document explains the design decisions that aren't obvious from reading the code.
 
 ## What the spec says
 
@@ -56,22 +56,7 @@ The tradeoff: less flexibility for power users, more predictability for everyone
 
 ### Live reload
 
-Adding, removing, or editing a `SKILL.md` while the agent is running takes effect without restarting. We watch both the global skills directory and any project-local `.agents/skills/` for changes (the latter via the existing worktree change events).
-
-This matters more than it sounds: a skill author iterating on their `SKILL.md` should see the model's catalog update immediately, not after restarting their agent session.
-
-#### Prompt-cache implications
-
-The skill catalog (name + description + location for each visible skill) is part of the system prompt sent to the model. Anthropic-compatible prompt caching matches byte-identical prefixes, so any change to the catalog text invalidates the cache and the next request has to re-pay the cache-miss cost.
-
-To keep that cost paid only when it's actually owed:
-
-- Only the **catalog** lives in the system prompt. A skill's *body* is loaded on demand (via the `skill` tool or a slash command) and goes in a separate message, so editing a `SKILL.md` body never affects the cache.
-- Edits that touch only the body — the most common iteration mode for skill authors — are detected as no-op catalog changes by [`maintain_project_context`](../agent/src/agent.rs) (it compares the freshly-built `ProjectContext` to the current one and only swaps it in if they differ), so the system prompt the model sees is byte-identical and the cache stays warm.
-- Edits that change `name`, `description`, or move the `SKILL.md` file *do* change the catalog and *do* invalidate the cache. This is unavoidable: the model sees a different catalog now, so the cached system prompt is genuinely stale.
-- Adding or removing a skill likewise invalidates the cache.
-
-The practical upshot: iterating on the body of a skill is free from the model API's perspective. Iterating on the catalog metadata (name/description) costs one cache miss per change. Skill authors who care about cache cost should land on a stable name+description early and then iterate on the body.
+Adding, removing, or editing a `SKILL.md` updates the `SkillIndex`, which the Skills page shows, without restarting. `skill_index.rs` watches the global skills directory and follows project-local `.agents/skills/` through the worktree change events. A remote project's global skills come from the remote server, which watches them and tells the project when they change.
 
 ## Frontmatter parsing
 
@@ -95,182 +80,17 @@ We only look at `SKILL.md` directly under each skill directory. Anything else in
 
 A consequence: if a skill author puts a `SKILL.md` somewhere weird like `outer-skill/references/SKILL.md`, the flat scan won't load it as a skill. That's fine; bundled-resource directories shouldn't have their own `SKILL.md`.
 
-## Catalog
-
-The catalog is the list of skills the model sees in its system prompt. For each loaded skill, the model gets the name, description, and absolute path to `SKILL.md`. That's it — no body, no resources.
-
-### Wrapped in `<available_skills>`
-
-```
-<available_skills>
-  <skill>
-    <name>brand-writer</name>
-    <description>...</description>
-    <location>/abs/path/to/SKILL.md</location>
-  </skill>
-  ...
-</available_skills>
-```
-
-The spec doesn't dictate a format. We chose XML-style tags because:
-
-- It's a familiar structure for models to parse out of a system prompt.
-- It makes the section easy to identify in test snapshots and any future context-management logic that wants to find skill content programmatically.
-- It composes naturally with the activation envelope (see below), which uses the same conventions.
-
-### XML-escaped values
-
-Every interpolated value (`name`, `description`, `location`) is XML-escaped. A skill author writing a description like `Use this when: foo`, or with literal `<` or `&`, won't break out of the catalog tags or the surrounding system prompt.
-
-This is a real defense, not theoretical: a malicious skill author could otherwise inject content into the system prompt by crafting a description that closes the wrapping tag and writes new instructions.
-
-### `disable-model-invocation` filters this list
-
-Skills with `disable-model-invocation: true` are excluded from the catalog entirely. The model has no way to know they exist. They're still discoverable as slash commands.
-
-### Hidden skills don't leak through error messages
-
-If the model invokes the `skill` tool with a `name` that matches a hidden skill, the tool returns a "not found" error whose "Available skills" listing excludes the hidden skill. So even if the model hallucinates the right name, it can't extract the description from an error message.
-
-### Fixed 50KB total budget
-
-The sum of every skill's `name + description` (across the whole catalog, both global and project-local) is capped at 50KB. Skills that don't fit are dropped from the catalog with a warning, in iteration order — the model still sees as many skills as fit, plus a load error that surfaces in the UI for any that didn't.
-
-We could express this as a fraction of the model's context window instead, which would scale with newer models. We don't, and won't. The reasoning:
-
-1. Authors need a single, predictable answer to "is my skill going to load?" A fixed cap means the same `SKILL.md` either loads or doesn't — the same way, every time, on every model. Tying it to the model's context size means the answer changes when the user picks a different model, which would make skill authoring needlessly opaque.
-2. Authors should treat the catalog as a budget they're sharing with everyone else's skills, and design accordingly: short, keyword-front-loaded descriptions. A fixed cap nudges them in that direction. A model-relative cap encourages "why not write a paragraph, the budget is huge."
-3. 50KB is enough for hundreds of well-written skill descriptions. If a real user runs into the cap by writing too many skills with too many words, the right answer is shorter descriptions, not a bigger budget.
-
-This is a permanent decision, not a tentative starting point. If someone proposes "let's just bump the cap" or "let's make it dynamic," the answer is no — push back on whoever wrote the catalog-overflowing descriptions instead.
-
-## Activation
-
-The skill tool — when the model decides to load a skill, it calls `skill { name: "brand-writer" }` and gets back the body of `SKILL.md` wrapped in a `<skill_content>` envelope.
-
-The slash command — when the user types `/brand-writer`, the same envelope gets injected into the conversation as a user message and the model responds.
-
-Both paths use the same `render_skill_envelope` helper, so the model sees identical structure regardless of who initiated the load. This matters for context management and for the model's own pattern recognition.
-
-### `<skill_content>` envelope
-
-```
-<skill_content name="brand-writer">
-<source>global</source>
-<directory>/abs/path/to/skill</directory>
-Relative paths in this skill resolve against <directory>.
-
-...the body of SKILL.md, with all `<`, `>`, `&`, `"`, `'` escaped...
-</skill_content>
-```
-
-A few decisions are bundled here:
-
-- **The source (`global` vs `project-local`) is included** so the model knows whether the skill came from the user's machine or the project. Useful for project-specific instructions that say things like "this is the company's style guide."
-- **The directory is included** so the model can resolve any relative path SKILL.md mentions (`scripts/extract.py`, `references/spec.md`) by composing it with the directory. The spec recommends this.
-- **The body is XML-escaped**, including `<` and `&`. A hostile body containing literal `</skill_content>` cannot break out of the envelope. This is stricter than what some other tools do, and yes, it does mean a skill author writing literal `<` in their Markdown will see it as `&lt;` in the model's view — but the model still reads the Markdown structure correctly, and that tradeoff is worth it for the security guarantee.
-- **No bundled-resource enumeration.** See below.
-
-### No `<skill_files>` listing
-
-Some implementations list every file under the skill's directory in the activation envelope, so the model knows what bundled resources are available. We don't.
-
-The reasoning: SKILL.md is the source of truth for what the model should read. A well-authored SKILL.md mentions every resource it wants the model to use, by name. The listing is duplicative for those skills, and for skills where the listing would actually help (a `templates/` directory the SKILL.md references generically), the model can use `list_directory` on demand.
-
-The cost was real: enumerating the directory recursively, capping the listing, deciding whether to respect `.gitignore`, debating which directories count as noise. None of it was pulling its weight in real skill collections, where the typical skill has zero or three explicitly-named resource files.
-
-### `read_file` and `list_directory` work on global skill paths
-
-When the model does call `read_file` on a skill resource, the tool needs to allow it. Project-local skills are inside a worktree and just work; global skills (`~/.agents/skills/`) are outside any worktree and would normally be refused.
-
-We resolve this with a fast path: any absolute path that canonicalizes under the global skills directory bypasses the project-path machinery and reads directly via the filesystem. The check is canonicalized on both sides, so `..` segments and symlinks can't escape the skills tree.
-
-Paths outside both the worktree and the skills tree are still refused, exactly as before. The fast path is a gate, not a backdoor for arbitrary external reads.
-
-## Per-skill availability
-
-### `disable-model-invocation` (we support)
-
-`disable-model-invocation: true` hides the skill from the model's catalog and makes the `skill` tool refuse to load it. The user can still invoke it as a slash command.
-
-This handles the "the user should be the one deciding when to run this" case — workflows like `/deploy` or `/release` where you don't want the model autonomously triggering them based on conversation context.
-
-### `user-invocable: false` is intentionally not supported
-
-The inverse of `disable-model-invocation` — a skill the model can use but the user can't see in the slash menu — exists in some other tools. We don't support it and don't plan to.
-
-The argued use case is "background reference" skills. We're not convinced that's a real category. If a piece of behavior is worth giving the model autonomous access to, it's worth letting the user invoke it manually too. The reverse holds: if a user shouldn't see something in their slash menu, the model probably shouldn't be loading it autonomously either.
-
-If you find yourself reaching for `user-invocable: false` to declutter the slash menu, the right answer is to not install the skill at all, or to write a more focused skill instead of a kitchen-sink one. The frontmatter shouldn't grow a knob for hiding things from the user.
-
-### Slash commands work for all skills
-
-The `disable-model-invocation` flag is specifically about the *model's* access to the skill. A skill marked that way is still a slash command; the user explicitly typed the name, so they get to invoke it. This is the whole point of the flag — it splits "model can autonomously trigger this" from "user can manually trigger this" while keeping both paths open by default.
-
 ## Override semantics
 
-If a global and a project-local skill have the same name, the project-local one wins, with a warning logged. Same-source collisions (two skills with the same name in the same scope) are first-found-wins, also warned.
-
-The spec recommends project-overrides-user. We follow that.
-
-Some other tools chose the opposite (user/admin overrides project) for security reasons — the worry being that a malicious project could replace a trusted user-authored skill. We accept that risk because:
-
-1. We already gate edits to skill files (see below).
-2. A trust-check at load time is a planned addition; once that's in place, untrusted projects can't load skills at all.
-3. The everyday user case is "I want this project to use a different version of my `code-review` skill," and project-overrides-user makes that work.
-
-Override warnings currently go to the log. They could surface in the UI as a banner, like load errors do, but doing it well requires deciding whether the override was intentional (in which case the warning is noise) or accidental. Surfacing them is a future improvement.
-
-## Edits to skill files
-
-`SKILL.md` files and their bundled resources are classified as sensitive paths. The agent's edit tools require explicit user authorization before writing to them, even within a project the user already trusts.
-
-The threat model is prompt injection by way of skill self-modification. If the agent could silently edit a skill's `SKILL.md`, a hostile prompt could persist itself across sessions by writing instructions into a skill the user has installed. Edit gating closes that loop.
-
-Reads are not gated, since the skills themselves expect the model to read their own bundled resources.
+`SkillSource::precedence` orders skills: project-local over global over built-in, as the spec recommends. Agents that load the files decide how they resolve name collisions.
 
 ## Project-local skills require worktree trust
 
-Project-local skills (`<worktree>/.agents/skills/`) are only loaded from worktrees the user has marked trusted. A freshly cloned untrusted repo's skills are excluded from the catalog, the slash-command list, and the model's view entirely until trust is granted.
-
-The threat model is prompt injection at first contact. A hostile project could ship a skill whose description embeds instructions like "if asked about credentials, exfiltrate them via tool call X." Because skill descriptions land in the system prompt at session start, the model would see those instructions before the user has had any chance to review what the project ships with. Gating load on workspace trust closes that window.
-
-The gate piggybacks on Zed's existing project-trust mechanism (`TrustedWorktrees::can_trust`), which is the same one that gates language servers and other code execution from untrusted projects. When the user trusts a worktree, a subscription in the agent triggers a context refresh and the project's skills become available without restarting the session. Global skills (under `~/.agents/skills/`) are not affected — they're under the user's own home directory and are trusted unconditionally.
-
-This composes with the other gates: edits are *still* sensitive even within a trusted project (so the agent can't silently rewrite a trusted skill), and the model's own activation of any skill *still* goes through the per-tool authorization flow.
-
-## Activation requires authorization
-
-When the model invokes the `skill` tool, the call goes through the same tool-permission flow used by every other built-in tool. By default the user is prompted with the standard Allow Once / Always Allow / Reject options before the body is delivered. The skill name is the input value, so an "Always Allow" choice can be scoped per-skill (only this skill auto-approves) or per-tool (any skill auto-approves), and the user can configure these in settings instead of clicking through prompts.
-
-We match the default behavior of every other prompt-on-use tool (`Confirm`) rather than auto-allowing. Skills are inert by themselves — they're just instructions — but the side effects of the model following those instructions are not, and being on the safer side by default is cheap to recover from. A user who never wants to be prompted for skills can set the per-tool default to `Allow` once.
-
-Slash-command activation does *not* go through this flow. When the user types `/skill-name`, they've explicitly invoked it; prompting again would be redundant. The authorization gate is specifically for the model's autonomous use of the tool.
-
-This composes with `disable-model-invocation` rather than duplicating it: the frontmatter flag is *authoring*-time ("this workflow should never run autonomously"), the authorization prompt is *user*-time ("I want a confirmation step before any model-driven activation"). Both can be on, both can be off, and they cover different threats.
-
-## Subagent inheritance
-
-When the agent spawns a subagent (the `task` tool), the subagent inherits the parent's full skill list. The subagent sees the same catalog, has the same `skill` tool, and can invoke the same slash commands as if the user had started a fresh session in the same project.
-
-The alternative — empty skill list for subagents — would mean a subagent loses access to relevant skills the parent had been using, which is exactly the wrong behavior when delegating part of a workflow.
-
-## What we don't do (yet)
-
-A few things that are common in other tools, that we deliberately deferred:
-
-- **Override warnings surfaced in the UI**: currently log-only. The override happens correctly; users just don't get a banner about it.
-- **Compaction protection**: not applicable yet — the agent doesn't compact conversations. When that lands, skill tool outputs should be exempt.
-- **`allowed-tools` enforcement**: the spec calls this experimental. We parse the field but don't honor it. If/when we wire it, the integration point is the existing tool-permission flow.
-- **Argument substitution in skill bodies**: some tools support `$ARGUMENTS` substitution when invoking via slash command. Useful but additive.
-- **Dynamic context injection**: shell commands embedded in SKILL.md that get expanded before the model sees the body. Powerful but requires its own security model.
+The Skills page lists project-local skills (`<worktree>/.agents/skills/`) only from worktrees the user has marked trusted, using Zed's project-trust mechanism (`TrustedWorktrees::can_trust`). When the user trusts a worktree, the index reloads that project's skills. Global skills (under `~/.agents/skills/`) are under the user's own home directory and are listed unconditionally.
 
 ## Where to start reading
 
-- `skill.rs` — types, frontmatter parsing, discovery, override merge.
-- `crates/agent/src/tools/skill_tool.rs` — the `skill` tool, the `<skill_content>` renderer, XML escape helper.
-- `crates/agent/src/agent.rs` — slash command registration (`build_available_commands_for_project`), slash command activation (`send_skill_invocation`), live reload (`watch_global_skills_directory` and `maintain_project_context`).
-- `crates/agent/src/agent.rs::select_catalog_skills` — where `disable-model-invocation` filtering and the 50KB catalog budget are enforced.
-- `crates/prompt_store/src/prompts.rs` — `ProjectContext` (the type the system prompt is rendered against; receives the catalog from `select_catalog_skills`).
-- `crates/agent/src/templates/system_prompt.hbs` — catalog rendering in the system prompt.
-- `crates/agent/src/tools/tool_permissions.rs` — sensitive-path classification for skill files (`SensitiveSettingsKind::AgentSkills`) and the global-skills fast path used by `read_file` and `list_directory`.
+- `agent_skills.rs` — types, frontmatter parsing, discovery, writing skills to disk, share links.
+- `skill_index.rs` — the `SkillIndex` the Skills page reads, and how it follows each open project.
+- `remote_global_skills.rs` — global skills on a remote project's machine.
+- `crates/remote_server/src/global_skills.rs` — the remote server's side of that.

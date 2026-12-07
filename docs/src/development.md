@@ -23,7 +23,6 @@ Zed is made up of several smaller crates. Here are the ones you're most likely t
 - [`editor`](https://github.com/erykhad/the-zed/tree/main/crates/editor) contains the core `Editor` type that drives both the code editor and all various input fields within Zed. It also handles a display layer for LSP features such as Inlay Hints or code completions.
 - [`project`](https://github.com/erykhad/the-zed/tree/main/crates/project) manages files and navigation within the filetree. It is also Zed's side of communication with LSP.
 - [`workspace`](https://github.com/erykhad/the-zed/tree/main/crates/workspace) handles local state serialization and groups projects together.
-- [`vim`](https://github.com/erykhad/the-zed/tree/main/crates/vim) is a thin implementation of Vim workflow over `editor`.
 - [`lsp`](https://github.com/erykhad/the-zed/tree/main/crates/lsp) handles communication with external LSP server.
 - [`language`](https://github.com/erykhad/the-zed/tree/main/crates/language) drives `editor`'s understanding of language - from providing a list of symbols to the syntax map.
 - [`rpc`](https://github.com/erykhad/the-zed/tree/main/crates/rpc) defines messages exchanged with the remote server for SSH development.
@@ -72,34 +71,6 @@ export ZED_MEASUREMENTS=1
 ```
 
 When enabled, Zed will print frame rendering timing information to stderr, showing how long each frame takes to render.
-
-### Performance Comparison Workflow
-
-Here's a typical workflow for comparing frame rendering performance between different versions:
-
-1. **Enable measurements:**
-
-   ```sh
-   export ZED_MEASUREMENTS=1
-   ```
-
-2. **Test the first version:**
-
-   - Checkout the commit you want to measure
-   - Run Zed in release mode and use it for 5-10 seconds: `cargo run --release &> version-a`
-
-3. **Test the second version:**
-
-   - Checkout another commit you want to compare
-   - Run Zed in release mode and use it for 5-10 seconds: `cargo run --release &> version-b`
-
-4. **Generate comparison:**
-
-   ```sh
-   script/histogram version-a version-b
-   ```
-
-The `script/histogram` tool can accept as many measurement files as you like and will generate a histogram visualization comparing the frame rendering performance data between the provided versions.
 
 ### Using `util_macros::perf`
 

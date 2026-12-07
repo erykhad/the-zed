@@ -2,18 +2,9 @@
 /// The tests in this file assume that server_cx is running on Windows too.
 /// We neead to find a way to test Windows-Non-Windows interactions.
 use crate::headless_project::HeadlessProject;
-use agent::{
-    AgentTool, CopyPathTool, CopyPathToolInput, CreateDirectoryTool, DeletePathTool,
-    DeletePathToolInput, ListDirectoryTool, ListDirectoryToolInput, MovePathTool,
-    MovePathToolInput, NativeAgent, NativeAgentConnection, ReadFileTool, ReadFileToolInput,
-    SkillTool, SkillToolInput, SkillToolOutput, Templates, ThreadStore, ToolCallEventStream,
-    ToolCallEventStreamReceiver, ToolInput, WriteFileTool, WriteFileToolInput,
-    skill_body_resolver_for_project, skills_resolver_for_project,
-};
 use agent_skills::SkillIndex;
 use client::Client;
 use collections::{HashMap, HashSet};
-use language_model::{LanguageModelRegistry, LanguageModelToolResultContent};
 use languages::rust_lang;
 
 use editor::{
@@ -82,7 +73,6 @@ use std::{
 use unindent::Unindent as _;
 use util::{
     path,
-    path_list::PathList,
     paths::{PathMatcher, PathStyle},
     rel_path::rel_path,
 };
@@ -5351,207 +5341,9 @@ async fn test_remote_git_branches(cx: &mut TestAppContext, server_cx: &mut TestA
     );
 }
 
-#[gpui::test]
-async fn test_remote_agent_fs_tool_calls(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
-    let fs = FakeFs::new(server_cx.executor());
-    fs.insert_tree(
-        path!("/project"),
-        json!({
-            "a.txt": "A",
-            "b.txt": "B",
-        }),
-    )
-    .await;
-
-    let (project, _headless_project) = init_test(&fs, cx, server_cx).await;
-    project
-        .update(cx, |project, cx| {
-            project.find_or_create_worktree(path!("/project"), true, cx)
-        })
-        .await
-        .unwrap();
-
-    let action_log = cx.new(|_| action_log::ActionLog::new(project.clone()));
-
-    let input = ReadFileToolInput {
-        path: "project/b.txt".into(),
-        start_line: None,
-        end_line: None,
-    };
-    let read_tool = Arc::new(ReadFileTool::new(project, action_log, true));
-    let (event_stream, _) = ToolCallEventStream::test();
-
-    let exists_result = cx.update(|cx| {
-        read_tool
-            .clone()
-            .run(ToolInput::resolved(input), event_stream.clone(), cx)
-    });
-    let output = exists_result.await.unwrap();
-    assert_eq!(
-        output,
-        LanguageModelToolResultContent::Text("     1\tB".into())
-    );
-
-    let input = ReadFileToolInput {
-        path: "project/c.txt".into(),
-        start_line: None,
-        end_line: None,
-    };
-    let does_not_exist_result =
-        cx.update(|cx| read_tool.run(ToolInput::resolved(input), event_stream, cx));
-    does_not_exist_result.await.unwrap_err();
-}
-
-#[gpui::test]
-async fn test_adding_remote_skill(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
-    use acp_thread::AgentConnection as _;
-
-    let fs = FakeFs::new(server_cx.executor());
-    fs.insert_tree(
-        path!("/project"),
-        json!({
-            ".agents": {
-                "skills": {
-                    "test-skill": {
-                        "SKILL.md": "---\nname: test-skill\ndescription: test description\n---\ntest body"
-                    }
-                }
-            }
-        }),
-    )
-    .await;
-
-    let (project, _headless_project) = init_test(&fs, cx, server_cx).await;
-    cx.update(|cx| {
-        LanguageModelRegistry::test(cx);
-    });
-    let (_worktree, _rel_path) = project
-        .update(cx, |project, cx| {
-            project.find_or_create_worktree(path!("/project"), true, cx)
-        })
-        .await
-        .unwrap();
-    cx.run_until_parked();
-    let thread_store = cx.new(|cx| ThreadStore::new(cx));
-    let agent = cx.update(|cx| NativeAgent::new(thread_store, Templates::new(), fs.clone(), cx));
-    let connection = Rc::new(NativeAgentConnection(agent.clone()));
-    let _acp_thread = cx
-        .update(|cx| {
-            connection.clone().new_session(
-                project.clone(),
-                PathList::new(&[Path::new("/project")]),
-                cx,
-            )
-        })
-        .await
-        .unwrap();
-    cx.run_until_parked();
-
-    let skill_tool = Arc::new(SkillTool::with_body_resolver(
-        skills_resolver_for_project(agent.downgrade(), project.entity_id()),
-        skill_body_resolver_for_project(project.clone(), fs.clone()),
-    ));
-    let (event_stream, mut event_stream_rx) = ToolCallEventStream::test();
-
-    let input = SkillToolInput {
-        name: "test-skill".into(),
-    };
-    let task = cx.update(|cx| {
-        skill_tool
-            .clone()
-            .run(ToolInput::resolved(input), event_stream.clone(), cx)
-    });
-
-    // The project-local skill is not a built-in, so the tool requests
-    // authorization. Approve it so the tool can proceed.
-    let authorization = event_stream_rx.expect_authorization().await;
-    authorization
-        .response
-        .send(acp_thread::SelectedPermissionOutcome::new(
-            agent_client_protocol::v2::schema::PermissionOptionId::new("allow"),
-            agent_client_protocol::v2::schema::PermissionOptionKind::AllowOnce,
-        ))
-        .unwrap();
-
-    let output = task.await.unwrap();
-    cx.run_until_parked();
-    let expected = format!(
-        concat!(
-            "<skill_content name=\"test-skill\">\n",
-            "<source>project-local</source>\n",
-            "<worktree>project</worktree>\n",
-            "<directory>{}</directory>\n",
-            "Relative paths in this skill resolve against <directory>.\n",
-            "\n",
-            "test body\n",
-            "</skill_content>\n",
-        ),
-        path!("/project/.agents/skills/test-skill"),
-    );
-    assert_eq!(output, SkillToolOutput::Found { rendered: expected });
-
-    fs.create_dir(Path::new(path!("/project/.agents/skills/test-2")))
-        .await
-        .unwrap();
-    fs.insert_file(
-        path!("/project/.agents/skills/test-2/SKILL.md"),
-        "---\nname: test-2\ndescription: test description\n---\ntest body"
-            .as_bytes()
-            .into(),
-    )
-    .await;
-
-    cx.run_until_parked();
-    cx.update(|cx| connection.refresh_skills_for_project(project, cx));
-    cx.run_until_parked();
-
-    let input2 = SkillToolInput {
-        name: "test-2".into(),
-    };
-    let task = cx.update(|cx| {
-        skill_tool
-            .clone()
-            .run(ToolInput::resolved(input2), event_stream.clone(), cx)
-    });
-
-    let authorization = event_stream_rx.expect_authorization().await;
-    authorization
-        .response
-        .send(acp_thread::SelectedPermissionOutcome::new(
-            agent_client_protocol::v2::schema::PermissionOptionId::new("allow"),
-            agent_client_protocol::v2::schema::PermissionOptionKind::AllowOnce,
-        ))
-        .unwrap();
-
-    let output = task.await.unwrap();
-    let expected2 = format!(
-        concat!(
-            "<skill_content name=\"test-2\">\n",
-            "<source>project-local</source>\n",
-            "<worktree>project</worktree>\n",
-            "<directory>{}</directory>\n",
-            "Relative paths in this skill resolve against <directory>.\n",
-            "\n",
-            "test body\n",
-            "</skill_content>\n",
-        ),
-        path!("/project/.agents/skills/test-2"),
-    );
-    assert_eq!(
-        output,
-        SkillToolOutput::Found {
-            rendered: expected2
-        }
-    );
-}
-
 struct RemoteSkillsTest {
     project: Entity<Project>,
-    agent: Entity<NativeAgent>,
-    connection: Rc<NativeAgentConnection>,
-    acp_thread: Entity<acp_thread::AcpThread>,
     server_fs: Arc<FakeFs>,
-    project_root: &'static Path,
     skills_dir: PathBuf,
 }
 
@@ -5562,8 +5354,6 @@ impl RemoteSkillsTest {
         cx: &mut TestAppContext,
         server_cx: &mut TestAppContext,
     ) -> Self {
-        use acp_thread::AgentConnection as _;
-
         let project_root = Path::new(path!("/project"));
         let skills_dir = agent_skills::global_skills_dir();
         let server_fs = FakeFs::new(server_cx.executor());
@@ -5580,9 +5370,6 @@ impl RemoteSkillsTest {
             .await;
 
         let (project, _headless_project) = init_test(&server_fs, cx, server_cx).await;
-        cx.update(|cx| {
-            LanguageModelRegistry::test(cx);
-        });
         project
             .update(cx, |project, cx| {
                 project.find_or_create_worktree(project_root, true, cx)
@@ -5590,25 +5377,11 @@ impl RemoteSkillsTest {
             .await
             .unwrap();
         cx.run_until_parked();
-        let thread_store = cx.new(|cx| ThreadStore::new(cx));
-        let agent = cx.update(|cx| NativeAgent::new(thread_store, Templates::new(), local_fs, cx));
-        let connection = Rc::new(NativeAgentConnection(agent.clone()));
-        let acp_thread = cx
-            .update(|cx| {
-                connection
-                    .clone()
-                    .new_session(project.clone(), PathList::new(&[project_root]), cx)
-            })
-            .await
-            .unwrap();
+        cx.update(|cx| SkillIndex::track_project(&project, local_fs, cx));
         cx.run_until_parked();
         Self {
             project,
-            agent,
-            connection,
-            acp_thread,
             server_fs,
-            project_root,
             skills_dir,
         }
     }
@@ -5620,50 +5393,22 @@ impl RemoteSkillsTest {
         cx.run_until_parked();
     }
 
-    /// Like focusing the agent input.
+    /// Like the skill creator after it writes a skill.
     fn refresh(&self, cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            self.connection
-                .refresh_skills_for_project(self.project.clone(), cx)
-        });
+        cx.update(SkillIndex::refresh);
         cx.run_until_parked();
     }
 
-    /// The remote's skills have different names than the local `local-skill`.
+    /// The global skills the Skills page shows for this Project. The remote's skills have
+    /// different names than the local `local-skill`.
     fn global_skills(&self, cx: &mut TestAppContext) -> Vec<String> {
-        let session_id = self
-            .acp_thread
-            .read_with(cx, |thread, _| thread.session_id().clone());
         cx.update(|cx| {
-            self.connection
-                .available_skills(&session_id, cx)
-                .into_iter()
-                .filter(|skill| skill.source == "global")
-                .map(|skill| skill.name)
-                .collect()
+            cx.global::<SkillIndex>()
+                .remote_global_skills
+                .get(&self.project.entity_id())
+                .map(|skills| skills.iter().map(|skill| skill.name.clone()).collect())
+                .unwrap_or_default()
         })
-    }
-
-    /// Runs the `skill` tool the way the model would, and returns the
-    /// rendered skill.
-    async fn run_skill_tool(&self, name: &str, cx: &mut TestAppContext) -> String {
-        let skill_tool = Arc::new(SkillTool::with_body_resolver(
-            skills_resolver_for_project(self.agent.downgrade(), self.project.entity_id()),
-            skill_body_resolver_for_project(self.project.clone(), FakeFs::new(cx.executor())),
-        ));
-        let (event_stream, mut event_stream_rx) = ToolCallEventStream::test();
-        let task = cx.update(|cx| {
-            skill_tool.run(
-                ToolInput::resolved(SkillToolInput { name: name.into() }),
-                event_stream,
-                cx,
-            )
-        });
-        allow_tool_call(&mut event_stream_rx).await;
-        let SkillToolOutput::Found { rendered } = task.await.unwrap() else {
-            panic!("{name} should be found");
-        };
-        rendered
     }
 }
 
@@ -5680,35 +5425,20 @@ async fn test_remote_global_skills_come_from_the_remote(
 
     assert_eq!(test.global_skills(cx), ["remote-skill"]);
     cx.update(|cx| {
-        let index = cx.global::<SkillIndex>();
-        assert!(index.global_skills.is_empty());
-        let remote_skills = &index.remote_global_skills[&test.project.entity_id()];
-        assert_eq!(remote_skills.len(), 1);
-        assert_eq!(remote_skills[0].name, "remote-skill");
+        assert!(cx.global::<SkillIndex>().global_skills.is_empty());
     });
-
-    let rendered = test.run_skill_tool("remote-skill", cx).await;
-    assert!(rendered.contains("remote-skill body"), "got: {rendered}");
 
     test.add_remote_skill("added-skill", cx).await;
     assert_eq!(test.global_skills(cx), ["added-skill", "remote-skill"]);
 
-    // Closing the window drops the thread, agent and project.
-    let RemoteSkillsTest {
-        project,
-        agent,
-        connection,
-        acp_thread,
-        ..
-    } = test;
+    // Closing the window drops the project.
+    let RemoteSkillsTest { project, .. } = test;
     let project_id = project.entity_id();
     let weak_project = project.downgrade();
-    let weak_agent = agent.downgrade();
-    drop((acp_thread, connection, agent, project));
+    drop(project);
     // Dropped entities are only freed when effects are next flushed.
     cx.update(|_| {});
     cx.run_until_parked();
-    weak_agent.assert_released();
     weak_project.assert_released();
     cx.update(|cx| {
         assert!(
@@ -5762,42 +5492,6 @@ async fn test_remote_global_skill_frontmatter_comes_from_the_remote(
 }
 
 #[gpui::test]
-async fn test_remote_global_skill_load_errors_come_from_the_remote(
-    cx: &mut TestAppContext,
-    server_cx: &mut TestAppContext,
-) {
-    let test = RemoteSkillsTest::new(&["remote-skill"], cx, server_cx).await;
-    let issues = Rc::new(RefCell::new(Vec::new()));
-    let _subscription = cx.update(|cx| {
-        let issues = issues.clone();
-        cx.subscribe(
-            &test.agent,
-            move |_, event: &agent::SkillLoadingIssuesUpdated, _| {
-                *issues.borrow_mut() = event.issues.clone();
-            },
-        )
-    });
-    test.server_fs
-        .insert_tree(
-            test.skills_dir.join("broken-skill"),
-            json!({ "SKILL.md": "no frontmatter" }),
-        )
-        .await;
-    cx.run_until_parked();
-
-    assert_eq!(test.global_skills(cx), ["remote-skill"]);
-    let issues = issues.borrow();
-    let [issue] = issues.as_slice() else {
-        panic!("expected one loading issue, got {issues:?}");
-    };
-    assert_eq!(issue.kind, agent::SkillLoadingIssueKind::LoadFailed);
-    assert_eq!(
-        issue.path,
-        test.skills_dir.join("broken-skill").join("SKILL.md")
-    );
-}
-
-#[gpui::test]
 async fn test_remote_global_skills_dir_deleted_and_recreated(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
@@ -5829,340 +5523,6 @@ async fn test_remote_global_skills_dir_deleted_and_recreated(
 }
 
 #[gpui::test]
-async fn test_agent_file_tools_reach_remote_global_skill_files(
-    cx: &mut TestAppContext,
-    server_cx: &mut TestAppContext,
-) {
-    let test = RemoteSkillsTest::new(&["remote-skill"], cx, server_cx).await;
-    let remote_skill_dir = test.skills_dir.join("remote-skill");
-    test.server_fs
-        .insert_tree(
-            remote_skill_dir.join("references"),
-            json!({ "api.md": "remote reference" }),
-        )
-        .await;
-    // This machine has its own skill at the same path, which must not be read.
-    let local_fs = test
-        .project
-        .read_with(cx, |project, _| project.fs().clone())
-        .as_fake();
-    local_fs
-        .insert_tree(
-            test.skills_dir.join("local-only"),
-            json!({ "SKILL.md": "local skill" }),
-        )
-        .await;
-
-    let action_log = cx.new(|_| action_log::ActionLog::new(test.project.clone()));
-    let read_tool = Arc::new(ReadFileTool::new(test.project.clone(), action_log, false));
-    let read = |path: &str, cx: &mut TestAppContext| {
-        let (event_stream, _) = ToolCallEventStream::test();
-        let input = ReadFileToolInput {
-            path: path.to_string(),
-            start_line: None,
-            end_line: None,
-        };
-        cx.update(|cx| {
-            read_tool
-                .clone()
-                .run(ToolInput::resolved(input), event_stream, cx)
-        })
-    };
-    assert_eq!(
-        read("~/.agents/skills/remote-skill/references/api.md", cx)
-            .await
-            .unwrap(),
-        LanguageModelToolResultContent::Text("     1\tremote reference".into())
-    );
-    read("~/.agents/skills/local-only/SKILL.md", cx)
-        .await
-        .expect_err("a skill only on this machine isn't in the remote project");
-
-    let list_tool = Arc::new(ListDirectoryTool::new(test.project.clone()));
-    let (event_stream, _) = ToolCallEventStream::test();
-    let listing = cx
-        .update(|cx| {
-            list_tool.run(
-                ToolInput::resolved(ListDirectoryToolInput {
-                    path: remote_skill_dir.to_string_lossy().into_owned(),
-                }),
-                event_stream,
-                cx,
-            )
-        })
-        .await
-        .unwrap();
-    assert!(
-        listing.contains(
-            &remote_skill_dir
-                .join("references")
-                .to_string_lossy()
-                .into_owned()
-        ) && listing.contains(
-            &remote_skill_dir
-                .join("SKILL.md")
-                .to_string_lossy()
-                .into_owned()
-        ),
-        "got: {listing}"
-    );
-}
-
-/// Answers a tool's permission prompt with "allow once".
-async fn allow_tool_call(events: &mut ToolCallEventStreamReceiver) {
-    events
-        .expect_authorization()
-        .await
-        .response
-        .send(acp_thread::SelectedPermissionOutcome::new(
-            agent_client_protocol::v2::schema::PermissionOptionId::new("allow"),
-            agent_client_protocol::v2::schema::PermissionOptionKind::AllowOnce,
-        ))
-        .unwrap();
-}
-
-/// Runs a tool that asks before touching agent skills, and allows it.
-async fn run_tool_allowing_skill_access<T: AgentTool>(
-    tool: Arc<T>,
-    input: T::Input,
-    cx: &mut TestAppContext,
-) -> Result<T::Output, T::Output> {
-    let (event_stream, mut events) = ToolCallEventStream::test();
-    let task = cx.update(|cx| tool.run(ToolInput::resolved(input), event_stream, cx));
-    if T::NAME == WriteFileTool::NAME {
-        events.expect_update_fields().await;
-    }
-    allow_tool_call(&mut events).await;
-    task.await
-}
-
-/// Creates, writes, copies, moves and deletes a remote global skill, naming
-/// the skills directory as `skills_dir`. Every tool must ask first.
-async fn run_write_tools_on_remote_global_skills(
-    test: &RemoteSkillsTest,
-    skills_dir: &str,
-    cx: &mut TestAppContext,
-) {
-    let local_fs = test
-        .project
-        .read_with(cx, |project, _| project.fs().clone())
-        .as_fake();
-    let new_skill_dir = test.skills_dir.join("new-skill");
-
-    let create_directory = Arc::new(CreateDirectoryTool::new(test.project.clone()));
-    run_tool_allowing_skill_access(
-        create_directory,
-        serde_json::from_value(json!({ "path": format!("{skills_dir}/new-skill") })).unwrap(),
-        cx,
-    )
-    .await
-    .unwrap();
-    assert!(test.server_fs.is_dir(&new_skill_dir).await);
-    assert!(
-        !local_fs.is_dir(&new_skill_dir).await,
-        "the skill must not be created on this machine"
-    );
-
-    let session_id = test
-        .acp_thread
-        .read_with(cx, |thread, _| thread.session_id().clone());
-    let thread = cx
-        .update(|cx| test.connection.thread(&session_id, cx))
-        .unwrap();
-    let action_log = cx.new(|_| action_log::ActionLog::new(test.project.clone()));
-    let language_registry = test
-        .project
-        .read_with(cx, |project, _| project.languages().clone());
-    let write_file = Arc::new(WriteFileTool::new(
-        test.project.clone(),
-        thread.downgrade(),
-        action_log.clone(),
-        language_registry,
-    ));
-    run_tool_allowing_skill_access(
-        write_file,
-        WriteFileToolInput {
-            path: PathBuf::from(format!("{skills_dir}/new-skill/SKILL.md")),
-            content: "new skill\n".into(),
-        },
-        cx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        test.server_fs
-            .load(&new_skill_dir.join("SKILL.md"))
-            .await
-            .unwrap()
-            .replace("\r\n", "\n"),
-        "new skill\n"
-    );
-
-    let copied_dir = test.project_root.join("copied");
-    let copy_path = Arc::new(CopyPathTool::new(test.project.clone()));
-    run_tool_allowing_skill_access(
-        copy_path,
-        CopyPathToolInput {
-            source_path: format!("{skills_dir}/new-skill"),
-            destination_path: copied_dir.to_string_lossy().into_owned(),
-        },
-        cx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        test.server_fs
-            .load(&copied_dir.join("SKILL.md"))
-            .await
-            .unwrap()
-            .replace("\r\n", "\n"),
-        "new skill\n"
-    );
-
-    let renamed_dir = test.skills_dir.join("renamed");
-    let move_path = Arc::new(MovePathTool::new(test.project.clone()));
-    run_tool_allowing_skill_access(
-        move_path,
-        MovePathToolInput {
-            source_path: format!("{skills_dir}/new-skill"),
-            destination_path: format!("{skills_dir}/renamed"),
-        },
-        cx,
-    )
-    .await
-    .unwrap();
-    assert!(!test.server_fs.is_dir(&new_skill_dir).await);
-    assert!(test.server_fs.is_file(&renamed_dir.join("SKILL.md")).await);
-
-    let delete_path = Arc::new(DeletePathTool::new(test.project.clone(), action_log));
-    let (event_stream, mut events) = ToolCallEventStream::test();
-    let task = cx.update(|cx| {
-        delete_path.clone().run(
-            ToolInput::resolved(DeletePathToolInput {
-                path: format!("{skills_dir}/renamed"),
-            }),
-            event_stream,
-            cx,
-        )
-    });
-    cx.run_until_parked();
-    assert!(
-        test.server_fs.is_dir(&renamed_dir).await,
-        "the skill must not be deleted before the user allows it"
-    );
-    allow_tool_call(&mut events).await;
-    task.await.unwrap();
-    assert!(!test.server_fs.is_dir(&renamed_dir).await);
-
-    let (event_stream, _) = ToolCallEventStream::test();
-    cx.update(|cx| {
-        delete_path.run(
-            ToolInput::resolved(DeletePathToolInput {
-                path: skills_dir.to_string(),
-            }),
-            event_stream,
-            cx,
-        )
-    })
-    .await
-    .expect_err("the skills directory itself can't be deleted");
-    assert!(
-        test.server_fs
-            .is_dir(&test.skills_dir.join("remote-skill"))
-            .await
-    );
-}
-
-#[gpui::test]
-async fn test_agent_write_tools_reach_remote_global_skill_files(
-    cx: &mut TestAppContext,
-    server_cx: &mut TestAppContext,
-) {
-    let test = RemoteSkillsTest::new(&["remote-skill"], cx, server_cx).await;
-    run_write_tools_on_remote_global_skills(&test, "~/.agents/skills", cx).await;
-}
-
-#[gpui::test]
-async fn test_always_allowed_tools_still_ask_before_touching_remote_global_skills(
-    cx: &mut TestAppContext,
-    server_cx: &mut TestAppContext,
-) {
-    let test = RemoteSkillsTest::new(&["remote-skill"], cx, server_cx).await;
-    cx.update(|cx| {
-        SettingsStore::update_global(cx, |store, cx| {
-            store
-                .set_user_settings(
-                    r#"{ "agent": { "tool_permissions": { "default": "allow" } } }"#,
-                    cx,
-                )
-                .unwrap();
-        });
-    });
-    // Only the remote, which resolves `..`, can tell this is the skills dir.
-    let skills_dir = test
-        .skills_dir
-        .parent()
-        .unwrap()
-        .join("other")
-        .join("..")
-        .join("skills");
-    run_write_tools_on_remote_global_skills(&test, &skills_dir.to_string_lossy(), cx).await;
-}
-
-#[gpui::test]
-async fn test_remote_global_skills_leave_the_index_when_their_agent_is_dropped(
-    cx: &mut TestAppContext,
-    server_cx: &mut TestAppContext,
-) {
-    let test = RemoteSkillsTest::new(&["remote-skill"], cx, server_cx).await;
-    let project_id = test.project.entity_id();
-
-    // A second agent that lists the project's skills without a session, as
-    // the settings page's refresh does while an external agent is selected.
-    let local_fs = test
-        .project
-        .read_with(cx, |project, _| project.fs().clone());
-    let thread_store = cx.new(|cx| ThreadStore::new(cx));
-    let agent = cx.update(|cx| NativeAgent::new(thread_store, Templates::new(), local_fs, cx));
-    let connection = NativeAgentConnection(agent.clone());
-    let RemoteSkillsTest {
-        project,
-        agent: session_agent,
-        connection: session_connection,
-        acp_thread,
-        ..
-    } = test;
-    drop((session_agent, session_connection, acp_thread));
-    cx.update(|cx| {
-        cx.default_global::<SkillIndex>()
-            .remote_global_skills
-            .clear()
-    });
-    cx.update(|cx| connection.refresh_skills_for_project(project.clone(), cx));
-    cx.run_until_parked();
-    cx.update(|cx| {
-        assert!(
-            cx.global::<SkillIndex>()
-                .remote_global_skills
-                .contains_key(&project_id)
-        );
-    });
-
-    drop((agent, connection));
-    // Dropped entities are only freed when effects are next flushed.
-    cx.update(|_| {});
-    cx.run_until_parked();
-    cx.update(|cx| {
-        assert!(
-            !cx.global::<SkillIndex>()
-                .remote_global_skills
-                .contains_key(&project_id),
-            "a dropped agent's remote skills must leave the index"
-        );
-    });
-}
-
-#[gpui::test]
 async fn test_create_and_trash_remote_global_skills(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
@@ -6174,7 +5534,14 @@ async fn test_create_and_trash_remote_global_skills(
 
     let create = |name: &str, cx: &mut TestAppContext| {
         cx.update(|cx| {
-            agent::create_remote_global_skill(&test.project, name, "test skill", "body", false, cx)
+            agent_skills::create_remote_global_skill(
+                &test.project,
+                name,
+                "test skill",
+                "body",
+                false,
+                cx,
+            )
         })
     };
     let skill_file_path = create("new-skill", cx).await.unwrap();
@@ -6218,7 +5585,11 @@ async fn test_create_and_trash_remote_global_skills(
     assert!(test.server_fs.is_file(&skill_file_path).await);
 
     cx.update(|cx| {
-        agent::trash_remote_global_skill(&test.project, &test.skills_dir.join("new-skill"), cx)
+        agent_skills::trash_remote_global_skill(
+            &test.project,
+            &test.skills_dir.join("new-skill"),
+            cx,
+        )
     })
     .await
     .unwrap();

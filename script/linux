@@ -19,16 +19,6 @@ EOF
 # Ubuntu, Debian, Mint, Kali, Pop!_OS, Raspbian, etc.
 apt=$(command -v apt-get || true)
 if [[ -n $apt ]]; then
-  if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
-    # Namespace's Ubuntu sources use these mirror lists; other runners may not.
-    for mirror_file in /etc/apt/apt-mirrors.txt /etc/apt/apt-security-mirrors.txt; do
-      if [[ -f "$mirror_file" ]] && ! grep -Fxq 'https://mirror.clarkson.edu/ubuntu/' "$mirror_file"; then
-        printf '\n%s\n' 'https://mirror.clarkson.edu/ubuntu/' | \
-          $maysudo tee -a "$mirror_file" > /dev/null
-      fi
-    done
-  fi
-
   deps=(
     gcc
     g++
@@ -68,13 +58,8 @@ if [[ -n $apt ]]; then
   elif (grep -qP 'PRETTY_NAME="((Debian|Raspbian).+12|Linux Mint 21|.+22\.04)' /etc/os-release); then
     deps+=( libstdc++-12-dev )
   elif (grep -qP 'PRETTY_NAME="((Debian|Raspbian).+11|Linux Mint 20|.+20\.04)' /etc/os-release); then
-    # Ubuntu 20.04 ships clang-10 and libstdc++-10 which lack adequate C++20
-    # support for building webrtc-sys (requires -std=c++20, lambdas in
-    # unevaluated contexts from clang 17+, and working std::ranges in the
-    # stdlib).
-    # Note: the prebuilt libwebrtc.a is compiled with libstdc++, so we must
-    # use libstdc++ (not libc++) to avoid ABI mismatches at link time.
-
+    # Ubuntu 20.04 ships clang-10 and libstdc++-10, which lack adequate C++20
+    # support.
     # libstdc++-11-dev (headers with working pointer_traits/contiguous_range)
     # is only available from the ubuntu-toolchain-r PPA. Add the source list
     # and GPG key manually instead of using add-apt-repository, whose HKP

@@ -45,11 +45,13 @@ use workspace::AppState;
 
 pub use crate::copilot_edit_prediction_delegate::CopilotEditPredictionDelegate;
 
+const COPILOT_OAUTH_ENV_VAR: &str = "GH_COPILOT_TOKEN";
+const GITHUB_COPILOT_OAUTH_ENV_VAR: &str = "GITHUB_COPILOT_TOKEN";
+
 actions!(
     copilot_edit_predictions,
     [
         /// Reinstalls the Copilot Edit Predictions language server.
-        #[action(deprecated_aliases = ["copilot::Reinstall"])]
         Reinstall,
     ]
 );
@@ -505,10 +507,7 @@ impl Copilot {
             };
         }
 
-        for env_var in [
-            copilot_chat::COPILOT_OAUTH_ENV_VAR,
-            copilot_chat::GITHUB_COPILOT_OAUTH_ENV_VAR,
-        ] {
+        for env_var in [COPILOT_OAUTH_ENV_VAR, GITHUB_COPILOT_OAUTH_ENV_VAR] {
             if let Ok(oauth_token) = env::var(env_var) {
                 env.insert(env_var.to_string(), oauth_token);
                 break;

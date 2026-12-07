@@ -1,8 +1,3 @@
----
-title: Install Zed - macOS, Linux, Windows
-description: Download and install this fork of Zed on macOS, Linux, or Windows from its GitHub releases.
----
-
 # Installing Zed
 
 ## Download Zed
@@ -115,10 +110,6 @@ Zed supports machines with x64 (Intel, AMD) or Arm64 (Qualcomm) processors that 
 
 - Graphics: A GPU that supports DirectX 11 (most PCs from 2012+).
 - Driver: Current NVIDIA/AMD/Intel/Qualcomm driver (not the Microsoft Basic Display Adapter).
-
-### FreeBSD
-
-Not yet available as an official download. Can be built [from source](./development/freebsd.md).
 
 ### Web
 

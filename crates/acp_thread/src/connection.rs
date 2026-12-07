@@ -2,14 +2,13 @@ use crate::{AcpThread, ElicitationStore, ReceiptSubmission};
 use agent_client_protocol::{schema::MaybeUndefined, v1::schema as acp_v1, v2::schema as acp_v2};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use collections::{HashMap, HashSet, IndexMap};
+use collections::HashMap;
 use gpui::{Context, Entity, SharedString, Task};
-use language_model::DisabledReason;
 use project::{AgentId, Project};
 use serde::{Deserialize, Serialize};
 use std::{any::Any, error::Error, fmt, path::PathBuf, rc::Rc};
 use task::{HideStrategy, SpawnInTerminal, TaskId};
-use ui::{App, IconName};
+use ui::App;
 use util::path_list::PathList;
 use uuid::Uuid;
 
@@ -24,49 +23,6 @@ impl ClientUserMessageId {
 
     pub fn message_id(&self) -> acp_v2::MessageId {
         acp_v2::MessageId::new(self.0.as_ref())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
-pub struct AgentModelId(SharedString);
-
-impl AgentModelId {
-    pub fn new(id: impl Into<Self>) -> Self {
-        id.into()
-    }
-
-    pub fn as_str(&self) -> &str {
-        self.0.as_ref()
-    }
-}
-
-impl AsRef<str> for AgentModelId {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl fmt::Display for AgentModelId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl From<SharedString> for AgentModelId {
-    fn from(id: SharedString) -> Self {
-        Self(id)
-    }
-}
-
-impl From<String> for AgentModelId {
-    fn from(id: String) -> Self {
-        Self(SharedString::from(id))
-    }
-}
-
-impl From<&str> for AgentModelId {
-    fn from(id: &str) -> Self {
-        Self(SharedString::from(id.to_owned()))
     }
 }
 
@@ -327,17 +283,6 @@ pub trait AgentConnection {
         _title: SharedString,
         _cx: &mut App,
     ) -> Option<Task<Result<SharedString>>> {
-        None
-    }
-
-    /// Returns this agent as an [Rc<dyn ModelSelector>] if the model selection capability is supported.
-    ///
-    /// If the agent does not support model selection, returns [None].
-    /// This allows sharing the selector in UI components.
-    fn model_selector(
-        &self,
-        _session_id: &acp_v2::SessionId,
-    ) -> Option<Rc<dyn AgentModelSelector>> {
         None
     }
 
@@ -684,160 +629,15 @@ impl fmt::Display for AuthRequired {
     }
 }
 
-/// Trait for agents that support listing, selecting, and querying language models.
-///
-/// This is an optional capability; agents indicate support via [AgentConnection::model_selector].
-pub trait AgentModelSelector: 'static {
-    /// Lists all available language models for this agent.
-    ///
-    /// # Parameters
-    /// - `cx`: The GPUI app context for async operations and global access.
-    ///
-    /// # Returns
-    /// A task resolving to the list of models or an error (e.g., if no models are configured).
-    fn list_models(&self, cx: &mut App) -> Task<Result<AgentModelList>>;
-
-    /// Selects a model for a specific session (thread).
-    ///
-    /// # Parameters
-    /// - `model_id`: The model to select (should be one from [list_models]).
-    /// - `cx`: The GPUI app context.
-    ///
-    /// # Returns
-    /// A task resolving to `Ok(())` on success or an error.
-    fn select_model(&self, model_id: AgentModelId, cx: &mut App) -> Task<Result<()>>;
-
-    /// Makes the session thread-only: from then on, the models selected in it
-    /// are no longer saved as the user's default. Agents that never save one
-    /// have nothing to do.
-    fn mark_thread_only(&self, _cx: &mut App) {}
-
-    /// Retrieves the currently selected model for a specific session (thread).
-    ///
-    /// # Parameters
-    /// - `cx`: The GPUI app context.
-    ///
-    /// # Returns
-    /// A task resolving to the selected model (always set) or an error (e.g., session not found).
-    fn selected_model(&self, cx: &mut App) -> Task<Result<AgentModelInfo>>;
-
-    fn favorite_model_ids(&self, _cx: &mut App) -> HashSet<AgentModelId> {
-        HashSet::default()
-    }
-
-    fn toggle_favorite_model(&self, _model_id: AgentModelId, _should_be_favorite: bool, _cx: &App) {
-    }
-
-    /// Whenever the model list is updated the receiver will be notified.
-    /// Optional for agents that don't update their model list.
-    fn watch(&self, _cx: &mut App) -> Option<watch::Receiver<()>> {
-        None
-    }
-
-    /// Returns whether the model picker should render a footer.
-    fn should_render_footer(&self) -> bool {
-        false
-    }
-}
-
-/// Icon for a model in the model selector.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentModelIcon {
-    /// A built-in icon from Zed's icon set.
-    Named(IconName),
-    /// Path to a custom SVG icon file.
-    Path(SharedString),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentModelInfo {
-    pub id: AgentModelId,
-    pub name: SharedString,
-    pub description: Option<SharedString>,
-    pub icon: Option<AgentModelIcon>,
-    pub is_latest: bool,
-    pub cost: Option<SharedString>,
-    pub disabled: Option<DisabledReason>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AgentModelGroupName(pub SharedString);
-
-#[derive(Debug, Clone)]
-pub enum AgentModelList {
-    Flat(Vec<AgentModelInfo>),
-    Grouped(IndexMap<AgentModelGroupName, Vec<AgentModelInfo>>),
-}
-
-impl AgentModelList {
-    pub fn is_empty(&self) -> bool {
-        match self {
-            AgentModelList::Flat(models) => models.is_empty(),
-            AgentModelList::Grouped(groups) => groups.is_empty(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct PermissionOptionChoice {
-    pub allow: acp_v2::PermissionOption,
-    pub deny: acp_v2::PermissionOption,
-    pub sub_patterns: Vec<String>,
-}
-
-impl PermissionOptionChoice {
-    pub fn label(&self) -> SharedString {
-        self.allow.name.clone().into()
-    }
-
-    /// Build a `SelectedPermissionOutcome` for this choice.
-    ///
-    /// If the choice carries `sub_patterns`, they are attached as
-    /// `SelectedPermissionParams::Terminal`.
-    pub fn build_outcome(&self, is_allow: bool) -> crate::SelectedPermissionOutcome {
-        let option = if is_allow { &self.allow } else { &self.deny };
-
-        let params = if !self.sub_patterns.is_empty() {
-            Some(crate::SelectedPermissionParams::Terminal {
-                patterns: self.sub_patterns.clone(),
-            })
-        } else {
-            None
-        };
-
-        crate::SelectedPermissionOutcome::new(option.option_id.clone(), option.kind.clone())
-            .params(params)
-    }
-}
-
-/// Pairs a tool's permission pattern with its display name
-///
-/// For example, a pattern of `^cargo\\s+build(\\s|$)` would display as `cargo
-/// build`. It's handy to keep these together rather than trying to derive
-/// one from the other.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PermissionPattern {
-    pub pattern: String,
-    pub display_name: String,
-}
-
 #[derive(Debug, Clone)]
 pub enum PermissionOptions {
     Flat(Vec<acp_v2::PermissionOption>),
-    Dropdown(Vec<PermissionOptionChoice>),
-    DropdownWithPatterns {
-        choices: Vec<PermissionOptionChoice>,
-        patterns: Vec<PermissionPattern>,
-        tool_name: String,
-    },
 }
 
 impl PermissionOptions {
     pub fn is_empty(&self) -> bool {
         match self {
             PermissionOptions::Flat(options) => options.is_empty(),
-            PermissionOptions::Dropdown(options) => options.is_empty(),
-            PermissionOptions::DropdownWithPatterns { choices, .. } => choices.is_empty(),
         }
     }
 
@@ -847,17 +647,6 @@ impl PermissionOptions {
     ) -> Option<&acp_v2::PermissionOption> {
         match self {
             Self::Flat(options) => options.iter().find(|option| &option.option_id == id),
-            Self::Dropdown(choices) | Self::DropdownWithPatterns { choices, .. } => {
-                choices.iter().find_map(|choice| {
-                    if &choice.allow.option_id == id {
-                        Some(&choice.allow)
-                    } else if &choice.deny.option_id == id {
-                        Some(&choice.deny)
-                    } else {
-                        None
-                    }
-                })
-            }
         }
     }
 
@@ -867,79 +656,7 @@ impl PermissionOptions {
     ) -> Option<&acp_v2::PermissionOption> {
         match self {
             PermissionOptions::Flat(options) => options.iter().find(|option| option.kind == kind),
-            PermissionOptions::Dropdown(options) => options.iter().find_map(|choice| {
-                if choice.allow.kind == kind {
-                    Some(&choice.allow)
-                } else if choice.deny.kind == kind {
-                    Some(&choice.deny)
-                } else {
-                    None
-                }
-            }),
-            PermissionOptions::DropdownWithPatterns { choices, .. } => {
-                choices.iter().find_map(|choice| {
-                    if choice.allow.kind == kind {
-                        Some(&choice.allow)
-                    } else if choice.deny.kind == kind {
-                        Some(&choice.deny)
-                    } else {
-                        None
-                    }
-                })
-            }
         }
-    }
-
-    /// Build a `SelectedPermissionOutcome` for the `DropdownWithPatterns`
-    /// variant when the user has checked specific pattern indices.
-    ///
-    /// Returns `Some` with the always-allow/deny outcome when at least one
-    /// pattern is checked. Returns `None` when zero patterns are checked,
-    /// signaling that the caller should degrade to allow-once / deny-once.
-    ///
-    /// Panics (debug) or returns `None` (release) if called on a non-
-    /// `DropdownWithPatterns` variant.
-    pub fn build_outcome_for_checked_patterns(
-        &self,
-        checked_indices: &[usize],
-        is_allow: bool,
-    ) -> Option<crate::SelectedPermissionOutcome> {
-        let PermissionOptions::DropdownWithPatterns {
-            choices, patterns, ..
-        } = self
-        else {
-            debug_assert!(
-                false,
-                "build_outcome_for_checked_patterns called on non-DropdownWithPatterns"
-            );
-            return None;
-        };
-
-        let checked_patterns: Vec<String> = patterns
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| checked_indices.contains(index))
-            .map(|(_, cp)| cp.pattern.clone())
-            .collect();
-
-        if checked_patterns.is_empty() {
-            return None;
-        }
-
-        // Use the first choice (the "Always" choice) as the base for the outcome.
-        let always_choice = choices.first()?;
-        let option = if is_allow {
-            &always_choice.allow
-        } else {
-            &always_choice.deny
-        };
-
-        let outcome =
-            crate::SelectedPermissionOutcome::new(option.option_id.clone(), option.kind.clone())
-                .params(Some(crate::SelectedPermissionParams::Terminal {
-                    patterns: checked_patterns,
-                }));
-        Some(outcome)
     }
 }
 
@@ -1371,13 +1088,6 @@ mod test_support {
             &self.auth_methods
         }
 
-        fn model_selector(
-            &self,
-            _session_id: &acp_v2::SessionId,
-        ) -> Option<Rc<dyn AgentModelSelector>> {
-            Some(self.model_selector_impl())
-        }
-
         fn new_session(
             self: Rc<Self>,
             project: Entity<Project>,
@@ -1675,50 +1385,6 @@ mod test_support {
             } else {
                 Task::ready(Ok(()))
             }
-        }
-    }
-
-    #[derive(Clone)]
-    struct StubModelSelector {
-        selected_model: Arc<Mutex<AgentModelInfo>>,
-    }
-
-    impl StubModelSelector {
-        fn new() -> Self {
-            Self {
-                selected_model: Arc::new(Mutex::new(AgentModelInfo {
-                    id: AgentModelId::new("visual-test-model"),
-                    name: "Visual Test Model".into(),
-                    description: Some("A stub model for visual testing".into()),
-                    icon: Some(AgentModelIcon::Named(ui::IconName::ZedAssistant)),
-                    is_latest: false,
-                    cost: None,
-                    disabled: None,
-                })),
-            }
-        }
-    }
-
-    impl AgentModelSelector for StubModelSelector {
-        fn list_models(&self, _cx: &mut App) -> Task<Result<AgentModelList>> {
-            let model = self.selected_model.lock().clone();
-            Task::ready(Ok(AgentModelList::Flat(vec![model])))
-        }
-
-        fn select_model(&self, model_id: AgentModelId, _cx: &mut App) -> Task<Result<()>> {
-            self.selected_model.lock().id = model_id;
-            Task::ready(Ok(()))
-        }
-
-        fn selected_model(&self, _cx: &mut App) -> Task<Result<AgentModelInfo>> {
-            Task::ready(Ok(self.selected_model.lock().clone()))
-        }
-    }
-
-    impl StubAgentConnection {
-        /// Returns a model selector for this stub connection.
-        pub fn model_selector_impl(&self) -> Rc<dyn AgentModelSelector> {
-            Rc::new(StubModelSelector::new())
         }
     }
 }

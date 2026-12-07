@@ -43,7 +43,6 @@ gpui.workspace = true
 gpui_tokio = { workspace = true, optional = true }
 http_client.workspace = true
 indoc = { workspace = true, optional = true }
-language_model.workspace = true
 log.workspace = true
 project.workspace = true
 release_channel.workspace = true
@@ -60,7 +59,6 @@ terminal.workspace = true
 uuid.workspace = true
 util.workspace = true
 watch.workspace = true
-zed_credentials_provider.workspace = true
 
 [dev-dependencies]
 client = { workspace = true, features = ["test-support"] }

@@ -33,7 +33,7 @@ body:
       description: |
         Open the command palette in Zed, then type “zed: copy system specs into clipboard”.
       placeholder: |
-        Zed: v0.215.0 (Zed Nightly bfe141ea79aa4984028934067ba75c48d99136ae)
+        Zed: v0.215.0 (Zed)
         OS: macOS 15.1
         Memory: 36 GiB
         Architecture: aarch64
@@ -93,12 +93,11 @@ body:
       required: false
   - type: textarea
     attributes:
-      label: (for AI issues) Model provider details
+      label: (for agent issues) Agent details
       placeholder: |
-        - Provider: (Anthropic via API key, Copilot Chat, Mistral, OpenAI, etc.)
-        - Model Name: (Claude Sonnet 4.5, Gemini 3.1 Pro, GPT-5)
-        - Mode: (Agent Panel, Inline Assistant, or Terminal Assistant)
-        - Other details (ACPs, MCPs, other settings, etc.):
+        - Agent: (its `agent_servers` entry, e.g. claude-acp)
+        - Agent version:
+        - Other details (MCP servers, skills, other settings, etc.):
     validations:
       required: false
   - type: dropdown

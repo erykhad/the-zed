@@ -7,7 +7,7 @@ description: Run agent CLIs and TUIs directly in terminal-backed threads in Zed.
 
 Terminal Threads are terminal-backed threads in the [Threads Sidebar](./parallel-agents.md#threads-sidebar). Use them when you want to run an agent CLI or TUI directly in Zed.
 
-Terminal Threads are different from [External Agents](./external-agents.md). External Agents integrate with Zed through ACP and render as agent threads. Terminal Threads run the native command-line tool in a terminal that Zed organizes as a thread.
+Terminal Threads are different from [agent threads](./external-agents.md). Agents integrate with Zed through ACP and render as agent threads. Terminal Threads run the native command-line tool in a terminal that Zed organizes as a thread.
 
 ## What Zed Owns {#what-zed-owns}
 
@@ -28,7 +28,7 @@ The CLI or TUI running inside the terminal owns its own:
 - skills and instruction files
 - MCP configuration
 
-[Zed Agent profiles](./agent-profiles.md), Zed Agent tool permissions, Zed Skills, and Zed Agent MCP settings do not automatically apply to Terminal Threads.
+Zed's MCP server settings do not automatically apply to Terminal Threads.
 
 ## Opening a Terminal Thread {#opening-a-terminal-thread}
 
@@ -161,7 +161,7 @@ terminal_title = ["spinner", "project-name", "run-state", "thread-title"]
 
 Credentials come from the terminal session and the CLI/TUI running inside it.
 
-In remote projects, the CLI may read the remote shell environment and remote config files. In local Terminal Threads, it reads the local shell environment and local config files. Zed does not copy [API keys from LLM provider settings](./use-api-access.md) into Terminal Threads.
+In remote projects, the CLI may read the remote shell environment and remote config files. In local Terminal Threads, it reads the local shell environment and local config files.
 
 ## When to Use Terminal Threads {#when-to-use-terminal-threads}
 
@@ -172,4 +172,4 @@ Use Terminal Threads when:
 - you want subscription behavior owned by the CLI
 - you want the CLI to use its own native config files
 
-For ACP-integrated agents, see [External Agents](./external-agents.md).
+For ACP-integrated agents, see [Agents](./external-agents.md).

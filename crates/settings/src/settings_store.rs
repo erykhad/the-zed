@@ -795,35 +795,18 @@ impl SettingsStore {
     }
 
     #[inline(always)]
-    fn parse_and_migrate_zed_settings<SettingsContentType: RootUserSettings>(
+    fn parse_zed_settings<SettingsContentType: RootUserSettings>(
         &mut self,
         user_settings_content: &str,
         file: SettingsFile,
     ) -> (Option<SettingsContentType>, SettingsParseResult) {
-        let mut migration_status = MigrationStatus::NotNeeded;
         let (settings, parse_status) = if user_settings_content.is_empty() {
             SettingsContentType::parse_json("{}")
         } else {
-            let migration_res = migrator::migrate_settings(user_settings_content);
-            migration_status = match &migration_res {
-                Ok(Some(_)) => MigrationStatus::Succeeded,
-                Ok(None) => MigrationStatus::NotNeeded,
-                Err(err) => MigrationStatus::Failed {
-                    error: err.to_string(),
-                },
-            };
-            let content = match &migration_res {
-                Ok(Some(content)) => content,
-                Ok(None) => user_settings_content,
-                Err(_) => user_settings_content,
-            };
-            SettingsContentType::parse_json(content)
+            SettingsContentType::parse_json(user_settings_content)
         };
 
-        let result = SettingsParseResult {
-            parse_status,
-            migration_status,
-        };
+        let result = SettingsParseResult { parse_status };
         self.file_errors.insert(file, result.clone());
         return (settings, result);
     }
@@ -966,12 +949,11 @@ impl SettingsStore {
         if self.last_user_settings_content.as_deref() == Some(user_settings_content) {
             return SettingsParseResult {
                 parse_status: ParseStatus::Unchanged,
-                migration_status: MigrationStatus::NotNeeded,
             };
         }
         self.last_user_settings_content = Some(user_settings_content.to_string());
 
-        let (settings, parse_result) = self.parse_and_migrate_zed_settings::<UserSettingsContent>(
+        let (settings, parse_result) = self.parse_zed_settings::<UserSettingsContent>(
             user_settings_content,
             SettingsFile::User,
         );
@@ -993,12 +975,11 @@ impl SettingsStore {
         if self.last_global_settings_content.as_deref() == Some(global_settings_content) {
             return SettingsParseResult {
                 parse_status: ParseStatus::Unchanged,
-                migration_status: MigrationStatus::NotNeeded,
             };
         }
         self.last_global_settings_content = Some(global_settings_content.to_string());
 
-        let (settings, parse_result) = self.parse_and_migrate_zed_settings::<SettingsContent>(
+        let (settings, parse_result) = self.parse_zed_settings::<SettingsContent>(
             global_settings_content,
             SettingsFile::Global,
         );
@@ -1100,7 +1081,7 @@ impl SettingsStore {
                 Some(settings_contents),
             ) => {
                 let (new_settings, parse_result) = self
-                    .parse_and_migrate_zed_settings::<ProjectSettingsContent>(
+                    .parse_zed_settings::<ProjectSettingsContent>(
                         settings_contents,
                         SettingsFile::Project((root_id, directory_path.clone())),
                     );
@@ -1492,77 +1473,45 @@ impl SettingsStore {
     }
 }
 
-/// The result of parsing settings, including any migration attempts
+/// The result of parsing a settings file
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsParseResult {
-    /// The result of parsing the settings file (possibly after migration)
     pub parse_status: ParseStatus,
-    /// The result of attempting to migrate the settings file
-    pub migration_status: MigrationStatus,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MigrationStatus {
-    /// No migration was needed - settings are up to date
-    NotNeeded,
-    /// Settings were automatically migrated in memory, but the file needs to be updated
-    Succeeded,
-    /// Migration was attempted but failed. Original settings were parsed instead.
-    Failed { error: String },
 }
 
 impl Default for SettingsParseResult {
     fn default() -> Self {
         Self {
             parse_status: ParseStatus::Success,
-            migration_status: MigrationStatus::NotNeeded,
         }
     }
 }
 
 impl SettingsParseResult {
-    pub fn unwrap(self) -> bool {
+    pub fn unwrap(self) {
         self.result().unwrap()
     }
 
-    pub fn expect(self, message: &str) -> bool {
+    pub fn expect(self, message: &str) {
         self.result().expect(message)
     }
 
     /// Formats the ParseResult as a Result type. This is a lossy conversion
-    pub fn result(self) -> Result<bool> {
-        let migration_result = match self.migration_status {
-            MigrationStatus::NotNeeded => Ok(false),
-            MigrationStatus::Succeeded => Ok(true),
-            MigrationStatus::Failed { error } => {
-                Err(anyhow::format_err!(error)).context("Failed to migrate settings")
-            }
-        };
-
-        let parse_result = match self.parse_status {
+    pub fn result(self) -> Result<()> {
+        match self.parse_status {
             ParseStatus::Success | ParseStatus::Unchanged => Ok(()),
             ParseStatus::Failed { error } => {
                 Err(anyhow::format_err!(error)).context("Failed to parse settings")
             }
-        };
-
-        match (migration_result, parse_result) {
-            (migration_result @ Ok(_), Ok(())) => migration_result,
-            (Err(migration_err), Ok(())) => Err(migration_err),
-            (_, Err(parse_err)) => Err(parse_err),
         }
     }
 
-    /// Returns true if there were any errors migrating and parsing the settings content or if migration was required but there were no errors
+    /// Returns true if there were any errors parsing the settings content
     pub fn requires_user_action(&self) -> bool {
         matches!(self.parse_status, ParseStatus::Failed { .. })
-            || matches!(
-                self.migration_status,
-                MigrationStatus::Succeeded | MigrationStatus::Failed { .. }
-            )
     }
 
-    pub fn ok(self) -> Option<bool> {
+    pub fn ok(self) -> Option<()> {
         self.result().ok()
     }
 
@@ -1787,7 +1736,6 @@ mod tests {
 
         let success = SettingsParseResult {
             parse_status: ParseStatus::Success,
-            migration_status: MigrationStatus::NotNeeded,
         };
         let parse_results = Rc::new(RefCell::new(Vec::new()));
 
@@ -1849,7 +1797,6 @@ mod tests {
                 success.clone(),
                 SettingsParseResult {
                     parse_status: ParseStatus::Unchanged,
-                    migration_status: MigrationStatus::NotNeeded
                 }
             ]
         );
@@ -2247,7 +2194,6 @@ mod tests {
             .unindent(),
             r#" { "editor.tabSize": 37 } "#.to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2268,7 +2214,6 @@ mod tests {
             .unindent(),
             r#"{ "editor.tabSize": 42 }"#.to_owned(),
             r#"{
-                "base_keymap": "VSCode",
                 "minimap": {
                     "show": "always"
                 },
@@ -2291,7 +2236,6 @@ mod tests {
             .unindent(),
             r#"{}"#.to_owned(),
             r#"{
-                "base_keymap": "VSCode",
                 "minimap": {
                     "show": "always"
                 },
@@ -2318,7 +2262,6 @@ mod tests {
               "outline_panel": {
                 "git_status": true
               },
-              "base_keymap": "VSCode",
               "tabs": {
                 "git_status": true
               },
@@ -2348,7 +2291,6 @@ mod tests {
                 "sort_mode": "mixed",
                 "sort_order": "lower"
               },
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               }
@@ -2367,7 +2309,6 @@ mod tests {
             .unindent(),
             r#"{ "editor.fontFamily": "Cascadia Code, 'Consolas', Courier New" }"#.to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2394,7 +2335,6 @@ mod tests {
               "terminal": {
                 "bell": "system"
               },
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               }
@@ -2416,7 +2356,6 @@ mod tests {
               "terminal": {
                 "bell": "off"
               },
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               }
@@ -2438,7 +2377,6 @@ mod tests {
               "terminal": {
                 "bell": "system"
               },
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               }
@@ -2460,7 +2398,6 @@ mod tests {
               "terminal": {
                 "bell": "off"
               },
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               }
@@ -2486,7 +2423,6 @@ mod tests {
               "terminal": {
                 "bell": "off"
               },
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               }
@@ -2509,7 +2445,6 @@ mod tests {
             }"#
             .to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2531,7 +2466,6 @@ mod tests {
             r#"{ "editor.formatOnSave": true, "editor.formatOnSaveMode": "modificationsIfAvailable" }"#
                 .to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2552,7 +2486,6 @@ mod tests {
             r#"{ "editor.formatOnSave": true, "editor.formatOnSaveMode": "modifications" }"#
                 .to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2572,7 +2505,6 @@ mod tests {
             .unindent(),
             r#"{ "editor.formatOnSave": true, "editor.formatOnSaveMode": "file" }"#.to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2593,7 +2525,6 @@ mod tests {
             r#"{ "editor.formatOnSave": false, "editor.formatOnSaveMode": "modifications" }"#
                 .to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2613,7 +2544,6 @@ mod tests {
             .unindent(),
             r#"{ "editor.formatOnSaveMode": "modifications" }"#.to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               }
@@ -2632,7 +2562,6 @@ mod tests {
             .unindent(),
             r#"{ "editor.formatOnSave": true }"#.to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2652,7 +2581,6 @@ mod tests {
             .unindent(),
             r#"{ "editor.formatOnSave": false }"#.to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2676,7 +2604,6 @@ mod tests {
             .unindent(),
             r#"{ "files.associations": { "*.keymap": "c" } }"#.to_owned(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2701,7 +2628,6 @@ mod tests {
             }"#
             .unindent(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               },
@@ -2724,7 +2650,6 @@ mod tests {
             }"#
             .unindent(),
             r#"{
-              "base_keymap": "VSCode",
               "minimap": {
                 "show": "always"
               }
@@ -3254,51 +3179,6 @@ mod tests {
         }
 
         Ok(())
-    }
-
-    #[gpui::test]
-    fn test_agent_profile_tool_schema(cx: &mut App) {
-        SettingsStore::test(cx);
-
-        let schema = SettingsStore::json_schema(&SettingsJsonSchemaParams {
-            language_names: &[],
-            font_names: &[],
-            theme_names: &[],
-            icon_theme_names: &[],
-            lsp_adapter_names: &[],
-            action_names: &[],
-            action_documentation: &HashMap::default(),
-            deprecations: &HashMap::default(),
-            deprecation_messages: &HashMap::default(),
-        });
-        let tools = schema
-            .pointer("/$defs/AgentProfileContent/properties/tools")
-            .expect("agent profile tools schema should exist");
-        let properties = tools
-            .get("properties")
-            .and_then(Value::as_object)
-            .expect("agent profile tools should have named properties");
-        let boolean_schema = serde_json::json!({ "type": "boolean" });
-        for tool_schema in properties.values() {
-            assert_eq!(tool_schema, &boolean_schema);
-        }
-        assert_eq!(tools.get("additionalProperties"), Some(&Value::Bool(false)));
-
-        let defaults: Value = crate::parse_json_with_comments(default_settings().as_ref())
-            .expect("default settings should parse");
-        for profile in ["write", "ask"] {
-            let path = format!("/agent/profiles/{profile}/tools");
-            let default_tools = defaults
-                .pointer(&path)
-                .and_then(Value::as_object)
-                .expect("built-in profile should have tools");
-            for tool_name in default_tools.keys() {
-                assert!(
-                    properties.contains_key(tool_name),
-                    "{profile} tool {tool_name} should be suggested in the schema"
-                );
-            }
-        }
     }
 
     #[gpui::test]

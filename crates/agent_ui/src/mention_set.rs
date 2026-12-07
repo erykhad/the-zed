@@ -1,8 +1,6 @@
 use crate::diagnostics::{DiagnosticsOptions, codeblock_fence_for_path, collect_diagnostics};
-use acp_thread::{MentionUri, selection_name};
-use agent::{ThreadStore, outline};
-use agent_client_protocol::v2::schema as acp;
-use agent_servers::{AgentServer, AgentServerDelegate};
+use crate::mention_image::{MENTION_IMAGE_FORMAT, encode_mention_image};
+use acp_thread::{MentionUri, outline, selection_name};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
 use editor::{
@@ -13,13 +11,11 @@ use editor::{
 use fs::Fs;
 use futures::{AsyncReadExt as _, FutureExt as _, future::Shared};
 use gpui::{
-    AppContext, ClipboardEntry, Context, Empty, Entity, EntityId, Image, ImageFormat, Img,
-    SharedString, Task, WeakEntity,
+    AppContext, Context, Empty, Entity, EntityId, Image, ImageFormat, Img, SharedString, Task,
+    WeakEntity,
 };
 use http_client::{AsyncBody, HttpClientWithUrl};
-use itertools::Either;
 use language::Buffer;
-use language_model::{LanguageModelImage, LanguageModelImageExt};
 use multi_buffer::MultiBufferRow;
 use postage::stream::Stream as _;
 use project::{Project, ProjectItem, ProjectPath, Worktree};
@@ -60,16 +56,14 @@ pub struct MentionImage {
 
 pub struct MentionSet {
     project: WeakEntity<Project>,
-    thread_store: Option<Entity<ThreadStore>>,
     mentions: HashMap<CreaseId, (MentionUri, MentionTask)>,
     crease_entities: HashMap<CreaseId, Entity<LoadingContext>>,
 }
 
 impl MentionSet {
-    pub fn new(project: WeakEntity<Project>, thread_store: Option<Entity<ThreadStore>>) -> Self {
+    pub fn new(project: WeakEntity<Project>) -> Self {
         Self {
             project,
-            thread_store,
             mentions: HashMap::default(),
             crease_entities: HashMap::default(),
         }
@@ -138,7 +132,7 @@ impl MentionSet {
         match mention_uri {
             MentionUri::Fetch { url } => self.confirm_mention_for_fetch(url, http_client, cx),
             MentionUri::Directory { .. } => Task::ready(Ok(Mention::Link)),
-            MentionUri::Thread { id, .. } => self.confirm_mention_for_thread(id, cx),
+            MentionUri::Thread { .. } => self.confirm_mention_for_thread(),
             MentionUri::File { abs_path } => {
                 self.confirm_mention_for_file(abs_path, supports_images, cx)
             }
@@ -169,8 +163,7 @@ impl MentionSet {
             ))),
             MentionUri::PastedImage { .. }
             | MentionUri::TerminalSelection { .. }
-            | MentionUri::MergeConflict { .. }
-            | MentionUri::Rule { .. } => {
+            | MentionUri::MergeConflict { .. } => {
                 Task::ready(Err(anyhow!("Unsupported mention URI type for paste")))
             }
         }
@@ -180,10 +173,6 @@ impl MentionSet {
         self.mentions.remove(crease_id);
         self.crease_entities.remove(crease_id);
         self.recompute_disambiguation(cx);
-    }
-
-    pub fn creases(&self) -> HashSet<CreaseId> {
-        self.mentions.keys().cloned().collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -206,12 +195,6 @@ impl MentionSet {
         let (uri, task) = self.mentions.get(crease_id)?;
         let mention = task.clone().now_or_never().and_then(|result| result.ok());
         Some((uri.clone(), mention))
-    }
-
-    pub fn set_mentions(&mut self, mentions: HashMap<CreaseId, (MentionUri, MentionTask)>) {
-        self.crease_entities
-            .retain(|id, _| mentions.contains_key(id));
-        self.mentions = mentions;
     }
 
     pub fn clear(&mut self) -> impl Iterator<Item = (CreaseId, (MentionUri, MentionTask))> {
@@ -314,7 +297,7 @@ impl MentionSet {
                 self.confirm_mention_for_fetch(url, workspace.read(cx).client().http_client(), cx)
             }
             MentionUri::Directory { .. } => Task::ready(Ok(Mention::Link)),
-            MentionUri::Thread { id, .. } => self.confirm_mention_for_thread(id, cx),
+            MentionUri::Thread { .. } => self.confirm_mention_for_thread(),
             MentionUri::File { abs_path } => {
                 self.confirm_mention_for_file(abs_path, supports_images, cx)
             }
@@ -352,10 +335,6 @@ impl MentionSet {
             MentionUri::MergeConflict { .. } => {
                 debug_panic!("unexpected merge conflict URI");
                 Task::ready(Err(anyhow!("unexpected merge conflict URI")))
-            }
-            MentionUri::Rule { .. } => {
-                debug_panic!("unexpected rule URI");
-                Task::ready(Err(anyhow!("unexpected rule URI")))
             }
         };
         let task = cx
@@ -413,13 +392,11 @@ impl MentionSet {
             return cx.spawn(async move |_, cx| {
                 let image = task.await?;
                 let image = image.update(cx, |image, _| image.image.clone());
-                let image = cx
-                    .update(|cx| LanguageModelImage::from_image(image, cx))
-                    .await;
+                let image = cx.update(|cx| encode_mention_image(image, cx)).await;
                 if let Some(image) = image {
                     Ok(Mention::Image(MentionImage {
-                        data: image.source,
-                        format: LanguageModelImage::FORMAT,
+                        data: image.into(),
+                        format: MENTION_IMAGE_FORMAT,
                     }))
                 } else {
                     Err(anyhow!("Failed to convert image"))
@@ -517,7 +494,7 @@ impl MentionSet {
         if let Some(project) = self.project.upgrade()
             && let Some(buffer) = project.update(cx, |project, cx| {
                 if source == agent_skills::SkillSource::Global.display_label()
-                    && agent::global_skills_are_remote(project)
+                    && project.is_via_remote_server()
                 {
                     return Some(project.open_local_buffer(&skill_file_path, cx));
                 }
@@ -635,41 +612,8 @@ impl MentionSet {
         });
     }
 
-    fn confirm_mention_for_thread(
-        &mut self,
-        id: acp::SessionId,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Mention>> {
-        let Some(thread_store) = self.thread_store.clone() else {
-            return Task::ready(Err(anyhow!(
-                "Thread mentions are only supported for the native agent"
-            )));
-        };
-        let Some(project) = self.project.upgrade() else {
-            return Task::ready(Err(anyhow!("project not found")));
-        };
-
-        let server = Rc::new(agent::NativeAgentServer::new(
-            project.read(cx).fs().clone(),
-            thread_store,
-        ));
-        let delegate =
-            AgentServerDelegate::new(project.read(cx).agent_server_store().clone(), None, None);
-        let connection = server.connect(delegate, project.clone(), cx);
-        cx.spawn(async move |_, cx| {
-            let agent = connection.await?;
-            let agent = agent.downcast::<agent::NativeAgentConnection>().unwrap();
-            let summary = agent
-                .0
-                .update(cx, |agent, cx| {
-                    agent.thread_summary(id, project.clone(), cx)
-                })
-                .await?;
-            Ok(Mention::Text {
-                content: summary.to_string(),
-                tracked_buffers: Vec::new(),
-            })
-        })
+    fn confirm_mention_for_thread(&self) -> Task<Result<Mention>> {
+        Task::ready(Err(anyhow!("Thread mentions aren't supported")))
     }
 
     fn confirm_mention_for_diagnostics(
@@ -820,31 +764,7 @@ mod tests {
         cx.update(|cx| {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             release_channel::init(Version::new(0, 0, 0), cx);
-            prompt_store::init(cx);
         });
-    }
-
-    #[gpui::test]
-    async fn test_thread_mentions_disabled(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree("/project", json!({"file": ""})).await;
-        let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
-        let thread_store = None;
-        let mention_set = cx.new(|_cx| MentionSet::new(project.downgrade(), thread_store));
-
-        let task = mention_set.update(cx, |mention_set, cx| {
-            mention_set.confirm_mention_for_thread(acp::SessionId::new("thread-1"), cx)
-        });
-
-        let error = task.await.unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Thread mentions are only supported for the native agent"),
-            "Unexpected error: {error:#}"
-        );
     }
 
     #[gpui::test]
@@ -858,7 +778,7 @@ mod tests {
         )
         .await;
         let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
-        let mention_set = cx.new(|_cx| MentionSet::new(project.downgrade(), None));
+        let mention_set = cx.new(|_cx| MentionSet::new(project.downgrade()));
 
         let mention_task = mention_set.update(cx, |mention_set, cx| {
             let http_client = project.read(cx).client().http_client();
@@ -919,7 +839,7 @@ mod tests {
             .insert_tree(skill_directory, json!({ "SKILL.md": "project copy" }))
             .await;
         let project = Project::test(project_fs, [Path::new(worktree_root)], cx).await;
-        let mention_set = cx.new(|_cx| MentionSet::new(project.downgrade(), None));
+        let mention_set = cx.new(|_cx| MentionSet::new(project.downgrade()));
 
         let mention_task = mention_set.update(cx, |mention_set, cx| {
             let http_client = project.read(cx).client().http_client();
@@ -1057,14 +977,14 @@ pub(crate) async fn insert_images_as_context(
         let task = cx
             .spawn(async move |cx| {
                 let image = cx
-                    .update(|_, cx| LanguageModelImage::from_image(image, cx))
+                    .update(|_, cx| encode_mention_image(image, cx))
                     .map_err(|e| e.to_string())?
                     .await;
                 drop(tx);
                 if let Some(image) = image {
                     Ok(Mention::Image(MentionImage {
-                        data: image.source,
-                        format: LanguageModelImage::FORMAT,
+                        data: image.into(),
+                        format: MENTION_IMAGE_FORMAT,
                     }))
                 } else {
                     Err("Failed to convert image".into())
@@ -1145,65 +1065,6 @@ pub(crate) fn load_external_image_from_path(
         .unwrap_or_else(|| default_name.clone());
 
     Some((Image::from_bytes(format, content), name))
-}
-
-pub(crate) fn paste_images_as_context(
-    editor: Entity<Editor>,
-    mention_set: Entity<MentionSet>,
-    workspace: WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Task<()>> {
-    let clipboard = cx.read_from_clipboard()?;
-
-    // Only handle paste if the first clipboard entry is an image or file path.
-    // If text comes first, return None so the caller falls through to text paste.
-    // This respects the priority order set by the source application.
-    if matches!(
-        clipboard.entries().first(),
-        Some(ClipboardEntry::String(_)) | None
-    ) {
-        return None;
-    }
-
-    // When this handles the paste, the caller stops the editor's own text paste, so fall
-    // back to pasting the clipboard's text (e.g. non-image file paths) if no images load.
-    let fallback_text = clipboard.text();
-
-    Some(window.spawn(cx, async move |mut cx| {
-        use itertools::Itertools;
-        let default_name: SharedString = "Image".into();
-        let (mut images, paths): (Vec<(gpui::Image, SharedString)>, Vec<_>) = clipboard
-            .into_entries()
-            .filter_map(|entry| match entry {
-                ClipboardEntry::Image(image) => Some(Either::Left((image, default_name.clone()))),
-                ClipboardEntry::ExternalPaths(paths) => Some(Either::Right(paths)),
-                _ => None,
-            })
-            .partition_map::<Vec<_>, Vec<_>, _, _, _>(std::convert::identity);
-
-        // A bitmap and image files in the clipboard are usually the same image (e.g. a
-        // screenshot saved to a temporary file), so only load files when there's no bitmap.
-        if images.is_empty() && !paths.is_empty() {
-            images = cx
-                .background_spawn(async move {
-                    paths
-                        .into_iter()
-                        .flat_map(|paths| paths.paths().to_owned())
-                        .filter_map(|path| load_external_image_from_path(&path, &default_name))
-                        .collect::<Vec<_>>()
-                })
-                .await;
-        }
-
-        if !images.is_empty() {
-            insert_images_as_context(images, editor, mention_set, workspace, &mut cx).await;
-        } else if let Some(text) = fallback_text {
-            editor
-                .update_in(cx, |editor, window, cx| editor.insert(&text, window, cx))
-                .ok();
-        }
-    }))
 }
 
 pub(crate) fn insert_crease_for_mention(

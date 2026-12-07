@@ -571,9 +571,6 @@ impl AutoUpdater {
                     .log_err();
             }
 
-            #[cfg(all(not(target_os = "windows"), not(test)))]
-            cx.background_spawn(cleanup_stale_installer_dirs()).detach();
-
             loop {
                 this.update(cx, |this, cx| this.poll(UpdateCheckType::Automatic, cx))?;
                 cx.background_executor().timer(poll_interval).await;
@@ -1297,52 +1294,6 @@ async fn install_release_macos(
     );
 
     Ok(None)
-}
-
-/// Removes stale installer dirs from the system temp dir. Older Zed versions
-/// leaked one per update by deleting the dir while the downloaded disk image
-/// was still mounted inside it, which made the deletion fail silently.
-#[cfg(any(rust_analyzer, all(not(target_os = "windows"), not(test))))]
-async fn cleanup_stale_installer_dirs() {
-    const STALE_INSTALLER_DIR_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-
-    let temp_dir = std::env::temp_dir();
-    let Ok(mut entries) = fs::read_dir(&temp_dir).await else {
-        log::warn!("failed to read temp dir {temp_dir:?} while cleaning up installer dirs");
-        return;
-    };
-    while let Some(entry) = entries.next().await {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(INSTALLER_DIR_PREFIX)
-        {
-            continue;
-        }
-        // Leave recent dirs alone, as they may belong to an update currently
-        // in progress in another Zed instance.
-        let is_stale = entry.metadata().await.ok().is_some_and(|metadata| {
-            metadata.is_dir()
-                && metadata.modified().ok().is_some_and(|modified| {
-                    SystemTime::now()
-                        .duration_since(modified)
-                        .is_ok_and(|age| age > STALE_INSTALLER_DIR_AGE)
-                })
-        });
-        if is_stale {
-            if let Err(error) = fs::remove_dir_all(entry.path()).await {
-                log::warn!(
-                    "failed to remove stale installer dir {:?}: {error}",
-                    entry.path()
-                );
-            } else {
-                log::info!("removed stale installer dir {:?}", entry.path());
-            }
-        }
-    }
 }
 
 async fn cleanup_windows() -> Result<()> {

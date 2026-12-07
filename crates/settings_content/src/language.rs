@@ -94,19 +94,13 @@ pub enum EditPredictionProvider {
     None,
     #[default]
     Copilot,
-    Codestral,
-    OpenAiCompatibleApi,
-    Mercury,
 }
 
 impl EditPredictionProvider {
     pub fn display_name(&self) -> Option<&'static str> {
         match self {
             EditPredictionProvider::Copilot => Some("GitHub Copilot"),
-            EditPredictionProvider::Codestral => Some("Codestral"),
-            EditPredictionProvider::Mercury => Some("Mercury"),
             EditPredictionProvider::None => None,
-            EditPredictionProvider::OpenAiCompatibleApi => Some("OpenAI-Compatible API"),
         }
     }
 }
@@ -149,72 +143,12 @@ pub struct EditPredictionSettingsContent {
     pub mode: Option<EditPredictionsMode>,
     /// Settings specific to GitHub Copilot.
     pub copilot: Option<CopilotEditPredictionSettingsContent>,
-    /// Settings specific to Codestral.
-    pub codestral: Option<CodestralSettingsContent>,
-    /// Settings specific to using custom OpenAI-compatible servers for edit prediction.
-    pub open_ai_compatible_api: Option<CustomEditPredictionProviderSettingsContent>,
-    /// Settings specific to the Mercury Edit Predictions provider.
-    pub mercury: Option<MercuryEditPredictionSettingsContent>,
-}
-
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct CustomEditPredictionProviderSettingsContent {
-    /// Api URL to use for completions.
-    ///
-    /// Default: ""
-    pub api_url: Option<String>,
-    /// The prompt format to use for completions. Set to `""` to have the format be derived from the model name.
-    ///
-    /// Default: ""
-    pub prompt_format: Option<EditPredictionPromptFormatContent>,
-    /// The name of the model.
-    ///
-    /// Default: ""
-    pub model: Option<String>,
-    /// Maximum tokens to generate for FIM models and self-hosted Sweep rewrite responses.
-    ///
-    /// Default: 256
-    pub max_output_tokens: Option<u32>,
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 0
-    pub prediction_debounce: Option<DelayMs>,
-}
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    strum::VariantArray,
-    strum::VariantNames,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum EditPredictionPromptFormatContent {
-    #[default]
-    Infer,
-    CodeLlama,
-    StarCoder,
-    DeepseekCoder,
-    Qwen,
-    CodeGemma,
-    Codestral,
-    Glm,
-    Sweep,
 }
 
 #[with_fallible_options]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
 pub struct CopilotSettingsContent {
-    /// Enterprise URI shared by Copilot Chat and edit predictions.
+    /// GitHub Enterprise URI for Copilot edit predictions.
     ///
     /// Default: none
     pub enterprise_uri: Option<String>,
@@ -242,39 +176,6 @@ pub struct CopilotEditPredictionSettingsContent {
     pub prediction_debounce: Option<DelayMs>,
 }
 
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct CodestralSettingsContent {
-    /// Model to use for completions.
-    ///
-    /// Default: "codestral-latest"
-    pub model: Option<String>,
-    /// Maximum tokens to generate.
-    ///
-    /// Default: 150
-    pub max_tokens: Option<u32>,
-    /// Api URL to use for completions.
-    ///
-    /// Default: "https://codestral.mistral.ai"
-    pub api_url: Option<String>,
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 150
-    pub prediction_debounce: Option<DelayMs>,
-}
-
-/// Settings specific to the Mercury Edit Predictions provider.
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct MercuryEditPredictionSettingsContent {
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 0
-    pub prediction_debounce: Option<DelayMs>,
-}
-
 /// Controls whether Zed collects training data when using Zed's Edit Predictions.
 /// The mode in which edit predictions should be displayed.
 #[derive(
@@ -295,11 +196,9 @@ pub struct MercuryEditPredictionSettingsContent {
 pub enum EditPredictionsMode {
     /// If provider supports it, display inline when holding modifier key (e.g., alt).
     /// Otherwise, eager preview is used.
-    #[serde(alias = "auto")]
     Subtle,
     /// Display inline when there are no language server completions available.
     #[default]
-    #[serde(alias = "eager_preview")]
     Eager,
 }
 
@@ -353,7 +252,6 @@ pub enum SoftWrap {
     /// Soft wrap lines that exceed the editor width.
     EditorWidth,
     /// Soft wrap line at the preferred line length or the editor width (whichever is smaller).
-    #[serde(alias = "preferred_line_length")]
     Bounded,
 }
 
@@ -568,9 +466,6 @@ pub struct LanguageSettingsContent {
     /// Default: "off"
     pub document_symbols: Option<DocumentSymbols>,
     /// Controls where the `editor::Rewrap` action is allowed for this language.
-    ///
-    /// Note: This setting has no effect in Vim mode, as rewrap is already
-    /// allowed everywhere.
     ///
     /// Default: "in_comments"
     pub allow_rewrap: Option<RewrapBehavior>,

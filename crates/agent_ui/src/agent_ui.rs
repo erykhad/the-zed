@@ -3,10 +3,8 @@ pub mod agent_connection_store;
 mod agent_diff;
 mod agent_panel;
 mod agent_registry_ui;
-mod buffer_codegen;
 mod completion_provider;
 mod config_options;
-mod context;
 mod context_server_configuration;
 pub(crate) mod conversation_view;
 mod diagnostics;
@@ -14,18 +12,12 @@ pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
 mod host_threads;
-mod inline_assistant;
-mod inline_prompt_editor;
+mod mention_image;
 mod mention_set;
 mod message_editor;
 mod mode_selector;
 mod model_search;
-mod model_selector;
-mod model_selector_popover;
-mod profile_selector;
 mod system_notifications;
-mod terminal_codegen;
-mod terminal_inline_assistant;
 pub mod terminal_thread_metadata_store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -42,41 +34,38 @@ use std::sync::Arc;
 
 use ::ui::IconName;
 use agent_client_protocol::v2::schema as acp_v2;
-use agent_settings::{AgentProfileId, AgentSettings};
+use agent_settings::AgentSettings;
 use anyhow::Context as _;
 use command_palette_hooks::CommandPaletteFilter;
 use editor::{Editor, scroll::Autoscroll};
 use fs::Fs;
 use gpui::{
-    Action, App, Context, Entity, ImageSource, ReadGlobal as _, Resource, SharedString, SharedUri,
-    TaskExt, Window, actions,
+    Action, App, Context, ImageSource, Resource, SharedString, SharedUri, TaskExt, Window, actions,
 };
 use language::{
     LanguageRegistry,
     language_settings::{AllLanguageSettings, EditPredictionProvider},
 };
-use language_model::{LanguageModelId, LanguageModelProviderId, LanguageModelRegistry};
 use project::{AgentId, DisableAiSettings, Project, ProjectPath};
-use prompt_store::{self, PromptBuilder, rules_to_skills_migration};
 use rope::Point;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use settings::{LanguageModelSelection, Settings as _, SettingsStore};
+use settings::{Settings as _, SettingsStore};
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
+use terminal_view::terminal_panel::TerminalPanel;
 use util::{
     paths::SanitizedPath,
     rel_path::{RelPath, RelPathBuf},
 };
 use workspace::Workspace;
 
-use crate::agent_configuration::ManageProfilesModal;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
-    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, ThreadTitleRegenerationResult,
+    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, default_agent,
+    is_agent_configured,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
-pub use crate::inline_assistant::InlineAssistant;
 pub use crate::message_editor::MessageEditorEvent;
 pub use crate::thread_metadata_store::ThreadId;
 pub use agent_diff::{AgentDiffPane, AgentDiffToolbar};
@@ -85,8 +74,6 @@ pub use conversation_view::{ConversationView, StateChange};
 pub use external_source_prompt::ExternalSourcePrompt;
 pub use host_threads::HostThreads;
 pub(crate) use mode_selector::ModeSelector;
-pub(crate) use model_selector::ModelSelector;
-pub(crate) use model_selector_popover::ModelSelectorPopover;
 pub use thread_import::{
     AcpThreadImportOnboarding, CrossChannelImportOnboarding, ThreadImportModal,
     channels_with_threads, import_threads_from_other_channels,
@@ -262,7 +249,6 @@ pub(crate) fn open_abs_path_at_point(
 }
 
 pub const DEFAULT_THREAD_TITLE: &str = "New Agent Thread";
-const PARALLEL_AGENT_LAYOUT_BACKFILL_KEY: &str = "parallel_agent_layout_backfilled";
 
 actions!(
     agent,
@@ -285,20 +271,10 @@ actions!(
         RenameSelectedThread,
         /// Starts a chat conversation with follow-up enabled.
         ChatWithFollow,
-        /// Cycles to the next inline assist suggestion.
-        CycleNextInlineAssist,
-        /// Cycles to the previous inline assist suggestion.
-        CyclePreviousInlineAssist,
         /// Opens the active thread as a markdown file.
         OpenActiveThreadAsMarkdown,
         /// Opens the agent diff view to review changes.
         OpenAgentDiff,
-        /// Copies the current thread to the clipboard as JSON for debugging.
-        CopyThreadToClipboard,
-        /// Loads a thread from the clipboard JSON for debugging.
-        LoadThreadFromClipboard,
-        /// Reruns the rules-to-skills migration.
-        RerunRulesToSkillsMigration,
         /// Keeps the current suggestion or change.
         Keep,
         /// Rejects the current suggestion or change.
@@ -317,8 +293,6 @@ actions!(
         RejectOnce,
         /// Follows the agent's suggestions.
         Follow,
-        /// Re-enables the fast mode warning for every provider and model.
-        ResetFastModeWarnings,
         /// Opens the "Add Context" menu in the message editor.
         OpenAddContextMenu,
         /// Interrupts the current generation and sends the message immediately.
@@ -329,27 +303,14 @@ actions!(
         RemoveFirstQueuedMessage,
         /// Edits the first message in the queue (the next one to be sent).
         EditFirstQueuedMessage,
-        /// Toggles steering for the first queued message: when on, it interrupts
-        /// the agent at its next step instead of waiting for it to finish.
-        ToggleSteerFirstQueuedMessage,
         /// Clears all messages from the queue.
         ClearMessageQueue,
-        /// Opens the permission granularity dropdown for the current tool call.
-        OpenPermissionDropdown,
-        /// Toggles thinking mode for models that support extended thinking.
-        ToggleThinkingMode,
         /// Cycles through available thinking effort levels for the current model.
         CycleThinkingEffort,
         /// Toggles the thinking effort selector menu open or closed.
         ToggleThinkingEffortMenu,
         /// Toggles fast mode for models that support it.
         ToggleFastMode,
-        /// Switches between Fast and Ultrafast when faster responses are enabled.
-        CycleResponseSpeed,
-        /// Resets a thread-only thread to your default profile, model, and model options.
-        ResetThreadToDefaults,
-        /// Saves a thread-only thread's profile, model, and model options as your defaults.
-        SaveThreadAsDefaults,
         /// Scroll the output by one page up.
         ScrollOutputPageUp,
         /// Scroll the output by one page down.
@@ -386,7 +347,6 @@ actions!(
 );
 
 /// Action to authorize a tool call with a specific permission option.
-/// This is used by the permission granularity dropdown to authorize tool calls.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = agent)]
 #[serde(deny_unknown_fields)]
@@ -404,90 +364,25 @@ pub struct AuthorizeToolCall {
     pub option_kind: String,
 }
 
-/// Action to select a permission granularity option from the dropdown.
-/// This updates the selected granularity without triggering authorization.
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
-#[action(namespace = agent)]
-#[serde(deny_unknown_fields)]
-pub struct SelectPermissionGranularity {
-    /// The tool call ID for which to select the granularity.
-    pub tool_call_id: String,
-    #[serde(default)]
-    #[schemars(with = "Option<String>")]
-    pub request_id: Option<acp_thread::PermissionRequestId>,
-    #[serde(default)]
-    pub session_id: Option<String>,
-    /// The index of the selected granularity option.
-    pub index: usize,
-}
-
-/// Action to toggle a command pattern checkbox in the permission dropdown.
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
-#[action(namespace = agent)]
-#[serde(deny_unknown_fields)]
-pub struct ToggleCommandPattern {
-    /// The tool call ID for which to toggle the pattern.
-    pub tool_call_id: String,
-    #[serde(default)]
-    #[schemars(with = "Option<String>")]
-    pub request_id: Option<acp_thread::PermissionRequestId>,
-    #[serde(default)]
-    pub session_id: Option<String>,
-    /// The index of the command pattern to toggle.
-    pub pattern_index: usize,
-}
-
 /// Creates a new conversation thread, optionally based on an existing thread.
 #[derive(Default, Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = agent)]
 #[serde(deny_unknown_fields)]
 pub struct NewThread;
 
-/// Creates a new external agent conversation thread.
+/// Creates a new conversation thread with the given agent.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = agent)]
 #[serde(deny_unknown_fields)]
 pub struct NewExternalAgentThread {
     /// The agent id to use for the conversation.
-    #[serde(deserialize_with = "deserialize_external_agent_id")]
     agent: AgentId,
 }
 
-fn deserialize_external_agent_id<'de, D>(deserializer: D) -> Result<AgentId, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum AgentIdOrLegacyAgent {
-        LegacyAgent(Agent),
-        AgentId(AgentId),
-    }
-
-    match AgentIdOrLegacyAgent::deserialize(deserializer)? {
-        AgentIdOrLegacyAgent::AgentId(agent_id) => Ok(agent_id),
-        AgentIdOrLegacyAgent::LegacyAgent(Agent::Custom { id }) => Ok(id),
-        AgentIdOrLegacyAgent::LegacyAgent(Agent::NativeAgent) => Ok(Agent::NativeAgent.id()),
-        #[cfg(any(test, feature = "test-support"))]
-        AgentIdOrLegacyAgent::LegacyAgent(Agent::Stub) => Ok(Agent::Stub.id()),
-    }
-}
-
-#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
-#[action(namespace = agent)]
-#[serde(deny_unknown_fields)]
-pub struct NewNativeAgentThreadFromSummary {
-    from_session_id: acp_v2::SessionId,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Agent {
-    #[default]
-    #[serde(alias = "NativeAgent", alias = "TextThread")]
-    NativeAgent,
-    #[serde(alias = "Custom")]
     Custom {
         #[serde(rename = "name")]
         id: AgentId,
@@ -498,9 +393,6 @@ pub enum Agent {
 
 impl From<AgentId> for Agent {
     fn from(id: AgentId) -> Self {
-        if id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
-            return Self::NativeAgent;
-        }
         #[cfg(any(test, feature = "test-support"))]
         if id.as_ref() == "stub" {
             return Self::Stub;
@@ -512,20 +404,14 @@ impl From<AgentId> for Agent {
 impl Agent {
     pub fn id(&self) -> AgentId {
         match self {
-            Self::NativeAgent => agent::ZED_AGENT_ID.clone(),
             Self::Custom { id } => id.clone(),
             #[cfg(any(test, feature = "test-support"))]
             Self::Stub => "stub".into(),
         }
     }
 
-    pub fn is_native(&self) -> bool {
-        matches!(self, Self::NativeAgent)
-    }
-
     pub fn label(&self) -> SharedString {
         match self {
-            Self::NativeAgent => "Zed Agent".into(),
             Self::Custom { id, .. } => id.0.clone(),
             #[cfg(any(test, feature = "test-support"))]
             Self::Stub => "Stub Agent".into(),
@@ -534,20 +420,14 @@ impl Agent {
 
     pub fn icon(&self) -> Option<IconName> {
         match self {
-            Self::NativeAgent => None,
             Self::Custom { .. } => Some(IconName::Sparkle),
             #[cfg(any(test, feature = "test-support"))]
             Self::Stub => None,
         }
     }
 
-    pub fn server(
-        &self,
-        fs: Arc<dyn fs::Fs>,
-        thread_store: Entity<agent::ThreadStore>,
-    ) -> Rc<dyn agent_servers::AgentServer> {
+    pub fn server(&self) -> Rc<dyn agent_servers::AgentServer> {
         match self {
-            Self::NativeAgent => Rc::new(agent::NativeAgentServer::new(fs, thread_store)),
             Self::Custom { id: name } => {
                 Rc::new(agent_servers::CustomAgentServer::new(name.clone()))
             }
@@ -557,12 +437,8 @@ impl Agent {
     }
 }
 
-/// Content to initialize new external agent with.
+/// Content to initialize a new agent with.
 pub enum AgentInitialContent {
-    ThreadSummary {
-        session_id: acp_v2::SessionId,
-        title: Option<SharedString>,
-    },
     ContentBlock {
         blocks: Vec<acp_v2::ContentBlock>,
         auto_submit: bool,
@@ -574,15 +450,6 @@ impl From<ExternalSourcePrompt> for AgentInitialContent {
     fn from(prompt: ExternalSourcePrompt) -> Self {
         Self::FromExternalSource(prompt)
     }
-}
-
-/// Opens the profile management interface for configuring agent tools and settings.
-#[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
-#[action(namespace = agent)]
-#[serde(deny_unknown_fields)]
-pub struct ManageProfiles {
-    #[serde(default)]
-    pub customize_tools: Option<AgentProfileId>,
 }
 
 pub(crate) fn humanize_token_count(count: u64) -> String {
@@ -615,50 +482,61 @@ pub(crate) fn humanize_token_count(count: u64) -> String {
     }
 }
 
-/// Initializes the `agent` crate.
-pub fn init(
-    fs: Arc<dyn Fs>,
-    prompt_builder: Arc<PromptBuilder>,
-    language_registry: Arc<LanguageRegistry>,
-    is_new_install: bool,
-    is_eval: bool,
-    cx: &mut App,
-) {
-    agent::ThreadStore::init_global(cx);
-    prompt_store::init(cx);
-
-    cx.set_global(agent_skills::SkillsUpdatedHook(std::rc::Rc::new(|cx| {
-        let workspaces: Vec<_> = workspace::AppState::global(cx)
-            .workspace_store
-            .read(cx)
-            .workspaces()
-            .cloned()
-            .collect();
-
-        for workspace in workspaces {
-            workspace
-                .update(cx, |workspace, cx| {
-                    if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
-                        panel.update(cx, |panel, cx| panel.refresh_skills(cx));
-                    }
-                })
-                .ok();
+/// The terminal's context menu offers "Add to Agent Thread" only while the agent is enabled.
+fn sync_terminal_panel_agent_enabled(workspace: &gpui::Entity<Workspace>, cx: &mut App) {
+    let workspace_weak = workspace.downgrade();
+    cx.observe_global::<SettingsStore>(move |cx| {
+        if let Some(workspace) = workspace_weak.upgrade() {
+            update_terminal_panel_agent_enabled(&workspace, cx);
         }
-    })));
+    })
+    .detach();
 
-    if !is_eval {
-        // Initializing the language model from the user settings messes with the eval, so we only initialize them when
-        // we're not running inside of the eval.
-        init_language_model_settings(cx);
+    cx.observe(workspace, |workspace, cx| {
+        update_terminal_panel_agent_enabled(&workspace, cx);
+    })
+    .detach();
+}
+
+fn update_terminal_panel_agent_enabled(workspace: &gpui::Entity<Workspace>, cx: &mut App) {
+    let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
+        return;
+    };
+    let enabled = AgentSettings::get_global(cx).enabled(cx);
+    if terminal_panel.read(cx).assistant_enabled() != enabled {
+        terminal_panel.update(cx, |terminal_panel, _| {
+            terminal_panel.set_assistant_enabled(enabled)
+        });
     }
+}
+
+/// Initializes the `agent` crate.
+pub fn init(fs: Arc<dyn Fs>, language_registry: Arc<LanguageRegistry>, cx: &mut App) {
+    cx.set_global(agent_skills::SkillsUpdatedHook(std::rc::Rc::new(
+        agent_skills::SkillIndex::refresh,
+    )));
+    cx.observe_new(move |workspace: &mut Workspace, window, cx| {
+        if window.is_some() {
+            agent_skills::SkillIndex::track_project(
+                workspace.project(),
+                workspace.app_state().fs.clone(),
+                cx,
+            );
+        }
+    })
+    .detach();
+
     agent_panel::init(cx);
     host_threads::init(cx);
     context_server_configuration::init(language_registry, fs.clone(), cx);
     thread_metadata_store::init(cx);
     terminal_thread_metadata_store::init(cx);
-
-    inline_assistant::init(fs.clone(), prompt_builder.clone(), cx);
-    terminal_inline_assistant::init(fs.clone(), prompt_builder, cx);
+    cx.observe_new(|_workspace: &mut Workspace, window, cx| {
+        if window.is_some() {
+            sync_terminal_panel_agent_enabled(&cx.entity(), cx);
+        }
+    })
+    .detach();
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(
             move |workspace: &mut Workspace,
@@ -691,7 +569,6 @@ pub fn init(
         );
     })
     .detach();
-    cx.observe_new(ManageProfilesModal::register).detach();
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(
             |workspace: &mut Workspace,
@@ -704,22 +581,6 @@ pub fn init(
     })
     .detach();
 
-    {
-        let fs = fs.clone();
-        cx.observe_new(move |workspace: &mut Workspace, _window, _cx| {
-            let fs = fs.clone();
-            workspace.register_action(
-                move |workspace: &mut Workspace,
-                      _: &RerunRulesToSkillsMigration,
-                      window: &mut Window,
-                      cx: &mut Context<Workspace>| {
-                    rerun_rules_to_skills_migration(workspace, fs.clone(), window, cx);
-                },
-            );
-        })
-        .detach();
-    }
-
     // Update command palette filter based on AI settings
     update_command_palette_filter(cx);
 
@@ -729,87 +590,6 @@ pub fn init(
         update_command_palette_filter(app_cx);
     })
     .detach();
-
-    // Kick off the one-time migration of non-Default Rules to global
-    // Skills. Test builds skip it to avoid sqlite worker activity that can
-    // race with the deterministic scheduler.
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        rules_to_skills_migration::migrate_rules_to_skills_if_needed(fs.clone(), cx);
-    }
-
-    maybe_backfill_editor_layout(fs, is_new_install, cx);
-}
-
-fn rerun_rules_to_skills_migration(
-    _workspace: &mut Workspace,
-    fs: Arc<dyn Fs>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let workspace = cx.weak_entity();
-    window
-        .spawn(cx, async move |cx| {
-            let migration_task = cx.update(|_window, cx| {
-                rules_to_skills_migration::rerun_rules_to_skills_migration(fs, cx)
-            })?;
-            let result = migration_task.await?;
-            log::info!("Forced rules-to-skills migration result: {result:?}");
-
-            cx.update(|_window, cx| {
-                show_rules_to_skills_migration_toast(
-                    &workspace,
-                    "Rules-to-skills migration rerun. Please double-check AGENTS.md and Skills for missing or duplicated prompts.",
-                    cx,
-                );
-            })?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
-}
-
-fn show_rules_to_skills_migration_toast(
-    workspace: &gpui::WeakEntity<Workspace>,
-    message: &'static str,
-    cx: &mut App,
-) {
-    if let Some(workspace) = workspace.upgrade() {
-        workspace.update(cx, |workspace, cx| {
-            struct RulesToSkillsMigrationRerunToast;
-            workspace.show_toast(
-                workspace::Toast::new(
-                    workspace::notifications::NotificationId::unique::<
-                        RulesToSkillsMigrationRerunToast,
-                    >(),
-                    message,
-                )
-                .autohide(),
-                cx,
-            );
-        });
-    }
-}
-
-fn maybe_backfill_editor_layout(fs: Arc<dyn Fs>, is_new_install: bool, cx: &mut App) {
-    let kvp = db::kvp::KeyValueStore::global(cx);
-    let already_backfilled =
-        util::ResultExt::log_err(kvp.read_kvp(PARALLEL_AGENT_LAYOUT_BACKFILL_KEY))
-            .flatten()
-            .is_some();
-
-    if !already_backfilled {
-        if !is_new_install {
-            AgentSettings::backfill_editor_layout(fs, cx);
-        }
-
-        db::write_and_log(cx, move || async move {
-            kvp.write_kvp(
-                PARALLEL_AGENT_LAYOUT_BACKFILL_KEY.to_string(),
-                "1".to_string(),
-            )
-            .await
-        });
-    }
 }
 
 fn update_command_palette_filter(cx: &mut App) {
@@ -871,13 +651,6 @@ fn update_command_palette_filter(cx: &mut App) {
                     filter.show_namespace("copilot");
                     filter.show_action_types(edit_prediction_actions.iter());
                 }
-                EditPredictionProvider::Codestral
-                | EditPredictionProvider::OpenAiCompatibleApi
-                | EditPredictionProvider::Mercury => {
-                    filter.show_namespace("edit_prediction");
-                    filter.hide_namespace("copilot");
-                    filter.show_action_types(edit_prediction_actions.iter());
-                }
             }
 
             filter.show_namespace("multi_workspace");
@@ -894,216 +667,17 @@ fn update_command_palette_filter(cx: &mut App) {
     });
 }
 
-fn init_language_model_settings(cx: &mut App) {
-    update_active_language_model_from_settings(cx);
-
-    cx.observe_global::<SettingsStore>(update_active_language_model_from_settings)
-        .detach();
-    cx.subscribe(
-        &LanguageModelRegistry::global(cx),
-        |registry, event: &language_model::Event, cx| match event {
-            language_model::Event::ProviderStateChanged(_)
-            | language_model::Event::AddedProvider(_)
-            | language_model::Event::RemovedProvider(_)
-            | language_model::Event::ProvidersChanged => {
-                registry.update(cx, |registry, cx| registry.refresh_fallback_model(cx));
-                update_active_language_model_from_settings(cx);
-            }
-            _ => {}
-        },
-    )
-    .detach();
-}
-
-fn update_active_language_model_from_settings(cx: &mut App) {
-    let settings = AgentSettings::get_global(cx);
-
-    fn to_selected_model(selection: &LanguageModelSelection) -> language_model::SelectedModel {
-        language_model::SelectedModel {
-            provider: LanguageModelProviderId::from(selection.provider.0.clone()),
-            model: LanguageModelId::from(selection.model.clone()),
-        }
-    }
-
-    let should_use_fallback = SettingsStore::global(cx)
-        .raw_user_settings()
-        .and_then(|user| user.content.agent.as_ref())
-        .and_then(|agent| agent.default_model.as_ref())
-        .is_none();
-
-    let default = settings.default_model.as_ref().map(to_selected_model);
-    let inline_assistant = settings
-        .inline_assistant_model
-        .as_ref()
-        .map(to_selected_model);
-    let commit_message = settings
-        .commit_message_model
-        .as_ref()
-        .map(to_selected_model);
-    let thread_summary = settings
-        .thread_summary_model
-        .as_ref()
-        .map(to_selected_model);
-    let compaction = settings.compaction_model.as_ref().map(to_selected_model);
-    let inline_alternatives = settings
-        .inline_alternatives
-        .iter()
-        .map(to_selected_model)
-        .collect::<Vec<_>>();
-
-    LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-        registry.select_default_model(default.as_ref(), cx);
-        registry.select_inline_assistant_model(inline_assistant.as_ref(), cx);
-        registry.select_commit_message_model(commit_message.as_ref(), cx);
-        registry.select_thread_summary_model(thread_summary.as_ref(), cx);
-        registry.select_compaction_model(compaction.as_ref(), cx);
-        registry.select_inline_alternative_models(inline_alternatives, cx);
-        registry.set_should_use_fallback(should_use_fallback);
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_settings::{AgentProfileId, AgentSettings};
+    use agent_settings::AgentSettings;
     use command_palette_hooks::CommandPaletteFilter;
-    use db::kvp::KeyValueStore;
     use editor::actions::AcceptEditPrediction;
     use gpui::{BorrowAppContext, TestAppContext, px};
     use project::DisableAiSettings;
     use settings::{
         DockPosition, NotifyWhenAgentWaiting, PlaySoundWhenAgentDone, Settings, SettingsStore,
     };
-
-    #[gpui::test]
-    fn test_removed_saved_hosted_default_and_background_model_recovery(cx: &mut TestAppContext) {
-        use language_model::{
-            LanguageModelProvider, LanguageModelProviderName,
-            fake_provider::FakeLanguageModelProvider,
-        };
-
-        let hosted = Arc::new(FakeLanguageModelProvider::new(
-            LanguageModelProviderId("hosted".into()),
-            LanguageModelProviderName("Hosted".into()),
-        ));
-        let claude = hosted.update_model("fake", |model| {
-            model.id = LanguageModelId("claude-opus-4-6".into());
-            model.name = "Claude Opus 4.6".to_string().into();
-        });
-        let personal = Arc::new(FakeLanguageModelProvider::new(
-            LanguageModelProviderId("personal".into()),
-            LanguageModelProviderName("Personal API key".into()),
-        ));
-        let personal_model = personal.model("personal-model");
-        let selection = |provider: &str, model: &str| LanguageModelSelection {
-            provider: provider.to_string().into(),
-            model: model.to_string(),
-            enable_thinking: false,
-            effort: None,
-            speed: None,
-        };
-        cx.update(|cx| {
-            let store = SettingsStore::test(cx);
-            cx.set_global(store);
-            AgentSettings::register(cx);
-            language_model::init(cx);
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(hosted.clone(), cx);
-                registry.register_provider(personal.clone(), cx);
-            });
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("hosted", "claude-opus-4-6"));
-                });
-            });
-            init_language_model_settings(cx);
-            let registry = LanguageModelRegistry::read_global(cx);
-            assert_eq!(registry.default_model().unwrap().id(), claude.id());
-            assert_eq!(registry.default_fast_model(cx).unwrap().id(), claude.id());
-            assert_eq!(registry.commit_message_model(cx).unwrap().id(), claude.id());
-        });
-        cx.run_until_parked();
-
-        let luna_only = Arc::new(FakeLanguageModelProvider::new(
-            LanguageModelProviderId("hosted".into()),
-            LanguageModelProviderName("Hosted".into()),
-        ));
-        let luna = luna_only.update_model("fake", |model| {
-            model.id = LanguageModelId("gpt-6-luna".into());
-            model.name = "GPT-6 Luna".to_string().into();
-        });
-        cx.update(|cx| {
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(luna_only.clone(), cx);
-            });
-        });
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let registry = LanguageModelRegistry::read_global(cx);
-            assert!(luna_only.default_fast_model(cx).is_some());
-            assert!(registry.default_model().is_none());
-            assert!(registry.default_fast_model(cx).is_none());
-            assert!(registry.commit_message_model(cx).is_none());
-            assert!(registry.thread_summary_model(cx).is_none());
-            assert!(registry.inline_assistant_model().is_none());
-            assert_eq!(
-                AgentSettings::get_global(cx)
-                    .default_model
-                    .as_ref()
-                    .unwrap()
-                    .model,
-                "claude-opus-4-6",
-                "catalog updates must not rewrite saved preferences"
-            );
-            assert!(registry.provider_for_model(&personal_model).is_ok());
-        });
-
-        // Explicitly changing the saved default restores background selection.
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("hosted", "gpt-6-luna"));
-                    agent.commit_message_model = Some(selection("hosted", "claude-opus-4-6"));
-                });
-            });
-        });
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let registry = LanguageModelRegistry::read_global(cx);
-            assert_eq!(registry.default_model().unwrap().id(), luna.id());
-            assert_eq!(registry.default_fast_model(cx).unwrap().id(), luna.id());
-            assert_eq!(registry.commit_message_model(cx).unwrap().id(), luna.id());
-            assert_eq!(registry.thread_summary_model(cx).unwrap().id(), luna.id());
-        });
-
-        // A personal default and explicit background override remain independent.
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("personal", "personal-model"));
-                    agent.commit_message_model = Some(selection("personal", "personal-model"));
-                });
-            });
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(luna_only, cx);
-            });
-        });
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let registry = LanguageModelRegistry::read_global(cx);
-            assert_eq!(
-                registry.default_model().unwrap().provider_id(),
-                personal.id()
-            );
-            assert_eq!(
-                registry.commit_message_model(cx).unwrap().provider_id(),
-                personal.id()
-            );
-        });
-    }
 
     #[gpui::test]
     fn test_agent_command_palette_visibility(cx: &mut TestAppContext) {
@@ -1125,39 +699,18 @@ mod tests {
             default_width: px(300.),
             default_height: px(600.),
             max_content_width: Some(px(850.)),
-            default_model: None,
-            subagent_model: None,
-            inline_assistant_model: None,
-            inline_assistant_use_streaming_tools: false,
-            commit_message_model: None,
-            commit_message_include_project_rules: true,
-            commit_message_instructions: None,
-            thread_summary_model: None,
-            compaction_model: None,
-            inline_alternatives: vec![],
-            favorite_models: vec![],
-            default_profile: AgentProfileId::default(),
-            profiles: Default::default(),
             notify_when_agent_waiting: NotifyWhenAgentWaiting::default(),
             play_sound_when_agent_done: PlaySoundWhenAgentDone::Never,
             prevent_idle_sleep: true,
             single_file_review: false,
-            model_parameters: vec![],
-            auto_compact: agent_settings::AutoCompactSettings {
-                enabled: false,
-                threshold: agent_settings::AutoCompactThreshold::DEFAULT,
-            },
             expand_edit_card: true,
             expand_terminal_card: true,
             terminal_init_command: None,
             cancel_generation_on_terminal_stop: true,
             use_modifier_to_send: true,
             message_editor_min_lines: 1,
-            tool_permissions: Default::default(),
-            sandbox_permissions: Default::default(),
             show_turn_stats: false,
             show_merge_conflict_indicator: true,
-            auto_generate_thread_titles: true,
             max_idle_retained_threads: 5,
             threads_sidebar: agent_settings::ThreadsSidebarSettings {
                 auto_open: true,
@@ -1166,7 +719,6 @@ mod tests {
                 worktree_label: settings::AgentThreadWorktreeLabel::Both,
             },
             thinking_display: Default::default(),
-            terminal_output_limit_bytes: agent_settings::DEFAULT_TERMINAL_OUTPUT_LIMIT_BYTES,
         };
 
         cx.update(|cx| {
@@ -1195,10 +747,6 @@ mod tests {
             assert!(
                 !filter.is_hidden(&zed_actions::assistant::CreateSkillFromUrl),
                 "CreateSkillFromUrl should be visible by default"
-            );
-            assert!(
-                !filter.is_hidden(&zed_actions::assistant::OpenGlobalAgentsMdRules),
-                "OpenGlobalAgentsMdRules should be visible by default"
             );
             assert!(
                 !filter.is_hidden(&zed_actions::assistant::OpenProjectAgentsMdRules),
@@ -1230,10 +778,6 @@ mod tests {
             assert!(
                 filter.is_hidden(&NewTerminalThread),
                 "NewTerminalThread should be hidden when agent is disabled"
-            );
-            assert!(
-                filter.is_hidden(&zed_actions::assistant::OpenGlobalAgentsMdRules),
-                "OpenGlobalAgentsMdRules should be hidden when agent is disabled"
             );
             assert!(
                 filter.is_hidden(&zed_actions::assistant::OpenProjectAgentsMdRules),
@@ -1310,112 +854,15 @@ mod tests {
         });
     }
 
-    async fn setup_backfill_test(cx: &mut TestAppContext) -> Arc<dyn Fs> {
-        let fs = fs::FakeFs::new(cx.background_executor.clone());
-        fs.save(
-            paths::settings_file().as_path(),
-            &"{}".into(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
-
-        cx.update(|cx| {
-            cx.set_global(db::AppDatabase::test_new());
-            let store = SettingsStore::test(cx);
-            cx.set_global(store);
-            AgentSettings::register(cx);
-            DisableAiSettings::register(cx);
-        });
-
-        fs
-    }
-
-    #[gpui::test]
-    async fn test_backfill_sets_kvp_flag(cx: &mut TestAppContext) {
-        let fs = setup_backfill_test(cx).await;
-
-        cx.update(|cx| {
-            let kvp = KeyValueStore::global(cx);
-            assert!(
-                kvp.read_kvp(PARALLEL_AGENT_LAYOUT_BACKFILL_KEY)
-                    .unwrap()
-                    .is_none()
-            );
-
-            maybe_backfill_editor_layout(fs.clone(), false, cx);
-        });
-
-        cx.run_until_parked();
-
-        let kvp = cx.update(|cx| KeyValueStore::global(cx));
-        assert!(
-            kvp.read_kvp(PARALLEL_AGENT_LAYOUT_BACKFILL_KEY)
-                .unwrap()
-                .is_some(),
-            "flag should be set after backfill"
-        );
-    }
-
-    #[gpui::test]
-    async fn test_backfill_new_install_sets_flag_without_writing_settings(cx: &mut TestAppContext) {
-        let fs = setup_backfill_test(cx).await;
-
-        cx.update(|cx| {
-            maybe_backfill_editor_layout(fs.clone(), true, cx);
-        });
-
-        cx.run_until_parked();
-
-        let kvp = cx.update(|cx| KeyValueStore::global(cx));
-        assert!(
-            kvp.read_kvp(PARALLEL_AGENT_LAYOUT_BACKFILL_KEY)
-                .unwrap()
-                .is_some(),
-            "flag should be set even for new installs"
-        );
-
-        let written = fs.load(paths::settings_file().as_path()).await.unwrap();
-        assert_eq!(written.trim(), "{}", "settings file should be unchanged");
-    }
-
-    #[gpui::test]
-    async fn test_backfill_is_idempotent(cx: &mut TestAppContext) {
-        let fs = setup_backfill_test(cx).await;
-
-        cx.update(|cx| {
-            maybe_backfill_editor_layout(fs.clone(), false, cx);
-        });
-
-        cx.run_until_parked();
-
-        let after_first = fs.load(paths::settings_file().as_path()).await.unwrap();
-
-        cx.update(|cx| {
-            maybe_backfill_editor_layout(fs.clone(), false, cx);
-        });
-
-        cx.run_until_parked();
-
-        let after_second = fs.load(paths::settings_file().as_path()).await.unwrap();
-        assert_eq!(
-            after_first, after_second,
-            "second call should not change settings"
-        );
-    }
-
     #[test]
     fn test_deserialize_external_agent_variants() {
         assert_eq!(
-            serde_json::from_str::<Agent>(r#""NativeAgent""#).unwrap(),
-            Agent::NativeAgent,
-        );
-        assert_eq!(
-            serde_json::from_str::<Agent>(r#"{"Custom":{"name":"my-agent"}}"#).unwrap(),
+            serde_json::from_str::<Agent>(r#"{"custom":{"name":"my-agent"}}"#).unwrap(),
             Agent::Custom {
                 id: "my-agent".into(),
             },
         );
+        assert!(serde_json::from_str::<Agent>(r#"{"Custom":{"name":"my-agent"}}"#).is_err());
     }
 
     #[test]
@@ -1424,15 +871,12 @@ mod tests {
             .expect("should deserialize agent id");
         assert_eq!(action.agent, AgentId::from("gemini"));
 
-        let action = serde_json::from_str::<NewExternalAgentThread>(
-            r#"{"agent":{"custom":{"name":"gemini"}}}"#,
-        )
-        .expect("should deserialize legacy custom agent payload");
-        assert_eq!(action.agent, AgentId::from("gemini"));
-
-        let action = serde_json::from_str::<NewExternalAgentThread>(r#"{"agent":"NativeAgent"}"#)
-            .expect("should deserialize legacy native agent payload");
-        assert_eq!(action.agent, Agent::NativeAgent.id());
+        assert!(
+            serde_json::from_str::<NewExternalAgentThread>(
+                r#"{"agent":{"custom":{"name":"gemini"}}}"#,
+            )
+            .is_err()
+        );
 
         assert!(serde_json::from_str::<NewExternalAgentThread>(r#"{}"#).is_err());
     }

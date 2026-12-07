@@ -176,26 +176,16 @@ pub(crate) fn known_projects(
     projects
 }
 
-/// The agent from [`available_agents`] with ID `id`, or Zed's agent when there's no ID. `None`
-/// when no such agent is configured.
-pub(crate) fn agent_by_id(id: Option<&str>, cx: &App) -> Option<Agent> {
-    match id {
-        None => Some(Agent::NativeAgent),
-        Some(id) => available_agents(cx)
-            .iter()
-            .any(|agent| agent.id == id)
-            .then(|| Agent::from(AgentId(id.to_string().into()))),
-    }
+/// The agent with ID `id`. `None` when no such agent is configured.
+pub(crate) fn agent_by_id(id: &str, cx: &App) -> Option<Agent> {
+    let agent = Agent::from(AgentId(id.to_string().into()));
+    agent_ui::is_agent_configured(&agent, cx).then_some(agent)
 }
 
-/// Zed's agent, then the external agents configured in settings.
+/// The external agents configured in settings.
 pub(crate) fn available_agents(cx: &App) -> Vec<AvailableAgent> {
-    let mut agents = vec![AvailableAgent {
-        id: agent::ZED_AGENT_ID.to_string(),
-        name: agent::ZED_AGENT_ID.to_string(),
-    }];
     let registry = AgentRegistryStore::try_global(cx);
-    let mut external = AllAgentServersSettings::get_global(cx)
+    let mut agents = AllAgentServersSettings::get_global(cx)
         .iter()
         .filter_map(|(id, settings)| {
             let name = match settings {
@@ -223,7 +213,6 @@ pub(crate) fn available_agents(cx: &App) -> Vec<AvailableAgent> {
             })
         })
         .collect::<Vec<_>>();
-    external.sort_by(|left, right| left.name.cmp(&right.name));
-    agents.extend(external);
+    agents.sort_by(|left, right| left.name.cmp(&right.name));
     agents
 }

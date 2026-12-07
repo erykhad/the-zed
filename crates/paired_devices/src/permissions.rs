@@ -139,40 +139,6 @@ fn device_options(request: &PermissionRequest) -> Vec<DeviceOption> {
                 );
             }
         }
-        Some(
-            PermissionOptions::Dropdown(choices)
-            | PermissionOptions::DropdownWithPatterns { choices, .. },
-        ) => {
-            // The panel's Allow and Deny buttons answer for the last choice, "Only this time",
-            // unless the user picks another, and its "always allow" for the first. The device
-            // gets those three; choosing command patterns needs the computer.
-            if let Some(once) = choices.last() {
-                push_option(
-                    &mut options,
-                    &once.allow,
-                    "Allow once".into(),
-                    Answer::Legacy(once.build_outcome(true)),
-                );
-            }
-            if let Some(always) = choices.first()
-                && always.allow.kind == acp_v2::PermissionOptionKind::AllowAlways
-            {
-                push_option(
-                    &mut options,
-                    &always.allow,
-                    always.allow.name.clone(),
-                    Answer::Legacy(always.build_outcome(true)),
-                );
-            }
-            if let Some(once) = choices.last() {
-                push_option(
-                    &mut options,
-                    &once.deny,
-                    "Deny".into(),
-                    Answer::Legacy(once.build_outcome(false)),
-                );
-            }
-        }
         None => {}
     }
     options

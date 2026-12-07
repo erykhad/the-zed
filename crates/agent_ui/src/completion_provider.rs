@@ -4,17 +4,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use crate::DEFAULT_THREAD_TITLE;
-use crate::thread_metadata_store::{ThreadMetadata, ThreadMetadataStore};
 use acp_thread::MentionUri;
-use agent_client_protocol::v2::schema as acp;
 use anyhow::Result;
 use editor::{CompletionProvider, Editor, code_context_menus::COMPLETION_MENU_MAX_WIDTH};
 use futures::FutureExt as _;
 use fuzzy::{PathMatch, StringMatch, StringMatchCandidate};
-use gpui::{
-    App, BackgroundExecutor, Entity, Focusable, Hsla, SharedString, Task, WeakEntity, Window,
-};
+use gpui::{App, Entity, Focusable, SharedString, Task, WeakEntity, Window};
 use language::{Buffer, CodeLabel, CodeLabelBuilder, HighlightId};
 use lsp::CompletionContext;
 use multi_buffer::ToOffset as _;
@@ -159,8 +154,6 @@ pub(crate) enum PromptContextType {
     File,
     Symbol,
     Fetch,
-    Thread,
-    Skill,
     Diagnostics,
     BranchDiff,
 }
@@ -198,8 +191,6 @@ impl TryFrom<&str> for PromptContextType {
             "file" => Ok(Self::File),
             "symbol" => Ok(Self::Symbol),
             "fetch" => Ok(Self::Fetch),
-            "thread" => Ok(Self::Thread),
-            "skill" => Ok(Self::Skill),
             "diagnostics" => Ok(Self::Diagnostics),
             "diff" => Ok(Self::BranchDiff),
             _ => Err(format!("Invalid context picker mode: {}", value)),
@@ -213,8 +204,6 @@ impl PromptContextType {
             Self::File => "file",
             Self::Symbol => "symbol",
             Self::Fetch => "fetch",
-            Self::Thread => "thread",
-            Self::Skill => "skill",
             Self::Diagnostics => "diagnostics",
             Self::BranchDiff => "branch diff",
         }
@@ -225,8 +214,6 @@ impl PromptContextType {
             Self::File => "Files & Directories",
             Self::Symbol => "Symbols",
             Self::Fetch => "Fetch",
-            Self::Thread => "Threads",
-            Self::Skill => "Skills",
             Self::Diagnostics => "Diagnostics",
             Self::BranchDiff => "Branch Diff",
         }
@@ -237,8 +224,6 @@ impl PromptContextType {
             Self::File => IconName::File,
             Self::Symbol => IconName::Code,
             Self::Fetch => IconName::ToolWeb,
-            Self::Thread => IconName::Thread,
-            Self::Skill => IconName::Sparkle,
             Self::Diagnostics => IconName::Warning,
             Self::BranchDiff => IconName::GitBranch,
         }
@@ -248,10 +233,7 @@ impl PromptContextType {
 pub(crate) enum Match {
     File(FileMatch),
     Symbol(SymbolMatch),
-    Thread(SessionMatch),
-    RecentThread(SessionMatch),
     Fetch(SharedString),
-    Skill(AvailableSkill),
     Entry(EntryMatch),
     BranchDiff(BranchDiffMatch),
 }
@@ -266,66 +248,16 @@ impl Match {
         match self {
             Match::File(file) => file.mat.score,
             Match::Entry(mode) => mode.mat.as_ref().map(|mat| mat.score).unwrap_or(1.),
-            Match::Thread(_) => 1.,
-            Match::RecentThread(_) => 1.,
             Match::Symbol(_) => 1.,
-            Match::Skill(_) => 1.,
             Match::Fetch(_) => 1.,
             Match::BranchDiff(_) => 1.,
         }
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct SessionMatch {
-    session_id: acp::SessionId,
-    title: SharedString,
-}
-
 pub struct EntryMatch {
     mat: Option<StringMatch>,
     entry: PromptContextEntry,
-}
-
-fn session_title(title: Option<SharedString>) -> SharedString {
-    title
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| SharedString::new_static(DEFAULT_THREAD_TITLE))
-}
-
-#[derive(Debug, Clone)]
-pub struct AvailableSkill {
-    pub name: Arc<str>,
-    pub description: Arc<str>,
-    /// Scope prefix for this skill: empty for global skills, or the
-    /// worktree root name for project-local skills.
-    pub source: SharedString,
-    pub skill_file_path: PathBuf,
-    pub warning: Option<SharedString>,
-}
-
-fn skill_completion_icon_path(
-    skill: &AvailableSkill,
-    uri: &MentionUri,
-    cx: &mut App,
-) -> SharedString {
-    if skill.warning.is_some() {
-        IconName::Warning.path().into()
-    } else {
-        uri.icon_path(cx)
-    }
-}
-
-fn skill_completion_icon_color(skill: &AvailableSkill, cx: &App) -> Option<Hsla> {
-    skill.warning.is_some().then(|| cx.theme().status().warning)
-}
-
-fn skill_completion_documentation(skill: &AvailableSkill) -> CompletionDocumentation {
-    let text = match &skill.warning {
-        Some(warning) => warning.clone(),
-        None => skill.description.to_string().into(),
-    };
-    CompletionDocumentation::MultiLinePlainText(text)
 }
 
 #[derive(Debug, Clone)]
@@ -362,32 +294,6 @@ impl AvailableCommand {
     }
 }
 
-#[derive(Debug, Clone)]
-enum SlashCompletionCandidate {
-    Skill(AvailableSkill),
-    Command(AvailableCommand),
-}
-
-impl SlashCompletionCandidate {
-    fn name(&self) -> &str {
-        match self {
-            Self::Skill(skill) => &skill.name,
-            Self::Command(command) => &command.name,
-        }
-    }
-}
-
-/// Stable group identity for a slash completion: skills are one group, commands
-/// are grouped by category. This identifies which section header an entry sits
-/// under; the order the groups appear in is decided by relevance (see
-/// [`group_by_relevance`]).
-fn slash_completion_group_key(candidate: &SlashCompletionCandidate) -> u32 {
-    match candidate {
-        SlashCompletionCandidate::Skill(_) => 0,
-        SlashCompletionCandidate::Command(command) => 1 + command.category_order() as u32,
-    }
-}
-
 /// Reorders `items` (which must already be in relevance/score order, best
 /// first) so that each group's entries stay contiguous while the groups
 /// themselves are ordered by their best-ranked member. The sort is stable, so
@@ -408,17 +314,8 @@ pub trait PromptCompletionProviderDelegate: Send + Sync + 'static {
     fn supports_images(&self, cx: &App) -> bool;
 
     fn available_commands(&self, cx: &App) -> Vec<AvailableCommand>;
-    fn available_skills(&self, _cx: &App) -> Vec<AvailableSkill> {
-        Vec::new()
-    }
 
     fn confirm_command(&self, cx: &mut App);
-
-    /// Called once each time the user opens slash-command autocomplete
-    /// in the editor this delegate serves. Implementations may use it
-    /// to lazily kick off work that produces commands (for example,
-    /// scanning the global skills directory). The default is a no-op.
-    fn slash_autocomplete_invoked(&self, _cx: &mut App) {}
 }
 
 pub struct PromptCompletionProvider<T: PromptCompletionProviderDelegate> {
@@ -483,106 +380,6 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
                     selection,
                 )
             }
-        }
-    }
-
-    fn completion_for_thread(
-        session_id: acp::SessionId,
-        title: Option<SharedString>,
-        source_range: Range<Anchor>,
-        recent: bool,
-        source: Arc<T>,
-        editor: WeakEntity<Editor>,
-        mention_set: WeakEntity<MentionSet>,
-        workspace: Entity<Workspace>,
-        cx: &mut App,
-    ) -> Completion {
-        let title = session_title(title);
-        let uri = MentionUri::Thread {
-            id: session_id,
-            name: title.to_string(),
-        };
-
-        let icon_for_completion = if recent {
-            IconName::HistoryRerun.path().into()
-        } else {
-            uri.icon_path(cx)
-        };
-
-        let new_text = format!("{} ", uri.as_link());
-
-        let new_text_len = new_text.len();
-        Completion {
-            replace_range: source_range.clone(),
-            new_text,
-            label: CodeLabel::plain(title.to_string(), None),
-            documentation: None,
-            insert_text_mode: None,
-            source: project::CompletionSource::Custom,
-            match_start: None,
-            snippet_deduplication_key: None,
-            icon_path: Some(icon_for_completion),
-            icon_color: None,
-            confirm: Some(confirm_completion_callback(
-                title,
-                source_range.start,
-                new_text_len - 1,
-                uri,
-                source,
-                editor,
-                mention_set,
-                workspace,
-            )),
-            group: None,
-        }
-    }
-
-    fn completion_for_skill(
-        skill: AvailableSkill,
-        source_range: Range<Anchor>,
-        source: Arc<T>,
-        editor: WeakEntity<Editor>,
-        mention_set: WeakEntity<MentionSet>,
-        workspace: Entity<Workspace>,
-        cx: &mut App,
-    ) -> Completion {
-        let uri = MentionUri::Skill {
-            name: skill.name.to_string(),
-            source: skill.source.to_string(),
-            skill_file_path: skill.skill_file_path.clone(),
-        };
-        let new_text = format!("{} ", uri.as_link());
-        let new_text_len = new_text.len();
-        let icon_path = skill_completion_icon_path(&skill, &uri, cx);
-        let crease_text: SharedString = uri.name().into();
-        let source_highlight_id = cx
-            .theme()
-            .syntax()
-            .highlight_id("variable")
-            .map(HighlightId::new);
-        let label = build_slash_item_label(&skill.name, Some(&skill.source), source_highlight_id);
-        Completion {
-            replace_range: source_range.clone(),
-            new_text,
-            label,
-            documentation: Some(skill_completion_documentation(&skill)),
-            insert_text_mode: None,
-            source: project::CompletionSource::Custom,
-            match_start: None,
-            snippet_deduplication_key: None,
-            icon_path: Some(icon_path),
-            icon_color: skill_completion_icon_color(&skill, cx),
-            confirm: Some(confirm_completion_callback(
-                crease_text,
-                source_range.start,
-                new_text_len - 1,
-                uri,
-                source,
-                editor,
-                mention_set,
-                workspace,
-            )),
-            group: None,
         }
     }
 
@@ -954,31 +751,8 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
         }
     }
 
-    fn search_slash_commands(
-        &self,
-        query: String,
-        cx: &mut App,
-    ) -> Task<Vec<SlashCompletionCandidate>> {
-        // Notify the delegate that slash autocomplete is being
-        // invoked, so it can lazily kick off any work that produces
-        // additional commands or skills. Whatever it produces won't be
-        // visible in the current autocomplete pass (we read available
-        // items synchronously below), but will appear on the next
-        // invocation.
-        self.source.slash_autocomplete_invoked(cx);
-
-        let mut candidates = self
-            .source
-            .available_commands(cx)
-            .into_iter()
-            .map(SlashCompletionCandidate::Command)
-            .collect::<Vec<_>>();
-        candidates.extend(
-            self.source
-                .available_skills(cx)
-                .into_iter()
-                .map(SlashCompletionCandidate::Skill),
-        );
+    fn search_slash_commands(&self, query: String, cx: &mut App) -> Task<Vec<AvailableCommand>> {
+        let candidates = self.source.available_commands(cx);
         if candidates.is_empty() {
             return Task::ready(Vec::new());
         }
@@ -987,7 +761,7 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
             let string_match_candidates = candidates
                 .iter()
                 .enumerate()
-                .map(|(id, candidate)| StringMatchCandidate::new(id, candidate.name()))
+                .map(|(id, candidate)| StringMatchCandidate::new(id, &candidate.name))
                 .collect::<Vec<_>>();
 
             let matches = fuzzy::match_strings(
@@ -1062,37 +836,12 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
                 })
             }
 
-            Some(PromptContextType::Thread) => {
-                let sessions = collect_session_matches(cx);
-                if !sessions.is_empty() {
-                    let search_task =
-                        filter_sessions_by_query(query, cancellation_flag, sessions, cx);
-                    cx.spawn(async move |_cx| {
-                        search_task.await.into_iter().map(Match::Thread).collect()
-                    })
-                } else {
-                    Task::ready(Vec::new())
-                }
-            }
-
             Some(PromptContextType::Fetch) => {
                 if !query.is_empty() {
                     Task::ready(vec![Match::Fetch(query.into())])
                 } else {
                     Task::ready(Vec::new())
                 }
-            }
-
-            Some(PromptContextType::Skill) => {
-                let skills = self.source.available_skills(cx);
-                let search_skills_task = search_skills(query, cancellation_flag, skills, cx);
-                cx.background_spawn(async move {
-                    search_skills_task
-                        .await
-                        .into_iter()
-                        .map(Match::Skill)
-                        .collect::<Vec<_>>()
-                })
             }
 
             Some(PromptContextType::Diagnostics) => Task::ready(Vec::new()),
@@ -1220,22 +969,12 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
     ) -> Task<Vec<Match>> {
         let mut recent = Vec::with_capacity(6);
 
-        let mut mentions = self
+        let mentions = self
             .mention_set
             .read_with(cx, |store, _cx| store.mentions());
         let workspace = workspace.read(cx);
         let project = workspace.project().read(cx);
         let include_root_name = workspace.visible_worktrees(cx).count() > 1;
-
-        if let Some(agent_panel) = workspace.panel::<AgentPanel>(cx)
-            && let Some(thread) = agent_panel.read(cx).active_agent_thread(cx)
-            && let Some(title) = thread.read(cx).title()
-        {
-            mentions.insert(MentionUri::Thread {
-                id: thread.read(cx).session_id().clone(),
-                name: title.to_string(),
-            });
-        }
 
         recent.extend(
             workspace
@@ -1273,26 +1012,6 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
                 }),
         );
 
-        if !self.source.supports_context(PromptContextType::Thread, cx) {
-            return Task::ready(recent);
-        }
-
-        let sessions = collect_session_matches(cx);
-        const RECENT_COUNT: usize = 2;
-        recent.extend(
-            sessions
-                .into_iter()
-                .filter(|session| {
-                    let uri = MentionUri::Thread {
-                        id: session.session_id.clone(),
-                        name: session.title.to_string(),
-                    };
-                    !mentions.contains(&uri)
-                })
-                .take(RECENT_COUNT)
-                .map(Match::RecentThread),
-        );
-
         Task::ready(recent)
     }
 
@@ -1306,10 +1025,6 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
             PromptContextEntry::Mode(PromptContextType::Symbol),
         ];
 
-        if self.source.supports_context(PromptContextType::Thread, cx) {
-            entries.push(PromptContextEntry::Mode(PromptContextType::Thread));
-        }
-
         let has_active_selection = workspace.update(cx, |workspace, cx| {
             AgentContextSource::from_active(workspace, cx)
                 .and_then(|source| source.read_selection(workspace, false, cx))
@@ -1319,12 +1034,6 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
             entries.push(PromptContextEntry::Action(
                 PromptContextAction::AddSelections,
             ));
-        }
-
-        if self.source.supports_context(PromptContextType::Skill, cx)
-            && !self.source.available_skills(cx).is_empty()
-        {
-            entries.push(PromptContextEntry::Mode(PromptContextType::Skill));
         }
 
         if self.source.supports_context(PromptContextType::Fetch, cx) {
@@ -1399,154 +1108,65 @@ impl<T: PromptCompletionProviderDelegate> CompletionProvider for PromptCompletio
                     .highlight_id("variable")
                     .map(HighlightId::new);
 
-                type SkillInfo = (
-                    String,
-                    SharedString,
-                    Option<Hsla>,
-                    Arc<dyn Fn(CompletionIntent, &mut Window, &mut App) -> bool + Send + Sync>,
-                );
-                let slash_candidates: Task<Vec<(SlashCompletionCandidate, Option<SkillInfo>)>> = {
-                    let source = source.clone();
-                    cx.spawn(async move |_this, cx| {
-                        let candidates = search_task.await;
-                        cx.update(|cx| {
-                            candidates
-                                .into_iter()
-                                .map(|candidate| match &candidate {
-                                    SlashCompletionCandidate::Skill(skill) => {
-                                        let uri = MentionUri::Skill {
-                                            name: skill.name.to_string(),
-                                            source: skill.source.to_string(),
-                                            skill_file_path: skill.skill_file_path.clone(),
-                                        };
-                                        let new_text = format!("{} ", uri.as_link());
-                                        let new_text_len = new_text.len();
-                                        let icon_path = skill_completion_icon_path(skill, &uri, cx);
-                                        let icon_color = skill_completion_icon_color(skill, cx);
-                                        let crease_text: SharedString = uri.name().into();
-                                        let confirm = confirm_completion_callback(
-                                            crease_text,
-                                            source_range.start,
-                                            new_text_len - 1,
-                                            uri,
-                                            source.clone(),
-                                            editor.clone(),
-                                            mention_set.clone(),
-                                            workspace.clone(),
-                                        );
-                                        (
-                                            candidate,
-                                            Some((new_text, icon_path, icon_color, confirm)),
-                                        )
-                                    }
-                                    SlashCompletionCandidate::Command(_) => (candidate, None),
-                                })
-                                .collect::<Vec<(SlashCompletionCandidate, Option<SkillInfo>)>>()
-                        })
-                    })
-                };
-
                 cx.background_spawn(async move {
-                    let mut slash_candidates = slash_candidates.await;
-                    // `slash_candidates` arrives in fuzzy-match order (best
-                    // first). Keep each group's items contiguous so section
-                    // headers render once, but order the groups by their
-                    // best-scoring member. That way an exact/prefix match (e.g.
-                    // `/compa` -> `compact`) floats its whole section to the top
-                    // and becomes the default selection, instead of being
-                    // buried under a less relevant skill. Within a group, the
-                    // fuzzy-match order is preserved (the sort is stable).
-                    group_by_relevance(&mut slash_candidates, |(candidate, _)| {
-                        slash_completion_group_key(candidate)
-                    });
-                    let completions = slash_candidates
+                    let mut commands = search_task.await;
+                    // `commands` arrives in fuzzy-match order (best first). Keep each group's
+                    // items contiguous so section headers render once, but order the groups by
+                    // their best-scoring member, so that an exact/prefix match floats its whole
+                    // section to the top and becomes the default selection.
+                    group_by_relevance(&mut commands, |command| command.category_order() as u32);
+                    let completions = commands
                         .into_iter()
-                        .map(|(candidate, skill_info)| match candidate {
-                            SlashCompletionCandidate::Skill(skill) => {
-                                let label = build_slash_item_label(
-                                    &skill.name,
-                                    Some(&skill.source),
-                                    source_highlight_id,
-                                );
-                                let Some((new_text, icon_path, icon_color, confirm)) = skill_info
-                                else {
-                                    unreachable!("skill candidates always have confirm callbacks")
-                                };
-                                Completion {
-                                    replace_range: source_range.clone(),
-                                    new_text,
-                                    label,
-                                    documentation: Some(skill_completion_documentation(&skill)),
-                                    source: project::CompletionSource::Custom,
-                                    icon_path: Some(icon_path),
-                                    icon_color,
-                                    match_start: None,
-                                    snippet_deduplication_key: None,
-                                    insert_text_mode: None,
-                                    confirm: Some(confirm),
-                                    group: show_section_headers.then(|| CompletionGroup {
-                                        key: "skills".into(),
-                                        label: Some("Skills".into()),
-                                    }),
+                        .map(|command| {
+                            let label = build_slash_command_label(&command, source_highlight_id);
+                            let new_text = match (command.source.as_ref(), argument.as_ref()) {
+                                (Some(source), Some(argument)) => {
+                                    format!("/{}:{} {}", source, command.name, argument)
                                 }
-                            }
-                            SlashCompletionCandidate::Command(command) => {
-                                let label =
-                                    build_slash_command_label(&command, source_highlight_id);
-                                let new_text = match (command.source.as_ref(), argument.as_ref()) {
-                                    (Some(source), Some(argument)) => {
-                                        format!("/{}:{} {}", source, command.name, argument)
-                                    }
-                                    (Some(source), None) => {
-                                        format!("/{}:{} ", source, command.name)
-                                    }
-                                    (None, Some(argument)) => {
-                                        format!("/{} {}", command.name, argument)
-                                    }
-                                    (None, None) => format!("/{} ", command.name),
-                                };
+                                (Some(source), None) => {
+                                    format!("/{}:{} ", source, command.name)
+                                }
+                                (None, Some(argument)) => {
+                                    format!("/{} {}", command.name, argument)
+                                }
+                                (None, None) => format!("/{} ", command.name),
+                            };
 
-                                let is_missing_argument =
-                                    command.requires_argument && argument.is_none();
-                                let group = show_section_headers.then(|| command.group());
+                            let is_missing_argument =
+                                command.requires_argument && argument.is_none();
+                            let group = show_section_headers.then(|| command.group());
 
-                                let icon_path = (command.category
-                                    == Some(acp_thread::CommandCategory::Native)
-                                    && command.name.as_ref() == agent::COMPACT_COMMAND_NAME)
-                                    .then(|| IconName::Compact.path().into());
-
-                                Completion {
-                                    replace_range: source_range.clone(),
-                                    new_text,
-                                    label,
-                                    documentation: Some(command.documentation),
-                                    source: project::CompletionSource::Custom,
-                                    icon_path,
-                                    icon_color: None,
-                                    match_start: None,
-                                    snippet_deduplication_key: None,
-                                    insert_text_mode: None,
-                                    confirm: Some(Arc::new({
-                                        let source = source.clone();
-                                        move |intent, _window, cx| {
-                                            if !is_missing_argument {
-                                                cx.defer({
-                                                    let source = source.clone();
-                                                    move |cx| match intent {
-                                                        CompletionIntent::Complete
-                                                        | CompletionIntent::CompleteWithInsert
-                                                        | CompletionIntent::CompleteWithReplace => {
-                                                            source.confirm_command(cx);
-                                                        }
-                                                        CompletionIntent::Compose => {}
+                            Completion {
+                                replace_range: source_range.clone(),
+                                new_text,
+                                label,
+                                documentation: Some(command.documentation),
+                                source: project::CompletionSource::Custom,
+                                icon_path: None,
+                                icon_color: None,
+                                match_start: None,
+                                snippet_deduplication_key: None,
+                                insert_text_mode: None,
+                                confirm: Some(Arc::new({
+                                    let source = source.clone();
+                                    move |intent, _window, cx| {
+                                        if !is_missing_argument {
+                                            cx.defer({
+                                                let source = source.clone();
+                                                move |cx| match intent {
+                                                    CompletionIntent::Complete
+                                                    | CompletionIntent::CompleteWithInsert
+                                                    | CompletionIntent::CompleteWithReplace => {
+                                                        source.confirm_command(cx);
                                                     }
-                                                });
-                                            }
-                                            false
+                                                    CompletionIntent::Compose => {}
+                                                }
+                                            });
                                         }
-                                    })),
-                                    group,
-                                }
+                                        false
+                                    }
+                                })),
+                                group,
                             }
                         })
                         .collect();
@@ -1619,8 +1239,7 @@ impl<T: PromptCompletionProviderDelegate> CompletionProvider for PromptCompletio
                         matches.sort_by_key(|mat| match mat {
                             Match::File(FileMatch {
                                 is_recent: true, ..
-                            })
-                            | Match::RecentThread(_) => 0,
+                            }) => 0,
                             Match::Entry(_) | Match::BranchDiff(_) => 1,
                             _ => 2,
                         });
@@ -1634,8 +1253,7 @@ impl<T: PromptCompletionProviderDelegate> CompletionProvider for PromptCompletio
                                     match &mat {
                                         Match::File(FileMatch {
                                             is_recent: true, ..
-                                        })
-                                        | Match::RecentThread(_) => Some(CompletionGroup {
+                                        }) => Some(CompletionGroup {
                                             key: "recent".into(),
                                             label: None,
                                         }),
@@ -1696,39 +1314,6 @@ impl<T: PromptCompletionProviderDelegate> CompletionProvider for PromptCompletio
                                             cx,
                                         )
                                     }
-                                    Match::Thread(thread) => Some(Self::completion_for_thread(
-                                        thread.session_id,
-                                        Some(thread.title),
-                                        source_range.clone(),
-                                        false,
-                                        source.clone(),
-                                        editor.clone(),
-                                        mention_set.clone(),
-                                        workspace.clone(),
-                                        cx,
-                                    )),
-                                    Match::RecentThread(thread) => {
-                                        Some(Self::completion_for_thread(
-                                            thread.session_id,
-                                            Some(thread.title),
-                                            source_range.clone(),
-                                            true,
-                                            source.clone(),
-                                            editor.clone(),
-                                            mention_set.clone(),
-                                            workspace.clone(),
-                                            cx,
-                                        ))
-                                    }
-                                    Match::Skill(skill) => Some(Self::completion_for_skill(
-                                        skill,
-                                        source_range.clone(),
-                                        source.clone(),
-                                        editor.clone(),
-                                        mention_set.clone(),
-                                        workspace.clone(),
-                                        cx,
-                                    )),
                                     Match::Fetch(url) => Self::completion_for_fetch(
                                         source_range.clone(),
                                         url,
@@ -2317,108 +1902,6 @@ pub(crate) fn search_symbols(
                 }
                 SymbolMatch { symbol }
             })
-            .collect()
-    })
-}
-
-fn collect_session_matches(cx: &App) -> Vec<SessionMatch> {
-    let Some(store) = ThreadMetadataStore::try_global(cx) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<&ThreadMetadata> = store
-        .read(cx)
-        .entries()
-        .filter(|t| !t.archived && t.agent_id == *agent::ZED_AGENT_ID)
-        .collect();
-    entries.sort_by_key(|t| Reverse(t.updated_at));
-    entries
-        .into_iter()
-        .map(|metadata| {
-            let info = acp_thread::AgentSessionInfo::from(metadata);
-            SessionMatch {
-                session_id: info.session_id,
-                title: session_title(info.title),
-            }
-        })
-        .collect()
-}
-
-fn filter_sessions_by_query(
-    query: String,
-    cancellation_flag: Arc<AtomicBool>,
-    sessions: Vec<SessionMatch>,
-    cx: &mut App,
-) -> Task<Vec<SessionMatch>> {
-    if query.is_empty() {
-        return Task::ready(sessions);
-    }
-    let executor = cx.background_executor().clone();
-    cx.background_spawn(async move {
-        filter_sessions(query, cancellation_flag, sessions, executor).await
-    })
-}
-
-async fn filter_sessions(
-    query: String,
-    cancellation_flag: Arc<AtomicBool>,
-    sessions: Vec<SessionMatch>,
-    executor: BackgroundExecutor,
-) -> Vec<SessionMatch> {
-    let titles = sessions
-        .iter()
-        .map(|session| session.title.clone())
-        .collect::<Vec<_>>();
-    let candidates = titles
-        .iter()
-        .enumerate()
-        .map(|(id, title)| StringMatchCandidate::new(id, title.as_ref()))
-        .collect::<Vec<_>>();
-    let matches = fuzzy::match_strings(
-        &candidates,
-        &query,
-        false,
-        true,
-        100,
-        &cancellation_flag,
-        executor,
-    )
-    .await;
-
-    matches
-        .into_iter()
-        .map(|mat| sessions[mat.candidate_id].clone())
-        .collect()
-}
-
-pub(crate) fn search_skills(
-    query: String,
-    cancellation_flag: Arc<AtomicBool>,
-    skills: Vec<AvailableSkill>,
-    cx: &mut App,
-) -> Task<Vec<AvailableSkill>> {
-    if skills.is_empty() {
-        return Task::ready(Vec::new());
-    }
-    let executor = cx.background_executor().clone();
-    cx.background_spawn(async move {
-        let candidates = skills
-            .iter()
-            .enumerate()
-            .map(|(id, skill)| StringMatchCandidate::new(id, &skill.name))
-            .collect::<Vec<_>>();
-        let matches = fuzzy::match_strings(
-            &candidates,
-            &query,
-            false,
-            true,
-            100,
-            &cancellation_flag,
-            executor,
-        )
-        .await;
-        matches
-            .into_iter()
-            .map(|mat| skills[mat.candidate_id].clone())
             .collect()
     })
 }
@@ -3152,34 +2635,6 @@ mod tests {
             }),
             "Should parse mention immediately after '{{'"
         );
-    }
-
-    #[gpui::test]
-    async fn test_filter_sessions_by_query(cx: &mut TestAppContext) {
-        let alpha = SessionMatch {
-            session_id: acp::SessionId::new("session-alpha"),
-            title: "Alpha Session".into(),
-        };
-        let beta = SessionMatch {
-            session_id: acp::SessionId::new("session-beta"),
-            title: "Beta Session".into(),
-        };
-
-        let sessions = vec![alpha.clone(), beta];
-
-        let task = {
-            let mut app = cx.app.borrow_mut();
-            filter_sessions_by_query(
-                "Alpha".into(),
-                Arc::new(AtomicBool::default()),
-                sessions,
-                &mut app,
-            )
-        };
-
-        let results = task.await;
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].session_id, alpha.session_id);
     }
 
     #[gpui::test]

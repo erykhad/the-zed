@@ -1,7 +1,5 @@
-mod base_keymap_setting;
 mod content_into_gpui;
 mod editorconfig_store;
-mod granted_write_path;
 mod keymap_file;
 mod settings_file;
 mod settings_store;
@@ -31,12 +29,10 @@ use std::{borrow::Cow, fmt, str};
 use util::asset_str;
 
 pub use ::settings_content::*;
-pub use base_keymap_setting::*;
 pub use content_into_gpui::IntoGpui;
 pub use editorconfig_store::{
     Editorconfig, EditorconfigEvent, EditorconfigProperties, EditorconfigStore,
 };
-pub use granted_write_path::GrantedWritePath;
 pub use keymap_file::{
     KeyBindingValidator, KeyBindingValidatorRegistration, KeybindSource, KeybindUpdateOperation,
     KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult,
@@ -45,7 +41,7 @@ pub use settings_file::*;
 pub use settings_json::*;
 pub use settings_store::{
     DefaultSemanticTokenRules, InvalidSettingsError, LSP_SETTINGS_SCHEMA_URL_PREFIX,
-    LocalSettingsKind, LocalSettingsPath, MigrationStatus, Settings, SettingsFile,
+    LocalSettingsKind, LocalSettingsPath, Settings, SettingsFile,
     SettingsJsonSchemaParams, SettingsLocation, SettingsParseResult, SettingsStore,
 };
 
@@ -168,14 +164,8 @@ pub fn default_keymap() -> Cow<'static, str> {
     asset_str::<SettingsAssets>(DEFAULT_KEYMAP_PATH)
 }
 
-pub const VIM_KEYMAP_PATH: &str = "keymaps/vim.json";
-
-pub fn vim_keymap() -> Cow<'static, str> {
-    asset_str::<SettingsAssets>(VIM_KEYMAP_PATH)
-}
-
-/// Specific keybinding overrides. Loaded after the base keymap so they win over
-/// conflicting base-keymap (and default `Editor`) bindings for the same chords,
+/// Specific keybinding overrides. Loaded after the default keymap so they win over
+/// conflicting default `Editor` bindings for the same chords,
 /// while still allowing user keymaps (loaded last) to override them. Shared
 /// across features - prefer adding a context block here over creating another
 /// override keymap file.

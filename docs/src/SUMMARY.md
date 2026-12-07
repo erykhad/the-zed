@@ -40,30 +40,17 @@
 - [Overview](./ai/overview.md)
 - [AI Quick Start](./ai/quick-start.md)
 - [AI by Company](./ai/by-company.md)
-- [Agents](./ai/agents.md)
-  - [Zed Agent](./ai/zed-agent.md)
-  - [External Agents](./ai/external-agents.md)
+- [Agent Paths](./ai/agent-paths.md)
+  - [Agents](./ai/external-agents.md)
   - [Terminal Threads](./ai/terminal-threads.md)
 - [Agent Panel](./ai/agent-panel.md)
   - [Agent Settings](./ai/agent-settings.md)
-  - [Agent Profiles](./ai/agent-profiles.md)
-  - [Tools](./ai/tools.md)
-    - [Tool Permissions](./ai/tool-permissions.md)
-    - [Agent Sandboxing](./ai/sandboxing.md)
-    - [Model Context Protocol](./ai/mcp.md)
+  - [Model Context Protocol](./ai/mcp.md)
   - [Skills](./ai/skills.md)
-  - [Instructions](./ai/instructions.md)
 - [Parallel Agents](./ai/parallel-agents.md)
 - [Paired Devices](./ai/paired-devices.md)
-- [Inline Assistant](./ai/inline-assistant.md)
-- [LLM Providers](./ai/llm-providers.md)
-  - [Use API Access](./ai/use-api-access.md)
-  - [Use an Existing Subscription](./ai/use-an-existing-subscription.md)
-  - [Use a Gateway](./ai/use-a-gateway.md)
-  - [Use a Local Model](./ai/use-a-local-model.md)
 - [Edit Prediction](./ai/edit-prediction.md)
 - [AI Privacy](./ai/privacy-and-security.md)
-  - [Feedback and Training Data](./ai/ai-improvement.md)
 
 # Privacy & Security
 
@@ -83,8 +70,6 @@
   - [Icon Themes](./icon-themes.md)
   - [Fonts & Visual Tweaks](./visual-customization.md)
 - [Keybindings](./key-bindings.md)
-  - [Vim Mode](./vim.md)
-  - [Helix Mode](./helix.md)
 
 # Language Support
 
@@ -170,12 +155,6 @@
 - [Overview](./extensions.md)
 - [Installing Extensions](./extensions/installing-extensions.md)
 - [Developing Extensions](./extensions/developing-extensions.md)
-- [Publishing Your Extension](./extensions/publishing/overview.md)
-  - [License Requirements](./extensions/publishing/license-requirements.md)
-  - [Publishing Prerequisites](./extensions/publishing/prerequisites.md)
-  - [Publishing Guide](./extensions/publishing/publishing-guide.md)
-  - [Updating an Extension](./extensions/publishing/updating-and-maintenance.md)
-  - [Frequently Asked Questions](./extensions/publishing/faq.md)
 - [Extension Capabilities](./extensions/capabilities.md)
 - [Language Extensions](./extensions/languages.md)
 - [Debugger Extensions](./extensions/debugger-extensions.md)
@@ -185,18 +164,9 @@
 - [MCP Server Extensions](./extensions/mcp-extensions.md)
 - [Agent Server Extensions](./extensions/agent-servers.md)
 
-# Coming From…
-
-- [VS Code](./migrate/vs-code.md)
-- [IntelliJ IDEA](./migrate/intellij.md)
-- [PyCharm](./migrate/pycharm.md)
-- [WebStorm](./migrate/webstorm.md)
-- [RustRover](./migrate/rustrover.md)
-
 # Reference
 
 - [All Settings](./reference/all-settings.md)
-- [All Actions](./all-actions.md)
 - [CLI Reference](./reference/cli.md)
 
 # Developing Zed
@@ -207,7 +177,6 @@
   - [macOS](./development/macos.md)
   - [Linux](./development/linux.md)
   - [Windows](./development/windows.md)
-  - [FreeBSD](./development/freebsd.md)
   - [Using Debuggers](./development/debuggers.md)
   - [Performance](./performance.md)
   - [UI/UX Checklist](./development/ui-checklist.md)

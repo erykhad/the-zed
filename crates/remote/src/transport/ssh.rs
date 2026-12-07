@@ -50,7 +50,6 @@ pub(crate) struct SshRemoteConnection {
     killed: AtomicBool,
     remote_binary_path: Option<Arc<RelPath>>,
     ssh_platform: RemotePlatform,
-    ssh_os_version: Option<String>,
     ssh_path_style: PathStyle,
     ssh_shell: String,
     ssh_shell_kind: ShellKind,
@@ -184,7 +183,6 @@ struct SshSocket {
 struct RemoteEnvironment {
     shell: String,
     platform: RemotePlatform,
-    os_version: Option<String>,
 }
 
 impl RemoteEnvironment {
@@ -192,12 +190,6 @@ impl RemoteEnvironment {
         r#"
             platform=$(uname -sm) || exit;
             printf "\000%s\000%s\000" "$SHELL" "$platform";
-            status=0;
-            case "$platform" in
-                "Linux "*) cat /etc/os-release || status=$?;;
-                "Darwin "*) sw_vers -productVersion || status=$?;;
-            esac;
-            printf "\000%s" "$status";
         "#
         // Remove extra whitespaces
         .lines()
@@ -221,16 +213,7 @@ impl RemoteEnvironment {
                 $architecture = $env:PROCESSOR_ARCHITECTURE;
             };
 
-            $version = "";
-            $status = 1;
-            try {
-                $version = cmd.exe /c ver;
-                $status = $LASTEXITCODE;
-            } catch {
-                Write-Error -ErrorRecord $_ -ErrorAction Continue;
-            };
-
-            Write-Output ([string]::Join([char]0, @("", $shell, ($architecture -join "`n"), ($version -join "`n"), $status)));
+            Write-Output ([string]::Join([char]0, @("", $shell, ($architecture -join "`n"), "")));
         "#
         // Remove extra whitespaces
         .lines()
@@ -240,30 +223,16 @@ impl RemoteEnvironment {
     }
 
     fn parse_posix(output: &str) -> Result<Self> {
-        let mut fields = output.splitn(5, '\0').skip(1);
+        let mut fields = output.split('\0').skip(1);
 
         let shell = parse_shell(fields.next().context("Missing remote shell")?, "sh");
         let platform = parse_platform(fields.next().context("Missing remote platform")?)?;
-        let version = fields.next().context("Missing remote OS version")?;
-        let status = fields
-            .next()
-            .context("Missing remote OS version exit status")?;
-        let os_version = if status == "0" {
-            super::parse_os_version(platform.os, version)
-        } else {
-            log::warn!("Failed to determine remote OS version: exit status {status}");
-            None
-        };
 
-        Ok(Self {
-            shell,
-            platform,
-            os_version,
-        })
+        Ok(Self { shell, platform })
     }
 
     fn parse_windows(output: &str) -> Result<Self> {
-        let mut fields = output.splitn(5, '\0').skip(1);
+        let mut fields = output.split('\0').skip(1);
 
         let shell = parse_shell(fields.next().context("Missing remote shell")?, "cmd.exe");
         let architecture = fields
@@ -281,23 +250,8 @@ impl RemoteEnvironment {
                 ),
             },
         };
-        let version = fields.next().context("Missing remote OS version")?;
-        let status = fields
-            .next()
-            .context("Missing remote OS version exit status")?
-            .trim();
-        let os_version = if status == "0" {
-            super::parse_os_version(RemoteOs::Windows, version)
-        } else {
-            log::warn!("Failed to determine remote OS version: exit status {status}");
-            None
-        };
 
-        Ok(Self {
-            shell,
-            platform,
-            os_version,
-        })
+        Ok(Self { shell, platform })
     }
 }
 
@@ -712,10 +666,6 @@ impl RemoteConnection for SshRemoteConnection {
         self.ssh_platform
     }
 
-    fn remote_os_version(&self) -> Option<String> {
-        self.ssh_os_version.clone()
-    }
-
     fn has_wsl_interop(&self) -> bool {
         false
     }
@@ -966,7 +916,6 @@ impl SshRemoteConnection {
         let RemoteEnvironment {
             shell: ssh_shell,
             platform: ssh_platform,
-            os_version: ssh_os_version,
         } = if is_windows {
             socket.environment_windows().await?
         } else {
@@ -976,8 +925,6 @@ impl SshRemoteConnection {
 
         let ssh_shell_kind = ShellKind::new(&ssh_shell, is_windows);
         log::info!("Remote platform discovered: {:?}", ssh_platform);
-
-        log::info!("Remote OS version discovered: {:?}", ssh_os_version);
 
         let ssh_home_dir = if is_windows {
             None
@@ -999,7 +946,6 @@ impl SshRemoteConnection {
             remote_binary_path: None,
             ssh_path_style,
             ssh_platform,
-            ssh_os_version,
             ssh_shell,
             ssh_shell_kind,
             ssh_default_system_shell,
@@ -1658,20 +1604,6 @@ impl SshSocket {
         .await
     }
 
-    /// Best-effort detection of the remote OS version. Failures are logged and
-    /// result in `None` rather than failing the connection, since this is only
-    /// used for telemetry.
-    async fn os_version(&self, os: RemoteOs, shell: ShellKind) -> Option<String> {
-        let (program, args) = super::os_version_command(os);
-        match self.run_command(shell, program, args, false).await {
-            Ok(output) => super::parse_os_version(os, &output),
-            Err(error) => {
-                log::warn!("Failed to determine remote OS version: {error:#}");
-                None
-            }
-        }
-    }
-
     async fn home_dir(&self, shell: ShellKind) -> Option<String> {
         match self
             .run_command(shell, HOME_DIR_PROGRAM, &HOME_DIR_ARGS, false)
@@ -1756,11 +1688,9 @@ impl SshSocket {
             Err(error) => {
                 log::error!("Failed to determine remote Windows environment: {error:#}");
                 let platform = self.platform_windows(ShellKind::Cmd).await?;
-                let os_version = self.os_version(RemoteOs::Windows, ShellKind::Cmd).await;
                 return Ok(RemoteEnvironment {
                     shell: "cmd.exe".to_owned(),
                     platform,
-                    os_version,
                 });
             }
         }
@@ -2377,7 +2307,6 @@ mod tests {
                 os: RemoteOs::Linux,
                 arch: RemoteArch::X86_64,
             },
-            ssh_os_version: None,
             ssh_path_style: PathStyle::Unix,
             ssh_shell: String::from("/bin/bash"),
             ssh_shell_kind: ShellKind::Posix,
@@ -2561,7 +2490,6 @@ mod tests {
                     assert_eq!(environment.platform.os, RemoteOs::Windows);
                     assert_eq!(environment.platform.arch.as_str(), std::env::consts::ARCH);
                     assert!(!environment.shell.is_empty());
-                    assert!(environment.os_version.is_some());
                 }
             }
         }
@@ -2597,7 +2525,6 @@ mod tests {
                 let environment = RemoteEnvironment::parse_posix(&output)?;
                 assert_eq!(environment.shell, "/usr/bin/pwsh");
                 assert_eq!(environment.platform.arch.as_str(), std::env::consts::ARCH);
-                assert!(environment.os_version.is_some());
             }
             assert_eq!(remote_command, "cd; sh -s");
         }
@@ -2659,60 +2586,45 @@ mod tests {
         Ok(())
     }
 
+    /// The OS version only fed telemetry, so the probe must not run the
+    /// commands that read it.
     #[cfg(unix)]
     #[test]
-    fn version_query_failure_does_not_abort_probe() -> Result<()> {
-        let command = if cfg!(target_os = "macos") {
-            "sw_vers"
-        } else {
-            "cat"
-        };
+    fn probe_does_not_query_the_os_version() -> Result<()> {
         let script = format!(
-            "{command}() {{ return 7; }}; {}",
+            "cat() {{ exit 7; }}; sw_vers() {{ exit 7; }}; {}",
             RemoteEnvironment::posix_script()
         );
         let output = smol::block_on(
             util::command::new_command("/bin/bash")
-                .args(["--posix", "-e", "-c", &script])
+                .args(["--posix", "-c", &script])
                 .output(),
         )?;
         assert!(
             output.status.success(),
-            "{command}: {}",
+            "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-
-        let environment = RemoteEnvironment::parse_posix(std::str::from_utf8(&output.stdout)?)?;
-        assert_eq!(environment.os_version, None);
+        RemoteEnvironment::parse_posix(std::str::from_utf8(&output.stdout)?)?;
         Ok(())
     }
 
     #[test]
     fn parses_posix_environment_output() -> Result<()> {
-        for (shell, platform, version, expected_os, expected_arch, expected_version) in [
+        for (shell, platform, expected_os, expected_arch) in [
             (
                 "/usr/bin/fish",
                 "Linux x86_64",
-                "NAME=\"Ubuntu\"\nID=ubuntu\nVERSION_ID=\"24.04\"\n",
                 RemoteOs::Linux,
                 RemoteArch::X86_64,
-                "ubuntu 24.04",
             ),
-            (
-                "/bin/zsh",
-                "Darwin arm64",
-                "15.6.1\n",
-                RemoteOs::MacOs,
-                RemoteArch::Aarch64,
-                "15.6.1",
-            ),
+            ("/bin/zsh", "Darwin arm64", RemoteOs::MacOs, RemoteArch::Aarch64),
         ] {
             let output = [
                 "Welcome\nShell startup output\n",
                 shell,
                 platform,
-                version,
-                "0",
+                "Logout output\n",
             ]
             .join("\0");
             let environment = RemoteEnvironment::parse_posix(&output)?;
@@ -2720,67 +2632,32 @@ mod tests {
             assert_eq!(environment.shell, shell);
             assert_eq!(environment.platform.os, expected_os);
             assert_eq!(environment.platform.arch, expected_arch);
-            assert_eq!(environment.os_version.as_deref(), Some(expected_version));
         }
         Ok(())
     }
 
     #[test]
     fn parses_windows_environment_output() -> Result<()> {
-        for (shell, architecture, raw_version, expected_arch, expected_version) in [
-            (
-                "powershell.exe",
-                "AMD64",
-                "\r\nMicrosoft Windows [Version 10.0.19045.5011]\r\n",
-                RemoteArch::X86_64,
-                "10.0.19045",
-            ),
-            (
-                "pwsh.exe",
-                "ARM64",
-                "\r\nMicrosoft Windows [Version 10.0.26100.2033]\r\n",
-                RemoteArch::Aarch64,
-                "10.0.26100",
-            ),
+        for (shell, architecture, expected_arch) in [
+            ("powershell.exe", "AMD64", RemoteArch::X86_64),
+            ("pwsh.exe", "ARM64", RemoteArch::Aarch64),
         ] {
-            let output = [
-                "Shell startup output\r\n",
-                shell,
-                architecture,
-                raw_version,
-                "0",
-            ]
-            .join("\0");
+            let output = ["Shell startup output\r\n", shell, architecture, "\r\n"].join("\0");
             let environment = RemoteEnvironment::parse_windows(&output)?;
 
             assert_eq!(environment.shell, shell);
             assert_eq!(environment.platform.os, RemoteOs::Windows);
             assert_eq!(environment.platform.arch, expected_arch);
-            assert_eq!(environment.os_version.as_deref(), Some(expected_version));
         }
         Ok(())
     }
 
     #[test]
     fn uses_default_shell_when_shell_is_empty() -> Result<()> {
-        let output = [
-            "",
-            "",
-            "Linux x86_64",
-            "ID=ubuntu\nVERSION_ID=\"24.04\"\n",
-            "0",
-        ]
-        .join("\0");
+        let output = ["", "", "Linux x86_64", ""].join("\0");
         assert_eq!(RemoteEnvironment::parse_posix(&output)?.shell, "sh");
 
-        let output = [
-            "",
-            "",
-            "AMD64",
-            "Microsoft Windows [Version 10.0.19045.5011]",
-            "0",
-        ]
-        .join("\0");
+        let output = ["", "", "AMD64", ""].join("\0");
         assert_eq!(RemoteEnvironment::parse_windows(&output)?.shell, "cmd.exe");
         Ok(())
     }
@@ -2802,55 +2679,8 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_windows_architecture() {
-        let output = [
-            "",
-            "cmd.exe",
-            "x86",
-            "Microsoft Windows [Version 10.0.19045.5011]",
-            "0",
-        ]
-        .join("\0");
+        let output = ["", "cmd.exe", "x86", ""].join("\0");
         assert!(RemoteEnvironment::parse_windows(&output).is_err());
-    }
-
-    #[test]
-    fn ignores_os_version_when_query_fails() -> Result<()> {
-        for (environment, expected_shell, expected_os) in [
-            (
-                RemoteEnvironment::parse_posix(
-                    &[
-                        "",
-                        "/bin/sh",
-                        "Linux x86_64",
-                        "ID=ubuntu\nVERSION_ID=\"24.04\"\n",
-                        "1",
-                    ]
-                    .join("\0"),
-                )?,
-                "/bin/sh",
-                RemoteOs::Linux,
-            ),
-            (
-                RemoteEnvironment::parse_windows(
-                    &[
-                        "",
-                        "powershell.exe",
-                        "AMD64",
-                        "Microsoft Windows [Version 10.0.19045.5011]",
-                        "1",
-                    ]
-                    .join("\0"),
-                )?,
-                "powershell.exe",
-                RemoteOs::Windows,
-            ),
-        ] {
-            assert_eq!(environment.shell, expected_shell);
-            assert_eq!(environment.platform.os, expected_os);
-            assert_eq!(environment.platform.arch, RemoteArch::X86_64);
-            assert_eq!(environment.os_version, None);
-        }
-        Ok(())
     }
 
     #[test]

@@ -18,7 +18,6 @@ test-support = ["db/test-support", "gpui/test-support", "dep:parking_lot"]
 [dependencies]
 acp_thread.workspace = true
 action_log.workspace = true
-agent.workspace = true
 agent-client-protocol.workspace = true
 agent_servers.workspace = true
 agent_ui.workspace = true
@@ -63,7 +62,6 @@ db = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
-language_model = { workspace = true, features = ["test-support"] }
 parking_lot.workspace = true
 project = { workspace = true, features = ["test-support"] }
 remote = { workspace = true, features = ["test-support"] }

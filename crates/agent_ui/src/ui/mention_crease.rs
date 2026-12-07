@@ -203,9 +203,6 @@ fn open_mention_uri(
         } => {
             open_skill_file(workspace, skill_file_path, window, cx);
         }
-        MentionUri::Rule { name, .. } => {
-            open_migrated_rule(workspace, &name, window, cx);
-        }
         MentionUri::Fetch { url } => {
             cx.open_url(url.as_str());
         }
@@ -222,55 +219,6 @@ fn open_mention_uri(
 /// migrated into. Migrated skills live in the local global skills dir, so the
 /// file is always resolved against the local filesystem (local, SSH, or
 /// collab). Does nothing else when no matching skill exists.
-pub(crate) fn open_migrated_rule(
-    workspace: &mut Workspace,
-    name: &str,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    struct RulesMigratedToSkillsToast;
-    workspace.show_toast(
-        workspace::Toast::new(
-            workspace::notifications::NotificationId::unique::<RulesMigratedToSkillsToast>(),
-            "Rules have been migrated to Skills.",
-        )
-        .on_click("View docs", |_, cx| {
-            cx.open_url(&release_channel::docs_url("ai/skills"));
-        })
-        .autohide(),
-        cx,
-    );
-
-    let Some(slug) = agent_skills::slugify_skill_name(name) else {
-        return;
-    };
-    let skill_file_path = agent_skills::global_skills_dir()
-        .join(slug)
-        .join(agent_skills::SKILL_FILE_NAME);
-
-    if workspace.project().read(cx).is_local() {
-        // Local project: open the editable on-disk file if it exists.
-        if skill_file_path.exists() {
-            open_skill_file(workspace, skill_file_path, window, cx);
-        }
-        return;
-    }
-
-    // Remote/collab: `open_abs_path` targets the remote project, where this
-    // local file doesn't exist, so read it locally and show it read-only.
-    let fs = workspace.app_state().fs.clone();
-    cx.spawn_in(window, async move |workspace, cx| {
-        let Ok(content) = fs.load(&skill_file_path).await else {
-            return Ok(()); // No readable migrated skill: do nothing.
-        };
-        let title = skill_content_buffer_title(&skill_file_path);
-        workspace.update_in(cx, |workspace, window, cx| {
-            open_read_only_markdown_buffer(workspace, title, content, window, cx);
-        })
-    })
-    .detach_and_log_err(cx);
-}
-
 fn open_skill_file(
     workspace: &mut Workspace,
     skill_file_path: PathBuf,
@@ -307,8 +255,7 @@ fn skill_content_buffer_title(skill_file_path: &std::path::Path) -> String {
 }
 
 /// Open `content` as a local, read-only Markdown buffer, for files with no
-/// openable path in the active project (built-in skills, and migrated rules and
-/// this machine's global rules on remote/collab projects). It's deliberately
+/// openable path in the active project (built-in skills). It's deliberately
 /// not registered with the project's buffer store: that keeps it out of search
 /// and avoids `Project::create_local_buffer` panicking on remote projects.
 pub(crate) fn open_read_only_markdown_buffer(
@@ -368,28 +315,13 @@ fn open_thread(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    use crate::{Agent, AgentPanel, thread_metadata_store::ThreadMetadataStore};
+    use crate::AgentPanel;
 
     let Some(panel) = workspace.panel::<AgentPanel>(cx) else {
         return;
     };
 
-    // Right now we only support loading threads in the native agent.
     panel.update(cx, |panel, cx| {
-        let thread_id = ThreadMetadataStore::try_global(cx)
-            .and_then(|store| store.read(cx).entry_by_session(&id).map(|m| m.thread_id));
-        if let Some(thread_id) = thread_id {
-            panel.load_agent_thread(
-                Agent::NativeAgent,
-                thread_id,
-                None,
-                Some(name.into()),
-                true,
-                window,
-                cx,
-            );
-        } else {
-            panel.open_thread(id, None, Some(name.into()), window, cx);
-        }
+        panel.open_thread(id, None, Some(name.into()), window, cx);
     });
 }

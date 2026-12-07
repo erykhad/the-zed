@@ -289,8 +289,6 @@ Numbers from `6` to `100` pixels, inclusive.
 }
 ```
 
-> Note: This setting has no effect in [Vim mode](../vim.md), as rewrap is already allowed everywhere.
-
 ## Auto Indent
 
 - Description: Controls automatic indentation behavior when typing. This can be specified on a per-language basis.
@@ -532,93 +530,13 @@ Note that a save will be triggered when an unsaved tab is closed, even if this i
 
 ## Auto Update
 
-- Description: Whether to periodically check for a newer version of Zed. Updates are not downloaded or installed.
+- Description: Whether to download and install updates from this fork's [GitHub releases](https://github.com/erykhad/the-zed/releases). Zed checks when it starts and then every hour. See [Update Zed](../update.md).
 - Setting: `auto_update`
 - Default: `true`
 
 **Options**
 
 `boolean` values
-
-## Base Keymap
-
-- Description: Base key bindings scheme. Base keymaps can be overridden with user keymaps.
-- Setting: `base_keymap`
-- Default: `Zed`
-
-**Options**
-
-1. Zed
-
-```json [settings]
-{
-  "base_keymap": "Zed"
-}
-```
-
-2. VS Code
-
-```json [settings]
-{
-  "base_keymap": "VSCode"
-}
-```
-
-3. Atom
-
-```json [settings]
-{
-  "base_keymap": "Atom"
-}
-```
-
-4. JetBrains
-
-```json [settings]
-{
-  "base_keymap": "JetBrains"
-}
-```
-
-5. Sublime Text
-
-```json [settings]
-{
-  "base_keymap": "SublimeText"
-}
-```
-
-6. TextMate
-
-```json [settings]
-{
-  "base_keymap": "TextMate"
-}
-```
-
-7. Emacs
-
-```json [settings]
-{
-  "base_keymap": "Emacs"
-}
-```
-
-8. Cursor
-
-```json [settings]
-{
-  "base_keymap": "Cursor"
-}
-```
-
-9. None
-
-```json [settings]
-{
-  "base_keymap": "None"
-}
-```
 
 ## Buffer Font Family
 
@@ -804,8 +722,6 @@ For example:
 }
 ```
 
-See [Command Mnemonics](../vim.md#command-mnemonics).
-
 ## Completion Menu {#completion-menu}
 
 These top-level settings control the completion menu.
@@ -830,7 +746,7 @@ See [Editor completion settings](../visual-customization.md#editor-lsp).
 
 ## Copilot {#copilot}
 
-- Description: Shared Copilot Chat and edit-prediction settings.
+- Description: Copilot settings used by edit predictions.
 - Setting: `copilot`
 - Default:
 
@@ -844,7 +760,7 @@ See [Editor completion settings](../visual-customization.md#editor-lsp).
 
 Set `enterprise_uri` to your enterprise instance URL.
 Prediction-specific settings belong under `edit_predictions.copilot`.
-See [Copilot Enterprise](../ai/use-an-existing-subscription.md#copilot-enterprise).
+See [Using GitHub Copilot Enterprise](../ai/edit-prediction.md#using-github-copilot-enterprise).
 
 ## Diagnostics Max Severity
 
@@ -1038,7 +954,7 @@ For the case of "open", regular selection behavior can be achieved by holding `a
 }
 ```
 
-2. Turn off edit predictions across all providers
+2. Turn off edit predictions
 
 ```json [settings]
 {
@@ -1047,9 +963,6 @@ For the case of "open", regular selection behavior can be achieved by holding `a
   }
 }
 ```
-
-Other provider values are `"codestral"`, `"open_ai_compatible_api"`, and `"mercury"`.
-See [Other Providers](../ai/edit-prediction.md#other-providers) for setup.
 
 ### Display {#edit-prediction-display-and-data-collection}
 
@@ -1085,58 +998,6 @@ See [Switching Modes](../ai/edit-prediction.md#switching-modes).
 - `proxy_no_verify`: Skip certificate verification for the proxy when `true`; not recommended.
 - `enable_next_edit_suggestions`: Enable Copilot Next Edit Suggestions.
 
-### Codestral Predictions {#edit-predictions-codestral}
-
-- Description: Codestral settings for edit predictions.
-- Setting: `codestral`
-- Default:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "codestral": {
-      "api_url": "https://codestral.mistral.ai",
-      "model": "codestral-latest",
-      "max_tokens": 150
-    }
-  }
-}
-```
-
-**Options**
-
-- `api_url`: Codestral API URL.
-- `model`: Model used for completions.
-- `max_tokens`: Maximum generated tokens per completion.
-
-### OpenAI-Compatible API Predictions {#edit-predictions-open-ai-compatible-api}
-
-- Description: Settings for edit predictions from a self-hosted, OpenAI-compatible server.
-- Setting: `open_ai_compatible_api`
-- Default:
-
-```json [settings]
-{
-  "edit_predictions": {
-    "open_ai_compatible_api": {
-      "api_url": "",
-      "model": "",
-      "prompt_format": "infer",
-      "max_output_tokens": 64
-    }
-  }
-}
-```
-
-**Options**
-
-- `api_url`: Completion endpoint of your server; required.
-- `model`: Model identifier sent to the server; required.
-- `prompt_format`: Prompt format for the model; `"infer"` picks one from the model name.
-- `max_output_tokens`: Maximum generated tokens.
-
-The [Local and Self-Hosted Models](../ai/edit-prediction.md#local-and-self-hosted-models) guide lists the supported prompt formats and has complete Ollama and OpenAI-compatible examples.
-
 ### Disabled Globs
 
 - Description: Disable edit predictions for files matching these glob patterns.
@@ -1166,18 +1027,17 @@ Relative patterns are matched against paths relative to the worktree root. Absol
 ### Prediction Debounce
 
 - Description: How long Zed waits after you stop typing before automatically requesting an edit prediction.
-- Setting: `edit_predictions.<provider>.prediction_debounce`
-- Default: `75` for GitHub Copilot, `150` for Codestral, and `0` for Mercury and OpenAI-compatible APIs.
+- Setting: `edit_predictions.copilot.prediction_debounce`
+- Default: `75`
 
 **Options**
 
-Non-negative integer values representing milliseconds. Set this to `0` to disable the additional delay. Configure the value under the settings object for the selected provider:
+Non-negative integer values representing milliseconds. Set this to `0` to disable the additional delay.
 
 ```json [settings]
 {
   "edit_predictions": {
-    "provider": "open_ai_compatible_api",
-    "open_ai_compatible_api": {
+    "copilot": {
       "prediction_debounce": 500
     }
   }
@@ -2460,7 +2320,7 @@ Like `extend_list_on_newline`, this can be set per language under `languages`.
 - `line_endings_button`: Whether to show the active line endings button (clicking it opens the line-ending selector)
 - `active_encoding_button`: When to show the active encoding button: `"enabled"`, `"disabled"`, or `"non_utf8"` (only for encodings other than UTF-8 without BOM)
 - `pending_keystrokes_indicator`: Whether to show an indicator while multi-stroke input is pending. If the input has a timeout, a countdown is shown and hovering the indicator pauses it. Its binding preview popover is disabled when the which-key popup is enabled (see [key bindings](../key-bindings.md#precedence))
-- `claude_usage_button`: Whether to show your Claude Code plan usage. The bar shows the 5-hour session limit, and hovering it shows the other limits and reset times. When shown, Zed reads your Claude Code login and sends its access token to `api.anthropic.com` every 5 minutes, and also after a Claude Agent reply in Zed (with at least a minute between checks). When ACP beta features are on, Zed also shows rate limit figures that Claude Agent reports during a thread, if the thread uses the same account. Zed never renews the login, so use Claude Code to renew it after it expires. Nothing is shown if you are not signed in to Claude Code with a Claude account. The usage endpoint is undocumented and may stop working.
+- `claude_usage_button`: Whether to show your Claude Code plan usage. The bar shows the 5-hour session limit, and hovering it shows the other limits and reset times. When shown, Zed reads your Claude Code login and sends its access token to `api.anthropic.com` every 5 minutes, and also after a Claude Agent reply in Zed (with at least a minute between checks). Zed also shows rate limit figures that Claude Agent reports during a thread, if the agent reports which account it's signed in to and it's the same account. Zed never renews the login, so use Claude Code to renew it after it expires. Nothing is shown if you are not signed in to Claude Code with a Claude account. The usage endpoint is undocumented and may stop working.
 
 There is an experimental setting that completely hides the status bar. This causes major usability problems (you will be unable to use many of Zed's features), but is provided for those who value screen real-estate above all else.
 
@@ -3538,16 +3398,6 @@ Numbers from `6` to `100` pixels, inclusive.
 
 `boolean` values
 
-## Helix Mode
-
-- Description: Whether or not to enable Helix mode. Enabling `helix_mode` also enables `vim_mode`. See the [Helix documentation](../helix.md) for more details.
-- Setting: `helix_mode`
-- Default: `false`
-
-**Options**
-
-`boolean` values
-
 ## Hidden Files {#hidden-files}
 
 - Setting: `hidden_files`
@@ -4038,64 +3888,6 @@ Prefix a server ID with `!` to disable it, or use `"..."` to include the remaini
 Opt-in servers must be named explicitly.
 See [Choosing Language Servers](../configuring-languages.md#choosing-language-servers).
 
-## Language Models
-
-- Description: Configuration for language model providers
-- Setting: `language_models`
-- Default:
-
-```json [settings]
-{
-  "language_models": {
-    "anthropic": {
-      "api_url": "https://api.anthropic.com"
-    },
-    "anthropic_compatible": {},
-    "bedrock": {},
-    "google": {
-      "api_url": "https://generativelanguage.googleapis.com"
-    },
-    "ollama": {
-      "api_url": "http://localhost:11434"
-    },
-    "llama.cpp": {
-      "api_url": "http://localhost:8080"
-    },
-    "openai": {
-      "api_url": "https://api.openai.com/v1"
-    },
-    "openai_compatible": {},
-    "opencode": {
-      "api_url": "https://opencode.ai/zen"
-    },
-    "open_router": {
-      "api_url": "https://openrouter.ai/api/v1"
-    },
-    "lmstudio": {
-      "api_url": "http://localhost:1234/api/v0"
-    },
-    "deepseek": {
-      "api_url": "https://api.deepseek.com/v1"
-    },
-    "mistral": {
-      "api_url": "https://api.mistral.ai/v1"
-    },
-    "vercel_ai_gateway": {
-      "api_url": "https://ai-gateway.vercel.sh/v1"
-    },
-    "x_ai": {
-      "api_url": "https://api.x.ai/v1"
-    }
-  }
-}
-```
-
-**Options**
-
-Configuration for various AI model providers including API URLs and authentication settings.
-See [LLM Providers](../ai/llm-providers.md#choose-a-model-access-path) for access methods, provider configuration, and custom model catalogs.
-Edit-prediction providers are configured separately under `edit_predictions`.
-
 ## Line Indicator Format
 
 - Description: Format for line indicator in the status bar
@@ -4268,7 +4060,7 @@ Positive `integer` values, or `0` to disable modeline parsing
 
 ```json [settings]
 {
-  "multi_cursor_modifier": "cmd_or_ctrl" // alias: "cmd", "ctrl"
+  "multi_cursor_modifier": "cmd_or_ctrl"
 }
 ```
 
@@ -6338,7 +6130,6 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
     "show_branch_name": true,
     "show_worktree_name": true,
     "show_project_items": true,
-    "show_onboarding_banner": true,
     "show_user_menu": true,
     "show_menus": false,
     "open_menus_on_hover": false,
@@ -6354,7 +6145,6 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
 - `show_branch_name`: Whether to show the branch name button in the titlebar
 - `show_worktree_name`: Whether to show the worktree name button in the titlebar
 - `show_project_items`: Whether to show the project host and name in the titlebar
-- `show_onboarding_banner`: Whether to show onboarding banners in the titlebar
 - `show_user_menu`: Whether to show the user menu button in the titlebar (it contains options like Settings, Keymap, Themes, etc.)
 - `show_menus`: Whether to show the menus in the titlebar
 - `open_menus_on_hover`: Whether to open title-bar menus on hover. Once a menu is open, hovering always switches between menus.
@@ -6380,7 +6170,7 @@ Available variables:
 | `fileStem`     | File name without extension (e.g. `main`)             |
 | `remoteName`   | Display name of the remote connection, if any         |
 | `remoteHost`   | Host of the remote connection, if any                 |
-| `appName`      | Zed release channel name (e.g. `Zed`, `Zed Nightly`)  |
+| `appName`      | Zed release channel name (e.g. `Zed`, `Zed Dev`)      |
 | `branch`       | Git branch checked out in the active repository       |
 | `separator`    | Separator string, omitted when neighbors are empty    |
 
@@ -6428,45 +6218,6 @@ Available variables:
 ```
 
 > Note: This setting only affects Linux. GNOME Wayland does not support server-side decorations. Changes only apply to newly created windows. Restart Zed to apply the setting to all windows.
-
-## Vim
-
-- Description: Whether or not to enable vim mode.
-- Setting: `vim_mode`
-- Default: `false`
-
-### Vim Settings {#vim-settings}
-
-- Description: Configure Vim behavior separately from the `vim_mode` switch.
-- Setting: `vim`
-- Default:
-
-```json [settings]
-{
-  "vim": {
-    "default_mode": "normal",
-    "toggle_relative_line_numbers": false,
-    "use_system_clipboard": "always",
-    "use_smartcase_find": false,
-    "use_regex_search": true,
-    "gdefault": false,
-    "highlight_on_yank_duration": 200,
-    "custom_digraphs": {},
-    "show_edit_predictions_in_normal_mode": false,
-    "cursor_shape": {
-      "normal": "block",
-      "replace": "underline",
-      "visual": "block",
-      "insert": "inherit"
-    }
-  }
-}
-```
-
-`default_mode` accepts `"normal"` or `"insert"`.
-`show_edit_predictions_in_normal_mode` enables predictions in normal mode in addition to insert and replace modes.
-Each `cursor_shape` accepts `"block"`, `"bar"`, `"underline"`, or `"hollow"`; insert mode also accepts `"inherit"` to use the editor's `cursor_shape`.
-See [Changing Vim Mode Settings](../vim.md#changing-vim-mode-settings) for a more comprehensive overview.
 
 ## Which-key Menu
 
@@ -6963,25 +6714,12 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `max_idle_retained_threads`            | `5`                                             | Maximum eligible idle, reloadable threads retained in memory; `0` unloads every eligible idle thread.             |
 | `limit_content_width`                  | `true`                                          | Constrain and center panel content using `max_content_width`.                                                     |
 | `max_content_width`                    | `850`                                           | Content-width limit in pixels when `limit_content_width` is enabled.                                              |
-| `default_model.provider`               | `"anthropic"`                                   | Provider of the default model for new threads.                                                                    |
-| `default_model.model`                  | `"claude-sonnet-5-5"`                           | Default model for new threads.                                                                                    |
-| `default_model.enable_thinking`        | `false`                                         | Enable thinking for the default model.                                                                            |
-| `model_parameters`                     | `[]`                                            | Temperature overrides with optional provider/model filters; the last matching entry wins.                         |
-| `tool_permissions.default`             | `"confirm"`                                     | Fallback tool permission: `"allow"`, `"deny"`, or `"confirm"`.                                                    |
-| `tool_permissions.tools`               | `{}`                                            | Per-tool permissions and input-matching rules.                                                                    |
-| `default_profile`                      | `"write"`                                       | Default Zed Agent profile.                                                                                        |
-| `profiles`                             | Built-in `write`, `ask`, and `minimal` profiles | Named profiles controlling models and available tools.                                                            |
 | `single_file_review`                   | `false`                                         | Show edit-review controls in individual files as well as the review multibuffer.                                  |
-| `auto_compact.enabled`                 | `true`                                          | Summarize earlier messages automatically at the configured context threshold.                                     |
-| `auto_compact.threshold`               | `"90%"`                                         | Percentage of context capacity, positive tokens-used count, or negative tokens-remaining count.                   |
-| `inline_assistant_use_streaming_tools` | `true`                                          | Use streaming tools for inline assists when supported by the selected model.                                      |
-| `commit_message_include_project_rules` | `true`                                          | Include project instruction files when generating Git commit messages.                                            |
 | `notify_when_agent_waiting`            | `"always"`                                      | OS notifications when a hidden agent is done or needs confirmation: `"always"` or `"never"`.                      |
 | `play_sound_when_agent_done`           | `"never"`                                       | Completion and input-required sounds: `"never"`, `"when_hidden"`, or `"always"`.                                  |
 | `expand_edit_card`                     | `true`                                          | Expand new edit cards to show diffs.                                                                              |
 | `expand_terminal_card`                 | `true`                                          | Expand new terminal cards to show output.                                                                         |
 | `terminal_init_command`                | `""`                                            | Command run when creating or recreating a Terminal Thread shell, or an empty string to disable.                   |
-| `terminal_output_limit_bytes`          | `16384`                                         | Maximum bytes of terminal tool command output sent to the agent; `head_lines` or `tail_lines` bypasses the limit. |
 | `thinking_display`                     | `"auto"`                                        | Thinking-block presentation: `"auto"`, `"preview"`, `"always_expanded"`, or `"always_collapsed"`.                 |
 | `cancel_generation_on_terminal_stop`   | `true`                                          | Cancel generation when clicking the terminal tool's Stop button.                                                  |
 | `use_modifier_to_send`                 | `false`                                         | Require the platform's primary modifier with Enter to send messages.                                              |
@@ -6989,7 +6727,7 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `show_turn_stats`                      | `false`                                         | Show generation time and completed-turn duration.                                                                 |
 | `show_merge_conflict_indicator`        | `true`                                          | Show the status-bar merge-conflict indicator for agent-assisted resolution.                                       |
 
-Several of these settings have their own documentation with complete examples: [Model Temperature](../ai/agent-settings.md#model-temperature), [Automatic Compaction](../ai/agent-settings.md#automatic-compaction), [Agent Profiles](../ai/agent-profiles.md#settings), [Tool Permissions](../ai/tool-permissions.md#configuration), [Notifications](../ai/agent-panel.md#get-notified), and [Terminal Thread Initialization](../ai/terminal-threads.md#terminal-thread-init-command).
+Some of these settings have their own documentation with complete examples: [Notifications](../ai/agent-panel.md#get-notified) and [Terminal Thread Initialization](../ai/terminal-threads.md#terminal-thread-init-command).
 
 ### Prevent Idle Sleep
 
@@ -7000,11 +6738,6 @@ Several of these settings have their own documentation with complete examples: [
 **Options**
 
 `boolean` values
-
-### Subagent Model {#agent-subagent-model}
-
-- Description: The model, reasoning, and speed settings for new Zed Agent subagents. This setting does not configure external agents. See [Subagent Models](../ai/agent-settings.md#subagent-models).
-- Setting: `agent.subagent_model`
 
 ## Context Servers {#context-servers}
 
@@ -7046,11 +6779,11 @@ Timeouts are capped at `600` seconds.
 
 ## Agent Servers {#agent-servers}
 
-- Description: [External agents](../ai/external-agents.md) available in the Agent Panel, keyed by agent ID.
+- Description: [Agents](../ai/external-agents.md) available in the Agent Panel, keyed by agent ID.
 - Setting: `agent_servers`
 - Default: `{}`
 
-Adding a custom agent from the **External Agents** page in Agent Settings writes an entry here.
+Adding a custom agent from the **Agents** page in Agent Settings writes an entry here.
 A custom agent runs a command that speaks the Agent Client Protocol (ACP):
 
 ```json [settings]
@@ -7462,7 +7195,7 @@ To preview and enable a settings profile, open the command palette via {#kb comm
 
 Apply settings only on a specific operating system or release channel by nesting them under these keys in your user settings:
 
-- `stable` or `preview`: applies only to that release channel.
+- `stable` or `dev`: applies only to that release channel.
 - `linux`, `macos`, or `windows`: applies only to that operating system.
 
 When the same setting is set in several places, Zed applies them in this order, with later layers taking precedence:
@@ -7471,11 +7204,11 @@ When the same setting is set in several places, Zed applies them in this order, 
 2. The block for the current release channel
 3. The block for the current operating system
 
-For example, this uses One Light on Preview and disables middle-click paste on Linux:
+For example, this uses One Light in development builds and disables middle-click paste on Linux:
 
 ```json [settings]
 {
-  "preview": {
+  "dev": {
     "theme": "One Light"
   },
   "linux": {
@@ -7501,7 +7234,6 @@ The [Per-Release Channel Overrides](../configuring-zed.md#per-release-channel-ov
 
   "autosave": "on_focus_change",
   "format_on_save": "off",
-  "vim_mode": false,
   "terminal": {
     "font_family": "FiraCode Nerd Font Mono",
     "blinking": "off"

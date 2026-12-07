@@ -3,10 +3,8 @@
 //! channel.
 
 use acp_thread::{
-    AcpThread, AgentConnection, AgentModelId, AgentModelInfo, AgentModelList, AgentModelSelector,
-    AgentSessionConfigOptions, AgentSessionModes, StubAgentConnection,
+    AcpThread, AgentConnection, AgentSessionConfigOptions, AgentSessionModes, StubAgentConnection,
 };
-use agent::{SiblingThreadHost as _, SiblingThreadRequest};
 use agent_client_protocol::{
     Agent, Channel, Client, ErrorCode, JsonRpcRequest, schema::ProtocolVersion, v1::schema as acp,
     v2::schema as acp_v2,
@@ -52,9 +50,7 @@ use crate::{
     PairingError, PairingRequest, PairingResponse, PairingSession, PairingState,
     PermissionWithdrawnNotification, ProjectsRequest, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE,
     RemoteHost, RemoteKind, TailnetIdentity, TailscaleSetup, TailscaleStatus, ThreadStatus,
-    ThreadStatusNotification, UnavailableProject, UnavailableReason,
-    projects::ProjectLocation,
-    sibling_threads::{HostSiblingThreads, NEW_WORKTREE_NEEDS_A_WINDOW},
+    ThreadStatusNotification, UnavailableProject, UnavailableReason, projects::ProjectLocation,
 };
 
 fn identity() -> TailnetIdentity {
@@ -2436,90 +2432,6 @@ async fn test_answer_in_the_agent_panel_withdraws_the_devices_prompts(cx: &mut T
 }
 
 #[gpui::test]
-async fn test_always_allow_from_a_device_answers_like_the_agent_panel(cx: &mut TestAppContext) {
-    let threads_host = ThreadsHost::new(
-        "test_always_allow_from_a_device_answers_like_the_agent_panel",
-        cx,
-    )
-    .await;
-    let device = threads_host.connect_device(cx).await;
-    let (_, thread) = load_thread_on(&threads_host, &[&device], cx).await;
-    let _turn = start_turn(&thread, cx);
-    let choice = |allow: (&str, acp_v2::PermissionOptionKind),
-                  deny: (&str, acp_v2::PermissionOptionKind),
-                  label: &str| acp_thread::PermissionOptionChoice {
-        allow: acp_v2::PermissionOption::new(allow.0.to_string(), label, allow.1),
-        deny: acp_v2::PermissionOption::new(deny.0.to_string(), label, deny.1),
-        sub_patterns: Vec::new(),
-    };
-    // The choices Zed's agent offers for a terminal command. Its "always" answers are saved to
-    // the user's settings by the agent, from the outcome it receives.
-    let options = acp_thread::PermissionOptions::Dropdown(vec![
-        choice(
-            (
-                "always_allow:terminal",
-                acp_v2::PermissionOptionKind::AllowAlways,
-            ),
-            (
-                "always_deny:terminal",
-                acp_v2::PermissionOptionKind::RejectAlways,
-            ),
-            "Always for terminal",
-        ),
-        choice(
-            ("allow", acp_v2::PermissionOptionKind::AllowOnce),
-            ("deny", acp_v2::PermissionOptionKind::RejectOnce),
-            "Only this time",
-        ),
-    ]);
-    let panel_always_allow = options
-        .first_option_of_kind(acp_v2::PermissionOptionKind::AllowAlways)
-        .map(|option| (option.option_id.0.to_string(), option.kind.clone()))
-        .expect("the panel offers always allow");
-    let (_, outcome) = request_authorization(&thread, options, cx);
-
-    let mut prompts = device.take_permission_prompts();
-    assert_eq!(prompts.len(), 1);
-    assert_eq!(
-        option_summary(&prompts[0].0),
-        [
-            (
-                "allow".into(),
-                "Allow once".into(),
-                acp::PermissionOptionKind::AllowOnce
-            ),
-            (
-                "always_allow:terminal".into(),
-                "Always for terminal".into(),
-                acp::PermissionOptionKind::AllowAlways
-            ),
-            (
-                "deny".into(),
-                "Deny".into(),
-                acp::PermissionOptionKind::RejectOnce
-            ),
-        ]
-    );
-
-    answer(prompts.remove(0), "always_allow:terminal");
-    cx.run_until_parked();
-
-    match outcome.await {
-        acp_thread::RequestPermissionOutcome::Selected(selected) => {
-            assert_eq!(
-                (selected.option_id.0.to_string(), selected.option_kind),
-                panel_always_allow
-            );
-            assert!(
-                selected.params.is_none(),
-                "the panel's always allow carries no command patterns"
-            );
-        }
-        other => panic!("expected the device's answer, got {other:?}"),
-    }
-}
-
-#[gpui::test]
 async fn test_device_answers_a_v2_agents_permission_request(cx: &mut TestAppContext) {
     let threads_host =
         ThreadsHost::new("test_device_answers_a_v2_agents_permission_request", cx).await;
@@ -2670,6 +2582,23 @@ impl ThreadsHost {
         cx.update(|cx| HostThreads::global(cx).read(cx).held_projects().count())
     }
 
+    /// The agent running the Thread that `session/new` answered with.
+    fn agent_of(
+        &self,
+        response: &acp::NewSessionResponse,
+        cx: &mut TestAppContext,
+    ) -> Option<AgentId> {
+        cx.update(|cx| {
+            ThreadMetadataStore::global(cx)
+                .read(cx)
+                .entries()
+                .find(|metadata| {
+                    metadata.thread_id.to_key_string() == response.session_id.0.as_ref()
+                })
+                .map(|metadata| metadata.agent_id.clone())
+        })
+    }
+
     fn metadata(&self, thread_id: ThreadId, cx: &mut TestAppContext) -> Option<ThreadMetadata> {
         cx.update(|cx| {
             ThreadMetadataStore::global(cx)
@@ -2801,9 +2730,8 @@ async fn test_projects_list_open_recent_and_the_projects_of_threads(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn test_agents_list_zeds_agent_and_the_configured_agents(cx: &mut TestAppContext) {
-    let threads_host =
-        ThreadsHost::new("test_agents_list_zeds_agent_and_the_configured_agents", cx).await;
+async fn test_agents_list_the_configured_agents(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new("test_agents_list_the_configured_agents", cx).await;
     threads_host.set_known_projects(Vec::new(), cx);
     let device = threads_host.connect_device(cx).await;
 
@@ -2815,10 +2743,6 @@ async fn test_agents_list_zeds_agent_and_the_configured_agents(cx: &mut TestAppC
     assert_eq!(
         response.agents,
         [
-            AvailableAgent {
-                id: "Zed Agent".into(),
-                name: "Zed Agent".into(),
-            },
             AvailableAgent {
                 id: "claude-acp".into(),
                 name: "claude-acp".into(),
@@ -2921,8 +2845,6 @@ async fn test_opening_the_project_later_shows_the_started_thread_in_its_agent_pa
     )
     .await;
     cx.update(|cx| {
-        agent::ThreadStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
         agent_ui::test_support::init_host_threads(cx);
     });
     threads_host.set_known_projects(
@@ -3023,6 +2945,78 @@ async fn test_new_thread_rejects_unknown_projects_and_agents(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn test_new_thread_without_an_agent_uses_the_agent_new_threads_use_in_zed(
+    cx: &mut TestAppContext,
+) {
+    let threads_host = ThreadsHost::new(
+        "test_new_thread_without_an_agent_uses_the_agent_new_threads_use_in_zed",
+        cx,
+    )
+    .await;
+    threads_host.set_known_projects(
+        vec![recent_project(
+            1,
+            &[path!("/project")],
+            &[path!("/project")],
+            None,
+        )],
+        cx,
+    );
+    threads_host.host.update(cx, |host, cx| {
+        host.threads().update(cx, |threads, _| {
+            threads.set_agent_servers(Rc::new(|agent, _| {
+                let connection = StubAgentConnection::new().with_agent_id(agent.id());
+                Ok(
+                    Rc::new(StubAgentServer::new(connection).with_connection_agent_id())
+                        as Rc<dyn AgentServer>,
+                )
+            }));
+        });
+    });
+    let device = threads_host.connect_device(cx).await;
+    let request = || {
+        new_session_request(
+            path!("/project"),
+            Some(&local_project_id(&[path!("/project")])),
+            None,
+        )
+    };
+
+    let first_configured = device
+        .request(request())
+        .await
+        .expect("the Host should start a Thread with the first configured agent");
+    assert_eq!(
+        threads_host.agent_of(&first_configured, cx),
+        Some(AgentId::new("claude-acp")),
+        "without a last-used agent, the first agent in `agent_servers` by ID should run the Thread"
+    );
+
+    agent_ui::test_support::set_last_used_agent(AgentId::new("stub"), cx).await;
+    let last_used = device
+        .request(request())
+        .await
+        .expect("the Host should start a Thread with the last-used agent");
+    assert_eq!(
+        threads_host.agent_of(&last_used, cx),
+        Some(AgentId::new("stub")),
+        "the agent used last should run the Thread"
+    );
+
+    agent_ui::test_support::set_last_used_agent(AgentId::new("uninstalled-agent"), cx).await;
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| settings.agent_servers = None);
+        });
+    });
+    let no_agent = device
+        .request(request())
+        .await
+        .expect_err("there's no agent to start the Thread with");
+    assert_eq!(no_agent.code, ErrorCode::INVALID_PARAMS);
+}
+
+#[gpui::test]
 async fn test_remote_project_that_needs_a_password_cant_start_a_thread(cx: &mut TestAppContext) {
     let threads_host = ThreadsHost::new(
         "test_remote_project_that_needs_a_password_cant_start_a_thread",
@@ -3094,12 +3088,11 @@ fn new_thread_on(
     })
 }
 
-/// An agent with modes and models but no configuration options, like many ACP agents.
+/// An agent with modes but no configuration options, like many ACP agents.
 #[derive(Clone)]
 struct ModesAgent {
     stub: StubAgentConnection,
     mode: Arc<parking_lot::Mutex<String>>,
-    model: Arc<parking_lot::Mutex<String>>,
 }
 
 impl ModesAgent {
@@ -3107,19 +3100,6 @@ impl ModesAgent {
         Self {
             stub: StubAgentConnection::new(),
             mode: Arc::new(parking_lot::Mutex::new("ask".into())),
-            model: Arc::new(parking_lot::Mutex::new("fast".into())),
-        }
-    }
-
-    fn model_info(id: &str, name: &str) -> AgentModelInfo {
-        AgentModelInfo {
-            id: AgentModelId::new(id.to_string()),
-            name: name.to_string().into(),
-            description: None,
-            icon: None,
-            is_latest: false,
-            cost: None,
-            disabled: None,
         }
     }
 }
@@ -3174,13 +3154,6 @@ impl AgentConnection for ModesAgent {
         Some(Rc::new(self.clone()))
     }
 
-    fn model_selector(
-        &self,
-        _session_id: &acp_v2::SessionId,
-    ) -> Option<Rc<dyn AgentModelSelector>> {
-        Some(Rc::new(self.clone()))
-    }
-
     fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
         self
     }
@@ -3208,26 +3181,7 @@ impl AgentSessionModes for ModesAgent {
     }
 }
 
-impl AgentModelSelector for ModesAgent {
-    fn list_models(&self, _cx: &mut App) -> Task<anyhow::Result<AgentModelList>> {
-        Task::ready(Ok(AgentModelList::Flat(vec![
-            Self::model_info("fast", "Fast"),
-            Self::model_info("smart", "Smart"),
-        ])))
-    }
-
-    fn select_model(&self, model_id: AgentModelId, _cx: &mut App) -> Task<anyhow::Result<()>> {
-        *self.model.lock() = model_id.to_string();
-        Task::ready(Ok(()))
-    }
-
-    fn selected_model(&self, _cx: &mut App) -> Task<anyhow::Result<AgentModelInfo>> {
-        let model = self.model.lock().clone();
-        Task::ready(Ok(Self::model_info(&model, &model)))
-    }
-}
-
-fn mode_and_model_options(mode: &str, model: &str) -> Vec<acp::SessionConfigOption> {
+fn mode_options(mode: &str) -> Vec<acp::SessionConfigOption> {
     vec![
         acp::SessionConfigOption::select(
             "mode",
@@ -3239,23 +3193,12 @@ fn mode_and_model_options(mode: &str, model: &str) -> Vec<acp::SessionConfigOpti
             ],
         )
         .category(acp::SessionConfigOptionCategory::Mode),
-        acp::SessionConfigOption::select(
-            "model",
-            "Model",
-            model.to_string(),
-            vec![
-                acp::SessionConfigSelectOption::new("fast", "Fast"),
-                acp::SessionConfigSelectOption::new("smart", "Smart"),
-            ],
-        )
-        .category(acp::SessionConfigOptionCategory::Model),
     ]
 }
 
 #[gpui::test]
-async fn test_mode_and_model_are_chosen_through_config_options(cx: &mut TestAppContext) {
-    let threads_host =
-        ThreadsHost::new("test_mode_and_model_are_chosen_through_config_options", cx).await;
+async fn test_mode_is_chosen_through_config_options(cx: &mut TestAppContext) {
+    let threads_host = ThreadsHost::new("test_mode_is_chosen_through_config_options", cx).await;
     threads_host.set_known_projects(
         vec![recent_project(
             1,
@@ -3271,10 +3214,7 @@ async fn test_mode_and_model_are_chosen_through_config_options(cx: &mut TestAppC
 
     let (_, _, response) = start_thread_on(&threads_host, &device, cx).await;
     let session_id = response.session_id;
-    assert_eq!(
-        response.config_options,
-        Some(mode_and_model_options("ask", "fast"))
-    );
+    assert_eq!(response.config_options, Some(mode_options("ask")));
 
     let response = device
         .request(acp::SetSessionConfigOptionRequest::new(
@@ -3284,25 +3224,16 @@ async fn test_mode_and_model_are_chosen_through_config_options(cx: &mut TestAppC
         ))
         .await
         .expect("the device should change the mode");
-    assert_eq!(
-        response.config_options,
-        mode_and_model_options("write", "fast")
-    );
+    assert_eq!(response.config_options, mode_options("write"));
     assert_eq!(*agent.mode.lock(), "write");
 
-    let response = device
+    let error = device
         .request(acp::SetSessionConfigOptionRequest::new(
-            session_id.clone(),
-            "model",
-            "smart",
+            session_id, "model", "smart",
         ))
         .await
-        .expect("the device should change the model");
-    assert_eq!(
-        response.config_options,
-        mode_and_model_options("write", "smart")
-    );
-    assert_eq!(*agent.model.lock(), "smart");
+        .expect_err("an agent without configuration options has no model option");
+    assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
 }
 
 /// An agent that reports its own configuration options.
@@ -3360,13 +3291,6 @@ impl AgentConnection for OptionsAgent {
         _cx: &App,
     ) -> Option<Rc<dyn AgentSessionConfigOptions>> {
         Some(Rc::new(self.clone()))
-    }
-
-    fn model_selector(
-        &self,
-        _session_id: &acp_v2::SessionId,
-    ) -> Option<Rc<dyn AgentModelSelector>> {
-        Some(self.stub.model_selector_impl())
     }
 
     fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
@@ -3465,179 +3389,6 @@ async fn test_agents_own_config_options_pass_through(cx: &mut TestAppContext) {
         .await
         .expect_err("the agent has no such option");
     assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
-}
-
-fn sibling_request(use_new_worktree: bool) -> SiblingThreadRequest {
-    SiblingThreadRequest {
-        title: "Write the tests".into(),
-        prompt: "Write tests for the greeting".into(),
-        agent_id: Some("stub".into()),
-        model: None,
-        use_new_worktree,
-        worktree_name: None,
-        base_ref: None,
-    }
-}
-
-#[gpui::test]
-async fn test_zeds_agent_starts_threads_in_a_project_with_no_window(cx: &mut TestAppContext) {
-    let threads_host = ThreadsHost::new(
-        "test_zeds_agent_starts_threads_in_a_project_with_no_window",
-        cx,
-    )
-    .await;
-    cx.update(|cx| {
-        HostThreads::global(cx).update(cx, |host_threads, cx| host_threads.set_keep_alive(true, cx))
-    });
-    threads_host.set_known_projects(
-        vec![recent_project(
-            1,
-            &[path!("/project")],
-            &[path!("/project")],
-            None,
-        )],
-        cx,
-    );
-    let device = threads_host.connect_device(cx).await;
-    let (_, thread, _) = start_thread_on(&threads_host, &device, cx).await;
-    let project = thread.read_with(cx, |thread, _| thread.project().downgrade());
-    let sibling_threads = HostSiblingThreads {
-        directory: threads_host
-            .host
-            .read_with(cx, |host, _| host.threads().downgrade()),
-        project,
-    };
-
-    let in_worktree = cx
-        .update(|cx| {
-            let mut async_cx = cx.to_async();
-            sibling_threads.create_sibling_thread(sibling_request(true), &mut async_cx)
-        })
-        .await
-        .expect_err("a new git worktree needs a window");
-    assert_eq!(in_worktree.to_string(), NEW_WORKTREE_NEEDS_A_WINDOW);
-    assert!(cx.windows().is_empty());
-
-    let info = cx
-        .update(|cx| {
-            let mut async_cx = cx.to_async();
-            sibling_threads.create_sibling_thread(sibling_request(false), &mut async_cx)
-        })
-        .await
-        .expect("the Host should start the Thread");
-    cx.run_until_parked();
-    assert_eq!(info.agent_id, "stub");
-    let started = cx
-        .update(|cx| {
-            ThreadMetadataStore::global(cx)
-                .read(cx)
-                .entries()
-                .find(|metadata| metadata.title.as_deref() == Some("Write the tests"))
-                .cloned()
-        })
-        .expect("the new Thread should be in the threads sidebar's store");
-    assert!(!started.is_draft());
-    let sibling = threads_host
-        .held_thread(started.thread_id, cx)
-        .expect("the Host should hold the running Thread");
-    sibling.read_with(cx, |sibling, cx| {
-        assert_eq!(sibling.status(), acp_thread::ThreadStatus::Generating);
-        assert!(
-            sibling
-                .to_markdown(cx)
-                .contains("Write tests for the greeting")
-        );
-    });
-    assert!(cx.windows().is_empty());
-}
-
-#[gpui::test]
-async fn test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes(
-    cx: &mut TestAppContext,
-) {
-    let threads_host = ThreadsHost::new(
-        "test_zeds_agent_gets_the_hosts_sibling_threads_once_the_window_closes",
-        cx,
-    )
-    .await;
-    cx.update(|cx| {
-        agent::ThreadStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        agent_ui::test_support::init_host_threads(cx);
-        HostThreads::global(cx).update(cx, |host_threads, cx| host_threads.set_keep_alive(true, cx))
-    });
-    threads_host.set_known_projects(
-        vec![recent_project(
-            1,
-            &[path!("/project")],
-            &[path!("/project")],
-            None,
-        )],
-        cx,
-    );
-    threads_host.host.update(cx, |host, cx| {
-        host.threads().update(cx, |threads, _| {
-            threads.set_agent_servers(Rc::new(|agent, cx| {
-                let fs = AppState::global(cx).fs.clone();
-                Ok(agent.server(fs, agent::ThreadStore::global(cx)))
-            }));
-        });
-    });
-    let OpenResult {
-        window, workspace, ..
-    } = cx
-        .update(|cx| {
-            workspace::open_paths(
-                &[PathBuf::from(path!("/project"))],
-                threads_host.app_state.clone(),
-                workspace::OpenOptions::default(),
-                cx,
-            )
-        })
-        .await
-        .expect("the Project should open");
-    drop(workspace);
-    let device = threads_host.connect_device(cx).await;
-    let response = device
-        .request(new_session_request(
-            path!("/project"),
-            Some(&local_project_id(&[path!("/project")])),
-            None,
-        ))
-        .await
-        .expect("the Host should start a Thread with Zed's agent");
-    let thread_id = threads_host
-        .host
-        .read_with(cx, |host, cx| {
-            host.threads().read(cx).thread_id(&response.session_id, cx)
-        })
-        .expect("the new Thread should have an ID");
-    let thread = threads_host
-        .held_thread(thread_id, cx)
-        .expect("the Host should hold the Thread the device has open");
-
-    cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
-        .expect("the window should be open");
-    cx.run_until_parked();
-
-    let sibling_threads = cx
-        .update(|cx| {
-            thread
-                .read(cx)
-                .connection()
-                .clone()
-                .downcast::<agent::NativeAgentConnection>()
-                .and_then(|native| native.0.read(cx).sibling_thread_host())
-        })
-        .expect("Zed's agent should have someone to start its sibling Threads");
-    let in_worktree = cx
-        .update(|cx| {
-            let mut async_cx = cx.to_async();
-            sibling_threads.create_sibling_thread(sibling_request(true), &mut async_cx)
-        })
-        .await
-        .expect_err("a new git worktree needs a window");
-    assert_eq!(in_worktree.to_string(), NEW_WORKTREE_NEEDS_A_WINDOW);
 }
 
 #[gpui::test]

@@ -1506,8 +1506,6 @@ async fn test_windows_style_abs_path_trust_from_unix_client(cx: &mut TestAppCont
                     removed_entries: vec![],
                     scan_id: 1,
                     is_last_update: true,
-                    updated_repositories: vec![],
-                    removed_repositories: vec![],
                     root_repo_common_dir: None,
                     root_repo_is_linked_worktree: false,
                 });

@@ -1,13 +1,11 @@
 use std::time::Duration;
 
 use acp_thread::AgentSessionListRequest;
-use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use chrono::Utc;
 use collections::{HashMap, HashSet};
 use db::kvp::Dismissable;
 use db::sqlez;
-use fs::Fs;
 use futures::FutureExt as _;
 use gpui::{
     Animation, AnimationExt as _, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
@@ -570,7 +568,7 @@ impl Render for ThreadImportModal {
                 Modal::new("import-threads", None)
                     .header(
                         ModalHeader::new()
-                            .headline("Import External Agent Threads")
+                            .headline("Import Agent Threads")
                             .description(
                                 "Import threads from agents like Claude Agent, Codex, and more, whether started in Zed or another client. \
                                 Choose which agents to include, and their threads will appear in your thread history."
@@ -588,7 +586,7 @@ impl Render for ThreadImportModal {
                                 .when(has_agents, |this| this.children(agent_rows))
                                 .when(!has_agents, |this| {
                                     this.child(
-                                        Label::new("No external agents available.")
+                                        Label::new("No agents available.")
                                             .color(Color::Muted)
                                             .size(LabelSize::Small),
                                     )
@@ -702,7 +700,7 @@ fn fetch_sessions_for_agent(
             .remote_connection_options(cx)
             .cloned();
         let agent = Agent::from(agent_id.clone());
-        let server = agent.server(<dyn Fs>::global(cx), ThreadStore::global(cx));
+        let server = agent.server();
         let entry = store.update(cx, |store, cx| store.request_connection(agent, server, cx));
 
         wait_for_connection_tasks.push(entry.read(cx).wait_for_connection().map({
@@ -1243,8 +1241,8 @@ mod tests {
         connection
             .exec_bound::<(uuid::Uuid, &str, &str, &str, bool)>(
                 "INSERT INTO sidebar_threads \
-                 (thread_id, session_id, title, updated_at, archived) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                 (thread_id, session_id, agent_id, title, updated_at, archived) \
+                 VALUES (?1, ?2, 'stub', ?3, ?4, ?5)",
             )
             .unwrap()((thread_id, session_id.as_str(), title, updated_at, archived))
         .unwrap();
@@ -1268,8 +1266,8 @@ mod tests {
         let mut insert = connection
             .exec_bound::<(ThreadId, Option<std::sync::Arc<str>>)>(
                 "INSERT INTO sidebar_threads \
-                 (thread_id, session_id, title, updated_at, archived) \
-                 VALUES (?1, ?2, 'Legacy thread', '2025-01-15T10:00:00Z', 1)",
+                 (thread_id, session_id, agent_id, title, updated_at, archived) \
+                 VALUES (?1, ?2, 'stub', 'Legacy thread', '2025-01-15T10:00:00Z', 1)",
             )
             .expect("legacy metadata insert should prepare");
         insert((saved_thread_id, Some(legacy_session_id.0.clone())))

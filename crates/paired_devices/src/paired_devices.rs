@@ -11,7 +11,6 @@ mod permissions;
 mod persistence;
 mod projects;
 mod session_config;
-mod sibling_threads;
 mod tailscale;
 mod tailscale_admin;
 mod thread_mirror;

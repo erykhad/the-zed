@@ -27,9 +27,7 @@ use language::{Language, LanguageConfig, ToOffset as _};
 
 use notifications::status_toast::StatusToast;
 use project::{CompletionDisplayOptions, Project};
-use settings::{
-    BaseKeymap, KeybindSource, KeymapFile, Settings as _, SettingsAssets, infer_json_indent_size,
-};
+use settings::{KeybindSource, KeymapFile, Settings as _, SettingsAssets, infer_json_indent_size};
 use ui::{
     ActiveTheme as _, App, Banner, BorrowAppContext, ColumnWidthConfig, ContextMenu,
     IconButtonShape, IconPosition, Indicator, Modal, ModalFooter, ModalHeader, ParentElement as _,
@@ -233,17 +231,19 @@ impl FilterState {
 struct SourceFilters {
     user: bool,
     zed_defaults: bool,
-    vim_defaults: bool,
 }
 
 impl SourceFilters {
     fn allows(&self, source: Option<KeybindSource>) -> bool {
         match source {
             Some(KeybindSource::User) => self.user,
-            Some(KeybindSource::Vim) => self.vim_defaults,
-            Some(KeybindSource::Base | KeybindSource::Default | KeybindSource::Unknown) | None => {
-                self.zed_defaults
-            }
+            Some(
+                KeybindSource::Base
+                | KeybindSource::Default
+                | KeybindSource::Vim
+                | KeybindSource::Unknown,
+            )
+            | None => self.zed_defaults,
         }
     }
 }
@@ -629,7 +629,6 @@ impl KeymapEditor {
             source_filters: SourceFilters {
                 user: true,
                 zed_defaults: true,
-                vim_defaults: true,
             },
             show_no_action_bindings: true,
             search_mode: SearchMode::default(),
@@ -1490,11 +1489,6 @@ impl KeymapEditor {
         self.on_query_changed(cx);
     }
 
-    fn toggle_vim_defaults_filter(&mut self, cx: &mut Context<Self>) {
-        self.source_filters.vim_defaults = !self.source_filters.vim_defaults;
-        self.on_query_changed(cx);
-    }
-
     fn set_filter_state(&mut self, filter_state: FilterState, cx: &mut Context<Self>) {
         if self.filter_state != filter_state {
             self.filter_state = filter_state;
@@ -1632,16 +1626,6 @@ impl KeymapEditor {
                                 &keymap_editor,
                                 Some(|editor, cx| {
                                     editor.toggle_zed_defaults_filter(cx);
-                                }),
-                            ))
-                            .map(add_filter(
-                                "Vim",
-                                source_filters.vim_defaults,
-                                None,
-                                &focus_handle,
-                                &keymap_editor,
-                                Some(|editor, cx| {
-                                    editor.toggle_vim_defaults_filter(cx);
                                 }),
                             ));
                         menu
@@ -3703,16 +3687,9 @@ async fn remove_keybinding(
 }
 
 fn collect_contexts_from_assets() -> Vec<SharedString> {
-    let mut keymap_assets = vec![
-        util::asset_str::<SettingsAssets>(settings::DEFAULT_KEYMAP_PATH),
-        util::asset_str::<SettingsAssets>(settings::VIM_KEYMAP_PATH),
-    ];
-    keymap_assets.extend(
-        BaseKeymap::OPTIONS
-            .iter()
-            .filter_map(|(_, base_keymap)| base_keymap.asset_path())
-            .map(util::asset_str::<SettingsAssets>),
-    );
+    let keymap_assets = [util::asset_str::<SettingsAssets>(
+        settings::DEFAULT_KEYMAP_PATH,
+    )];
 
     let mut contexts = HashSet::default();
 
@@ -4229,83 +4206,6 @@ mod tests {
             visible_rows_for_action(editor, "zed::OpenKeymap")
         });
         assert_eq!(rows.len(), 1, "expected one row remaining after deletion");
-    }
-
-    // Regression test: one of the two entries in the keymap file uses a
-    // deprecated alias of the action (`editor::CopyRelativePath` instead of
-    // `workspace::CopyRelativePath`). Both rows display identically in the
-    // keymap editor (aliases resolve to the canonical action on load), but
-    // deletion targets the canonical action name, so `KeymapFile::update_keybinding`
-    // used to never find the alias entry, making it impossible to delete.
-    #[gpui::test]
-    async fn test_delete_binding_with_deprecated_action_alias(cx: &mut TestAppContext) {
-        let keymap_content = r#"[
-    {
-        "bindings": {
-            "alt-cmd-shift-c": "editor::CopyRelativePath"
-        }
-    },
-    {
-        "bindings": {
-            "alt-cmd-shift-c": "workspace::CopyRelativePath"
-        }
-    }
-]"#;
-        let (fs, keymap_editor, mut cx) = setup_keymap_editor(cx, keymap_content).await;
-        let cx = &mut cx;
-
-        let rows = keymap_editor.read_with(cx, |editor, _| {
-            visible_rows_for_action(editor, "workspace::CopyRelativePath")
-        });
-        assert_eq!(
-            rows.len(),
-            2,
-            "both the alias and the canonical entry should show as (identical) rows"
-        );
-
-        // Delete the first row. Both rows report the canonical action name, so
-        // `find_binding` matches the canonical file entry and removes it.
-        keymap_editor.update_in(cx, |editor, window, cx| {
-            editor.selected_index = Some(rows[0]);
-            editor.delete_binding(&DeleteBinding, window, cx);
-        });
-        cx.run_until_parked();
-
-        let content = fs.load(paths::keymap_file().as_path()).await.unwrap();
-        assert_eq!(
-            content.matches("alt-cmd-shift-c").count(),
-            1,
-            "first deletion should remove one of the two entries, got:\n{content}"
-        );
-
-        // Simulate the keymap file watcher reacting to the change.
-        reload_keymap_from_file(&fs, cx).await;
-        cx.run_until_parked();
-
-        let rows = keymap_editor.read_with(cx, |editor, _| {
-            visible_rows_for_action(editor, "workspace::CopyRelativePath")
-        });
-        assert_eq!(
-            rows.len(),
-            1,
-            "one row should remain after the first deletion"
-        );
-
-        // Delete the remaining row (the alias entry). `find_binding` must
-        // resolve the deprecated alias in the file to the canonical action
-        // name to find and remove it.
-        keymap_editor.update_in(cx, |editor, window, cx| {
-            editor.selected_index = Some(rows[0]);
-            editor.delete_binding(&DeleteBinding, window, cx);
-        });
-        cx.run_until_parked();
-
-        let content = fs.load(paths::keymap_file().as_path()).await.unwrap();
-        assert_eq!(
-            content.matches("alt-cmd-shift-c").count(),
-            0,
-            "second deletion should remove the remaining (alias) entry, got:\n{content}"
-        );
     }
 
     #[test]

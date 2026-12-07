@@ -42,7 +42,6 @@ use gpui_tokio::Tokio;
 use language::LanguageRegistry;
 use onboarding::{FIRST_OPEN, show_onboarding_view};
 use project_panel::ProjectPanel;
-use prompt_store::PromptBuilder;
 use remote::RemoteConnectionOptions;
 use reqwest_client::ReqwestClient;
 
@@ -208,14 +207,6 @@ static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
 
-    // If this process was re-executed as a Linux sandbox helper, run that mode
-    // without returning. Must run before argument parsing: the wrapped command's
-    // args are appended verbatim and would otherwise be misinterpreted as Zed's
-    // own arguments.
-    sandbox::run_sandbox_launcher_if_invoked();
-    #[cfg(target_os = "linux")]
-    sandbox_linux::run_hidden_entrypoint_if_invoked();
-
     #[cfg(unix)]
     util::prevent_root_execution();
 
@@ -260,11 +251,6 @@ fn main() {
     // `zed --printenv` Outputs environment variables as JSON to stdout
     if args.printenv {
         util::shell_env::print_env();
-        return;
-    }
-
-    if args.dump_all_actions {
-        dump_all_gpui_actions();
         return;
     }
 
@@ -353,9 +339,6 @@ fn main() {
         .with_restart_arguments(restart_arguments);
 
     let app_db = db::AppDatabase::new();
-    let installation_id = app
-        .background_executor()
-        .spawn(installation_id(KeyValueStore::from_app_db(&app_db)));
     let background_executor = app.background_executor();
 
     let (open_listener, mut open_rx) = OpenListener::new();
@@ -589,10 +572,7 @@ fn main() {
         debugger_ui::init(cx);
         debugger_tools::init(cx);
 
-        let installation_id = cx.foreground_executor().block_on(installation_id).ok();
         let session = cx.foreground_executor().block_on(session);
-
-        let is_new_install = matches!(&installation_id, Some(IdType::New(_)));
 
         let app_session = cx.new(|cx| AppSession::new(session, cx));
 
@@ -628,42 +608,17 @@ fn main() {
             cx.background_executor().clone(),
         );
         command_palette::init(cx);
-        let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
-            enterprise_uri: settings::CopilotSettings::get_global(cx)
-                .enterprise_uri
-                .clone(),
-        };
-        let credentials_provider = zed_credentials_provider::global(cx);
-        copilot_chat::init(
-            app_state.client.http_client(),
-            credentials_provider,
-            copilot_chat_configuration,
-            cx,
-        );
-
         copilot_ui::init(&app_state, cx);
-        language_model::init(cx);
-        language_models::init(app_state.client.clone(), cx);
         acp_tools::init(cx);
         zed::remote_debug::init(cx);
-        edit_prediction_ui::init(cx);
         snippet_provider::init(cx);
-        edit_prediction_registry::init(app_state.client.clone(), cx);
-        let prompt_builder = PromptBuilder::load(app_state.fs.clone(), stdout_is_a_pty(), cx);
+        edit_prediction_registry::init(cx);
         project::AgentRegistryStore::init_global(
             cx,
             app_state.fs.clone(),
             app_state.client.http_client(),
         );
-        agent_ui::init(
-            app_state.fs.clone(),
-            prompt_builder,
-            app_state.languages.clone(),
-            is_new_install,
-            false,
-            cx,
-        );
-        zed::watch_user_agents_md(app_state.fs.clone(), cx);
+        agent_ui::init(app_state.fs.clone(), app_state.languages.clone(), cx);
 
         repl::init(app_state.fs.clone(), cx);
         recent_projects::init(cx);
@@ -704,7 +659,6 @@ fn main() {
             },
             wrap_div_with_search_actions: search::buffer_search::register_pane_search_actions,
         });
-        vim::init(cx);
         terminal_view::init(cx);
         journal::init(app_state.clone(), cx);
         encoding_selector::init(cx);
@@ -1720,28 +1674,6 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
     }
 }
 
-async fn installation_id(db: KeyValueStore) -> Result<IdType> {
-    let legacy_key_name = "device_id".to_string();
-    let key_name = "installation_id".to_string();
-
-    // Migrate legacy key to new key
-    if let Ok(Some(installation_id)) = db.read_kvp(&legacy_key_name) {
-        db.write_kvp(key_name, installation_id.clone()).await?;
-        db.delete_kvp(legacy_key_name).await?;
-        return Ok(IdType::Existing(installation_id));
-    }
-
-    if let Ok(Some(installation_id)) = db.read_kvp(&key_name) {
-        return Ok(IdType::Existing(installation_id));
-    }
-
-    let installation_id = Uuid::new_v4().to_string();
-
-    db.write_kvp(key_name, installation_id.clone()).await?;
-
-    Ok(IdType::New(installation_id))
-}
-
 pub(crate) async fn restore_or_create_workspace(
     app_state: Arc<AppState>,
     cx: &mut AsyncApp,
@@ -2072,9 +2004,6 @@ struct Args {
     #[arg(hide = true)]
     askpass: Option<String>,
 
-    #[arg(long, hide = true)]
-    dump_all_actions: bool,
-
     /// Output current environment variables as JSON to stdout
     #[arg(long, hide = true)]
     printenv: bool,
@@ -2093,20 +2022,6 @@ struct Args {
     #[cfg(target_os = "windows")]
     #[arg(long, hide = true)]
     etw_socket: Option<PathBuf>,
-}
-
-#[derive(Clone, Debug)]
-enum IdType {
-    New(String),
-    Existing(String),
-}
-
-impl ToString for IdType {
-    fn to_string(&self) -> String {
-        match self {
-            IdType::New(id) | IdType::Existing(id) => id.clone(),
-        }
-    }
 }
 
 fn parse_url_arg(arg: &str) -> String {
@@ -2313,49 +2228,6 @@ fn watch_languages(fs: Arc<dyn fs::Fs>, languages: Arc<LanguageRegistry>, cx: &m
         }
     })
     .detach();
-}
-
-fn dump_all_gpui_actions() {
-    #[derive(Debug, serde::Serialize)]
-    struct ActionDef {
-        name: &'static str,
-        human_name: String,
-        schema: Option<serde_json::Value>,
-        deprecated_aliases: &'static [&'static str],
-        deprecation_message: Option<&'static str>,
-        documentation: Option<&'static str>,
-    }
-    let mut generator = settings::KeymapFile::action_schema_generator();
-    let mut actions = gpui::generate_list_of_all_registered_actions()
-        .map(|action| {
-            let schema = (action.json_schema)(&mut generator)
-                .map(|s| serde_json::to_value(s).expect("Failed to serialize action schema"));
-            ActionDef {
-                name: action.name,
-                human_name: command_palette::humanize_action_name(action.name),
-                schema,
-                deprecated_aliases: action.deprecated_aliases,
-                deprecation_message: action.deprecation_message,
-                documentation: action.documentation,
-            }
-        })
-        .collect::<Vec<ActionDef>>();
-
-    actions.sort_by_key(|a| a.name);
-
-    let schema_definitions = serde_json::to_value(generator.definitions())
-        .expect("Failed to serialize schema definitions");
-
-    let output = serde_json::json!({
-        "actions": actions,
-        "schema_definitions": schema_definitions,
-    });
-
-    io::Write::write(
-        &mut std::io::stdout(),
-        serde_json::to_string_pretty(&output).unwrap().as_bytes(),
-    )
-    .unwrap();
 }
 
 #[cfg(target_os = "windows")]

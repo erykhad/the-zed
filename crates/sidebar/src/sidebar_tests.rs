@@ -1,6 +1,5 @@
 use super::*;
 use acp_thread::{AcpThread, PermissionOptions, StubAgentConnection};
-use agent::ThreadStore;
 use agent_client_protocol::{v1::schema as acp_v1, v2::schema as acp_v2};
 use agent_settings::AgentSettings;
 use agent_ui::{
@@ -72,11 +71,8 @@ fn init_test(cx: &mut TestAppContext) {
         cx.set_global(db::AppDatabase::test_new());
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
         TerminalThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 }
 
@@ -1247,7 +1243,7 @@ fn save_thread_metadata(
         let metadata = ThreadMetadata {
             thread_id,
             session_id: Some(session_id),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: Agent::Stub.id(),
             title,
             title_override: None,
             updated_at,
@@ -1299,7 +1295,7 @@ fn save_thread_metadata_with_worktree_paths(
     let metadata = ThreadMetadata {
         thread_id,
         session_id: Some(session_id),
-        agent_id: agent::ZED_AGENT_ID.clone(),
+        agent_id: Agent::Stub.id(),
         title: Some(title),
         title_override: None,
         updated_at,
@@ -1326,7 +1322,7 @@ fn save_draft_metadata_with_main_paths(
     let metadata = ThreadMetadata {
         thread_id,
         session_id: None,
-        agent_id: agent::ZED_AGENT_ID.clone(),
+        agent_id: Agent::Stub.id(),
         title,
         title_override: None,
         updated_at,
@@ -1879,7 +1875,7 @@ async fn test_width_setting_overrides_manual_resize(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_restored_width_preserves_legacy_resizes(cx: &mut TestAppContext) {
+async fn test_restored_width_requires_user_flag(cx: &mut TestAppContext) {
     let project = init_test_project("/my-project", cx).await;
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
@@ -1887,7 +1883,7 @@ async fn test_restored_width_preserves_legacy_resizes(cx: &mut TestAppContext) {
     for (state, expected, width_set_by_user) in [
         (r#"{"width":null}"#, 360.0, false),
         (r#"{"width":300.0}"#, 360.0, false),
-        (r#"{"width":420.0}"#, 420.0, true),
+        (r#"{"width":420.0}"#, 360.0, false),
         (r#"{"width":300.0,"width_set_by_user":true}"#, 300.0, true),
     ] {
         cx.update(|_window, cx| set_threads_sidebar_default_width(360.0, cx));
@@ -1977,7 +1973,7 @@ async fn test_only_a_user_chosen_width_is_persisted(cx: &mut TestAppContext) {
         "an unresized sidebar should not persist its width, got {untouched}"
     );
 
-    // A legacy width matching the old default is ambiguous, so the setting takes precedence
+    // A width without the user flag falls back to the setting
     sidebar.update_in(cx, |sidebar, window, cx| {
         sidebar.restore_serialized_state(r#"{"width":300.0}"#, window, cx);
     });
@@ -1985,7 +1981,7 @@ async fn test_only_a_user_chosen_width_is_persisted(cx: &mut TestAppContext) {
     assert_eq!(
         sidebar.read_with(cx, |sidebar, _| sidebar.width),
         px(360.0),
-        "the legacy default width falls back to the setting"
+        "a width the user didn't pick falls back to the setting"
     );
 
     // A width the user picked survives, and keeps surviving across restores.
@@ -2324,7 +2320,6 @@ async fn test_neighboring_activatable_entry_stays_within_project(cx: &mut TestAp
             workspace: ThreadEntryWorkspace::Open(workspace.clone()),
             is_live: false,
             is_background: false,
-            is_title_generating: false,
             draft: None,
             highlight_positions: Vec::new(),
             worktrees: Vec::new(),
@@ -2416,7 +2411,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 workspace: ThreadEntryWorkspace::Open(workspace.clone()),
                 is_live: false,
                 is_background: false,
-                is_title_generating: false,
                 draft: None,
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
@@ -2443,7 +2437,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 workspace: ThreadEntryWorkspace::Open(workspace.clone()),
                 is_live: true,
                 is_background: false,
-                is_title_generating: false,
                 draft: None,
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
@@ -2470,7 +2463,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 workspace: ThreadEntryWorkspace::Open(workspace.clone()),
                 is_live: true,
                 is_background: false,
-                is_title_generating: false,
                 draft: None,
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
@@ -2498,7 +2490,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 workspace: ThreadEntryWorkspace::Open(workspace.clone()),
                 is_live: false,
                 is_background: false,
-                is_title_generating: false,
                 draft: None,
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
@@ -2526,7 +2517,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 workspace: ThreadEntryWorkspace::Open(workspace.clone()),
                 is_live: true,
                 is_background: true,
-                is_title_generating: false,
                 draft: None,
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
@@ -3295,10 +3285,7 @@ async fn init_test_project_with_agent_panel(
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
         set_max_idle_retained_threads(1, cx);
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -3399,6 +3386,9 @@ async fn test_closing_last_agent_panel_terminal_restores_empty_header(cx: &mut T
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let (sidebar, panel) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
+    panel.update(cx, |panel, _cx| {
+        panel.test_select_agent(agent_ui::Agent::Stub)
+    });
 
     assert_project_header_has_threads(&sidebar, "my-project", false, cx);
 
@@ -3441,7 +3431,7 @@ async fn test_closing_last_agent_panel_terminal_restores_empty_header(cx: &mut T
     // placeholder row, so the header reports having threads.
     assert_eq!(
         visible_entries_as_strings(&sidebar, cx),
-        vec!["v [my-project]", "  New Zed Agent Thread"]
+        vec!["v [my-project]", "  New stub Thread"]
     );
     assert_project_header_has_threads(&sidebar, "my-project", true, cx);
 
@@ -3507,10 +3497,7 @@ async fn test_terminal_metadata_is_deduped_across_project_groups(cx: &mut TestAp
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
         set_max_idle_retained_threads(1, cx);
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -3588,10 +3575,7 @@ async fn test_agent_panel_terminal_shows_project_and_linked_worktree(cx: &mut Te
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
         set_max_idle_retained_threads(1, cx);
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -6683,10 +6667,7 @@ async fn test_confirm_on_historical_thread_in_new_project_group_opens_real_threa
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
         set_max_idle_retained_threads(1, cx);
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -7270,60 +7251,6 @@ async fn test_unopened_thread_title_sync_preserves_newer_edits_and_local_fallbac
         "A different local project must not receive the rename"
     );
     assert_eq!(displayed_title(cx), "Closed project title");
-}
-
-#[gpui::test]
-async fn test_sidebar_title_edit_cancels_saved_thread_regeneration(cx: &mut TestAppContext) {
-    let project = init_test_project_with_agent_panel("/my-project", cx).await;
-    let provider = cx.update(LanguageModelRegistry::test);
-    let model = provider.model("summary");
-    cx.update(|cx| {
-        LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-            registry.set_thread_summary_model(Some(model.clone()), cx)
-        });
-    });
-    let (multi_workspace, cx) =
-        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    let (sidebar, _) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
-    let session_id = acp::SessionId::new("saved/native");
-    save_named_thread_metadata("saved/native", "Original", &project, cx).await;
-    let metadata_store = cx.read(ThreadMetadataStore::global);
-    let (thread_id, paths) = metadata_store.read_with(cx, |store, _| {
-        let metadata = store.entry_by_session(&session_id).unwrap();
-        (metadata.thread_id, metadata.folder_paths().clone())
-    });
-    let db_thread = serde_json::from_value(serde_json::json!({
-        "title": "Original", "messages": [], "updated_at": Utc::now()
-    }))
-    .expect("saved native thread");
-    cx.read(ThreadStore::global)
-        .update(cx, |store, cx| {
-            store.save_thread(session_id.clone(), db_thread, paths.clone(), cx)
-        })
-        .await
-        .unwrap();
-    sidebar.update(cx, |sidebar, cx| {
-        sidebar.regenerate_thread_title(&session_id, thread_id, paths, None, cx)
-    });
-    cx.run_until_parked();
-    let request = provider
-        .pending_completions_for(&model)
-        .pop()
-        .expect("title generation is in flight");
-
-    start_thread_rename(&sidebar, thread_id, cx);
-    cx.simulate_input("Manual title");
-    cx.run_until_parked();
-    assert!(provider.is_stream_closed(&model, &request));
-    cx.dispatch_action(editor::actions::Newline);
-    cx.run_until_parked();
-    assert_eq!(
-        metadata_store.read_with(cx, |store, _| store
-            .entry(thread_id)
-            .unwrap()
-            .display_title()),
-        "Manual title"
-    );
 }
 
 #[gpui::test]
@@ -8418,10 +8345,7 @@ async fn test_cmd_n_shows_new_thread_entry_in_absorbed_worktree(cx: &mut TestApp
     // should surface a placeholder row for the active empty draft.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -8552,10 +8476,7 @@ async fn test_only_actively_viewed_empty_draft_is_visible_in_sidebar(cx: &mut Te
     //      the new active panel's current view.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -8683,7 +8604,7 @@ async fn test_only_actively_viewed_empty_draft_is_visible_in_sidebar(cx: &mut Te
     // placeholder must disappear from the sidebar.
     main_panel.update_in(cx, |panel, window, cx| {
         panel.load_agent_thread(
-            agent_ui::Agent::NativeAgent,
+            agent_ui::Agent::Stub,
             main_real_thread_id,
             None,
             None,
@@ -9206,10 +9127,7 @@ async fn test_absorbed_worktree_running_thread_shows_live_status(cx: &mut TestAp
     // live status (spinner + "(running)") in the sidebar.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -9307,10 +9225,7 @@ async fn test_absorbed_worktree_running_thread_shows_live_status(cx: &mut TestAp
 async fn test_absorbed_worktree_completion_triggers_notification(cx: &mut TestAppContext) {
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -9789,10 +9704,7 @@ async fn test_sidebar_keeps_multi_root_thread_with_stale_main_paths(cx: &mut Tes
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
         set_max_idle_retained_threads(1, cx);
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -9893,7 +9805,7 @@ async fn test_sidebar_keeps_multi_root_thread_with_stale_main_paths(cx: &mut Tes
                 ThreadMetadata {
                     thread_id,
                     session_id: Some(session_id.clone()),
-                    agent_id: agent::ZED_AGENT_ID.clone(),
+                    agent_id: Agent::Stub.id(),
                     title: Some("Stale Multi-Root Thread".into()),
                     title_override: None,
                     updated_at: Utc::now(),
@@ -9928,7 +9840,7 @@ async fn test_sidebar_keeps_multi_root_thread_with_stale_main_paths(cx: &mut Tes
 async fn test_activate_archived_thread_with_saved_paths_activates_matching_workspace(
     cx: &mut TestAppContext,
 ) {
-    // Thread has saved metadata in ThreadStore. A matching workspace is
+    // Thread has saved metadata. A matching workspace is
     // already open. Expected: activates the matching workspace.
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
@@ -9974,7 +9886,7 @@ async fn test_activate_archived_thread_with_saved_paths_activates_matching_works
             ThreadMetadata {
                 thread_id: ThreadId::new(),
                 session_id: Some(session_id.clone()),
-                agent_id: agent::ZED_AGENT_ID.clone(),
+                agent_id: Agent::Stub.id(),
                 title: Some("Archived Thread".into()),
                 title_override: None,
                 updated_at: Utc::now(),
@@ -10044,7 +9956,7 @@ async fn test_activate_archived_thread_cwd_fallback_with_matching_workspace(
             ThreadMetadata {
                 thread_id: ThreadId::new(),
                 session_id: Some(acp::SessionId::new(Arc::from("unknown-session"))),
-                agent_id: agent::ZED_AGENT_ID.clone(),
+                agent_id: Agent::Stub.id(),
                 title: Some("CWD Thread".into()),
                 title_override: None,
                 updated_at: Utc::now(),
@@ -10112,7 +10024,7 @@ async fn test_activate_archived_thread_no_paths_no_cwd_uses_active_workspace(
             ThreadMetadata {
                 thread_id: ThreadId::new(),
                 session_id: Some(acp::SessionId::new(Arc::from("no-context-session"))),
-                agent_id: agent::ZED_AGENT_ID.clone(),
+                agent_id: Agent::Stub.id(),
                 title: Some("Contextless Thread".into()),
                 title_override: None,
                 updated_at: Utc::now(),
@@ -10170,7 +10082,7 @@ async fn test_activate_archived_thread_saved_paths_opens_new_workspace(cx: &mut 
             ThreadMetadata {
                 thread_id: ThreadId::new(),
                 session_id: Some(session_id.clone()),
-                agent_id: agent::ZED_AGENT_ID.clone(),
+                agent_id: Agent::Stub.id(),
                 title: Some("New WS Thread".into()),
                 title_override: None,
                 updated_at: Utc::now(),
@@ -10227,7 +10139,7 @@ async fn test_activate_archived_thread_reuses_workspace_in_another_window(cx: &m
             ThreadMetadata {
                 thread_id: ThreadId::new(),
                 session_id: Some(session_id.clone()),
-                agent_id: agent::ZED_AGENT_ID.clone(),
+                agent_id: Agent::Stub.id(),
                 title: Some("Cross Window Thread".into()),
                 title_override: None,
                 updated_at: Utc::now(),
@@ -10306,7 +10218,7 @@ async fn test_activate_archived_thread_reuses_workspace_in_another_window_with_t
     let metadata = ThreadMetadata {
         thread_id: ThreadId::new(),
         session_id: Some(session_id.clone()),
-        agent_id: agent::ZED_AGENT_ID.clone(),
+        agent_id: Agent::Stub.id(),
         title: Some("Cross Window Thread".into()),
         title_override: None,
         updated_at: Utc::now(),
@@ -10389,7 +10301,7 @@ async fn test_activate_archived_thread_prefers_current_window_for_matching_paths
     let metadata = ThreadMetadata {
         thread_id: ThreadId::new(),
         session_id: Some(session_id.clone()),
-        agent_id: agent::ZED_AGENT_ID.clone(),
+        agent_id: Agent::Stub.id(),
         title: Some("Current Window Thread".into()),
         title_override: None,
         updated_at: Utc::now(),
@@ -10447,10 +10359,7 @@ async fn test_archive_thread_uses_next_threads_own_workspace(cx: &mut TestAppCon
     // falling back to group_workspace only for Closed workspaces.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -10721,7 +10630,7 @@ async fn test_archive_last_worktree_thread_removes_workspace(cx: &mut TestAppCon
         let metadata = ThreadMetadata {
             thread_id: ThreadId::new(),
             session_id: Some(acp::SessionId::new(Arc::from("remote-thread"))),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: Agent::Stub.id(),
             title: Some("Remote Thread".into()),
             title_override: None,
             updated_at: chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 3, 0, 0, 0).unwrap(),
@@ -11375,7 +11284,7 @@ async fn test_archive_last_worktree_thread_not_blocked_by_remote_thread_at_same_
         let metadata = ThreadMetadata {
             thread_id: ThreadId::new(),
             session_id: Some(acp::SessionId::new(Arc::from("remote-wt-thread"))),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: Agent::Stub.id(),
             title: Some("Remote Worktree Thread".into()),
             title_override: None,
             updated_at: chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, 0, 0, 0).unwrap(),
@@ -11452,10 +11361,7 @@ async fn test_linked_worktree_threads_not_duplicated_across_groups(cx: &mut Test
     // the dedicated group [project], not under [other, project].
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
     let fs = FakeFs::new(cx.executor());
 
@@ -12097,10 +12003,7 @@ async fn test_archive_thread_active_entry_management(cx: &mut TestAppContext) {
     //    on the same workspace.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12121,6 +12024,11 @@ async fn test_archive_thread_active_entry_management(cx: &mut TestAppContext) {
         mw.test_add_workspace(project_b.clone(), window, cx)
     });
     let panel_b = add_agent_panel(&workspace_b, cx);
+    for panel in [&panel_a, &panel_b] {
+        panel.update(cx, |panel, _cx| {
+            panel.test_select_agent(agent_ui::Agent::Stub)
+        });
+    }
     cx.run_until_parked();
 
     // Explicitly create a draft on workspace_b so the sidebar tracks one.
@@ -12272,10 +12180,7 @@ async fn test_unarchive_first_thread_in_group_does_not_create_spurious_draft(
     // No spurious draft should appear alongside the unarchived thread.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12302,7 +12207,7 @@ async fn test_unarchive_first_thread_in_group_does_not_create_spurious_draft(
                 ThreadMetadata {
                     thread_id,
                     session_id: Some(session_id.clone()),
-                    agent_id: agent::ZED_AGENT_ID.clone(),
+                    agent_id: Agent::Stub.id(),
                     title: Some("Unarchived Thread".into()),
                     title_override: None,
                     updated_at: Utc::now(),
@@ -12368,10 +12273,7 @@ async fn test_unarchive_into_new_workspace_does_not_create_duplicate_real_thread
 ) {
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12396,7 +12298,7 @@ async fn test_unarchive_into_new_workspace_does_not_create_duplicate_real_thread
                 ThreadMetadata {
                     thread_id: original_thread_id,
                     session_id: Some(session_id.clone()),
-                    agent_id: agent::ZED_AGENT_ID.clone(),
+                    agent_id: Agent::Stub.id(),
                     title: Some("Unarchived Thread".into()),
                     title_override: None,
                     updated_at: Utc::now(),
@@ -12512,10 +12414,7 @@ async fn test_unarchive_into_existing_workspace_replaces_draft(cx: &mut TestAppC
     // alongside the loaded thread.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12583,10 +12482,7 @@ async fn test_unarchive_into_inactive_existing_workspace_does_not_leave_active_d
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
         set_max_idle_retained_threads(1, cx);
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -12623,7 +12519,7 @@ async fn test_unarchive_into_inactive_existing_workspace_does_not_leave_active_d
                 ThreadMetadata {
                     thread_id,
                     session_id: Some(session_id.clone()),
-                    agent_id: agent::ZED_AGENT_ID.clone(),
+                    agent_id: Agent::Stub.id(),
                     title: Some("Restored In Inactive Workspace".into()),
                     title_override: None,
                     updated_at: Utc::now(),
@@ -12773,10 +12669,7 @@ async fn test_removing_project_preserves_replacement_active_thread(cx: &mut Test
     use_unique_metadata_databases(cx);
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
     let filesystem = FakeFs::new(cx.executor());
     filesystem
@@ -12826,10 +12719,7 @@ async fn test_removing_project_releases_active_thread_workspace(cx: &mut TestApp
     use_unique_metadata_databases(cx);
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
     let filesystem = FakeFs::new(cx.executor());
     filesystem
@@ -12884,10 +12774,7 @@ async fn test_unarchive_after_removing_parent_project_group_restores_real_thread
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
         set_max_idle_retained_threads(1, cx);
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13024,10 +12911,7 @@ async fn test_unarchive_after_removing_parent_project_group_restores_real_thread
 async fn test_unarchive_does_not_create_duplicate_real_thread_metadata(cx: &mut TestAppContext) {
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13128,10 +13012,7 @@ async fn test_switch_to_workspace_with_archived_thread_shows_no_active_entry(
     // Switching back to that workspace shows the draft as active_entry.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13277,10 +13158,7 @@ async fn test_archive_last_thread_on_linked_worktree_does_not_create_new_thread_
     // creates a draft there) before archiving the metadata.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13449,10 +13327,7 @@ async fn test_archive_last_thread_on_linked_worktree_with_no_siblings_leaves_gro
     // group empty with no active entry.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13572,10 +13447,7 @@ async fn test_unarchive_linked_worktree_thread_into_project_group_shows_only_res
     // same project group and show only the restored real thread row.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13644,7 +13516,7 @@ async fn test_unarchive_linked_worktree_thread_into_project_group_shows_only_res
                 ThreadMetadata {
                     thread_id: original_thread_id,
                     session_id: Some(session_id.clone()),
-                    agent_id: agent::ZED_AGENT_ID.clone(),
+                    agent_id: Agent::Stub.id(),
                     title: Some("Unarchived Linked Thread".into()),
                     title_override: None,
                     updated_at: Utc::now(),
@@ -13751,10 +13623,7 @@ async fn test_archive_thread_on_linked_worktree_selects_sibling_thread(cx: &mut 
     // the nearest sibling.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -13979,10 +13848,7 @@ async fn init_multi_project_test(
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
         set_max_idle_retained_threads(1, cx);
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
     let fs = FakeFs::new(cx.executor());
     for path in paths {
@@ -14195,7 +14061,7 @@ async fn test_legacy_thread_with_canonical_path_opens_main_repo_workspace(cx: &m
         let metadata = ThreadMetadata {
             thread_id: ThreadId::new(),
             session_id: Some(legacy_session.clone()),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: Agent::Stub.id(),
             title: Some("Legacy Main Thread".into()),
             title_override: None,
             updated_at: chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, 0, 0, 0).unwrap(),
@@ -14265,10 +14131,7 @@ async fn test_linked_worktree_workspace_reachable_after_adding_unrelated_project
     // reachable from any sidebar entry.
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
 
         cx.observe_new(
             |workspace: &mut Workspace,
@@ -14585,7 +14448,10 @@ async fn test_activating_workspace_with_draft_does_not_create_extras(cx: &mut Te
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a.clone(), window, cx));
     let sidebar = setup_sidebar(&multi_workspace, cx);
     let workspace_a = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-    let _panel_a = add_agent_panel(&workspace_a, cx);
+    let panel_a = add_agent_panel(&workspace_a, cx);
+    panel_a.update(cx, |panel, _cx| {
+        panel.test_select_agent(agent_ui::Agent::Stub)
+    });
     cx.run_until_parked();
 
     // Add project-b with its own workspace and agent panel.
@@ -14594,7 +14460,10 @@ async fn test_activating_workspace_with_draft_does_not_create_extras(cx: &mut Te
     let workspace_b = multi_workspace.update_in(cx, |mw, window, cx| {
         mw.test_add_workspace(project_b.clone(), window, cx)
     });
-    let _panel_b = add_agent_panel(&workspace_b, cx);
+    let panel_b = add_agent_panel(&workspace_b, cx);
+    panel_b.update(cx, |panel, _cx| {
+        panel.test_select_agent(agent_ui::Agent::Stub)
+    });
     cx.run_until_parked();
 
     // Explicitly create a draft on workspace_b so the sidebar tracks one.
@@ -14639,208 +14508,6 @@ async fn test_activating_workspace_with_draft_does_not_create_extras(cx: &mut Te
             "draft should be active after switching back to its workspace",
         );
     });
-}
-
-#[gpui::test]
-async fn test_unused_legacy_delta_headers_follow_their_threads(cx: &mut TestAppContext) {
-    init_test(cx);
-    let fs = FakeFs::new(cx.executor());
-    let clone = |name: &str| {
-        serde_json::json!({
-            ".dotfiles.git": {
-                "HEAD": "ref: refs/heads/feature\n",
-                "config": "[core]\n\tbare = false\n",
-                "delta": { "copy-baseline": "" },
-                "objects": {
-                    "info": {
-                        "alternates": format!("{}\n", util::path!("/.dotfiles/.git/objects")),
-                    },
-                },
-            },
-            "name": name,
-        })
-    };
-    let checkout = |name: &str| {
-        serde_json::json!({
-            ".dotfiles": {
-                ".git": format!(
-                    "gitdir: {}\n",
-                    PathBuf::from(util::path!("/.dotfiles/.delta/clones"))
-                        .join(name)
-                        .join(".dotfiles.git")
-                        .display()
-                ),
-            },
-        })
-    };
-    fs.insert_tree(
-        util::path!("/.dotfiles"),
-        serde_json::json!({
-            ".git": { "HEAD": "ref: refs/heads/main\n" },
-            ".delta": {
-                "clones": { "one": clone("one"), "two": clone("two"), "three": clone("three") },
-                "worktrees": {
-                    "one": checkout("one"),
-                    "two": checkout("two"),
-                    "three": checkout("three"),
-                },
-            },
-        }),
-    )
-    .await;
-    fs.insert_tree(util::path!("/other"), serde_json::json!({ "src": {} }))
-        .await;
-    cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
-    let legacy_key_path =
-        |name: &str| PathBuf::from(util::path!("/.dotfiles/.delta/clones")).join(name);
-    let checkout_path = |name: &str| {
-        PathBuf::from(util::path!("/.dotfiles/.delta/worktrees"))
-            .join(name)
-            .join(".dotfiles")
-    };
-    for (session_id, folder_path, main_path, minute) in [
-        ("one", checkout_path("one"), legacy_key_path("one"), 3),
-        ("two", checkout_path("two"), legacy_key_path("two"), 2),
-        (
-            "container",
-            legacy_key_path("two"),
-            legacy_key_path("two"),
-            1,
-        ),
-    ] {
-        save_thread_metadata_with_main_paths(
-            session_id,
-            session_id,
-            PathList::new(&[folder_path]),
-            PathList::new(&[main_path]),
-            chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, 0, minute, 0).unwrap(),
-            cx,
-        );
-    }
-    let project = project::Project::test(fs.clone(), [Path::new(util::path!("/other"))], cx).await;
-    let mut open_checkout_projects = Vec::new();
-    for name in ["one", "three"] {
-        let open_checkout_project =
-            project::Project::test(fs.clone(), [checkout_path(name).as_path()], cx).await;
-        open_checkout_project
-            .update(cx, |project, cx| project.git_scans_complete(cx))
-            .await;
-        open_checkout_projects.push(open_checkout_project);
-    }
-    let (multi_workspace, cx) =
-        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
-        for open_checkout_project in open_checkout_projects {
-            multi_workspace.test_add_workspace(open_checkout_project, window, cx);
-        }
-        multi_workspace.restore_project_groups(
-            ["one", "two", "three"]
-                .map(|name| workspace::SerializedProjectGroupState {
-                    key: ProjectGroupKey::new(None, PathList::new(&[legacy_key_path(name)])),
-                    expanded: true,
-                })
-                .into(),
-            cx,
-        );
-    });
-    let sidebar = setup_sidebar(&multi_workspace, cx);
-
-    sidebar.update(cx, |sidebar, cx| sidebar.update_entries(cx));
-    cx.run_until_parked();
-
-    assert_eq!(
-        visible_entries_as_strings(&sidebar, cx),
-        vec![
-            "v [two]",
-            "  two {.dotfiles}",
-            "  container",
-            "v [.dotfiles]",
-            "  one {one}",
-            "v [other]",
-        ],
-        "rows of an open checkout join its source and its unused old header goes; \
-         rows of a closed checkout stay under their old header"
-    );
-
-    multi_workspace
-        .update_in(cx, |multi_workspace, window, cx| {
-            multi_workspace.remove_project_group(
-                &ProjectGroupKey::new(None, PathList::new(&[Path::new(util::path!("/.dotfiles"))])),
-                window,
-                cx,
-            )
-        })
-        .await
-        .unwrap();
-    sidebar.update(cx, |sidebar, cx| sidebar.update_entries(cx));
-    cx.run_until_parked();
-
-    assert_eq!(
-        visible_entries_as_strings(&sidebar, cx),
-        vec!["v [two]", "  two {.dotfiles}", "  container", "v [other]"]
-    );
-
-    let checkout_project =
-        project::Project::test(fs.clone(), [checkout_path("two").as_path()], cx).await;
-    checkout_project
-        .update(cx, |project, cx| project.git_scans_complete(cx))
-        .await;
-    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
-        multi_workspace.test_add_workspace(checkout_project, window, cx);
-        multi_workspace.test_add_project_group(workspace::ProjectGroup {
-            key: ProjectGroupKey::new(None, PathList::new(&[legacy_key_path("one")])),
-            workspaces: Vec::new(),
-            expanded: true,
-        });
-    });
-    save_terminal_metadata_with_main_paths(
-        "container terminal",
-        PathList::new(&[legacy_key_path("one")]),
-        PathList::new(&[legacy_key_path("one")]),
-        chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, 0, 4, 0).unwrap(),
-        cx,
-    );
-    let entries_with_loaded_stores = updated_entries(&sidebar, cx);
-    let mut entries_after_each_load = Vec::new();
-    let mut legacy_groups_before_the_stores_load = Vec::new();
-    for reload_thread_store in [true, false] {
-        cx.update(|_window, cx| {
-            if reload_thread_store {
-                ThreadMetadataStore::init_global(cx);
-            } else {
-                TerminalThreadMetadataStore::init_global(cx);
-            }
-            sidebar.update(cx, |sidebar, cx| sidebar.update_entries(cx));
-        });
-        legacy_groups_before_the_stores_load.push(multi_workspace.read_with(
-            cx,
-            |multi_workspace, _| {
-                ["one", "two"].map(|name| {
-                    multi_workspace
-                        .project_group_keys()
-                        .contains(&ProjectGroupKey::new(
-                            None,
-                            PathList::new(&[legacy_key_path(name)]),
-                        ))
-                })
-            },
-        ));
-        entries_after_each_load.push(updated_entries(&sidebar, cx));
-    }
-    assert_eq!(
-        (
-            legacy_groups_before_the_stores_load,
-            entries_after_each_load,
-        ),
-        (
-            vec![[true, true], [true, true]],
-            vec![
-                entries_with_loaded_stores.clone(),
-                entries_with_loaded_stores
-            ],
-        ),
-        "a store that has not loaded yet is not evidence that a group is unused"
-    );
 }
 
 #[gpui::test]
@@ -15182,10 +14849,7 @@ async fn test_worktree_add_only_regroups_threads_for_changed_workspace(cx: &mut 
     agent_ui::test_support::init_test(cx);
     cx.update(|cx| {
         set_max_idle_retained_threads(1, cx);
-        ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
-        language_model::LanguageModelRegistry::test(cx);
-        prompt_store::init(cx);
     });
 
     let fs = FakeFs::new(cx.executor());
@@ -15586,7 +15250,7 @@ mod property_test {
         let metadata = ThreadMetadata {
             thread_id: ThreadId::new(),
             session_id: Some(session_id),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: Agent::Stub.id(),
             title: Some(title),
             title_override: None,
             updated_at,
@@ -16311,10 +15975,7 @@ mod property_test {
                 format!("PROPTEST_THREAD_METADATA_{test_db_id}"),
             ));
 
-            ThreadStore::init_global(cx);
             ThreadMetadataStore::init_global(cx);
-            language_model::LanguageModelRegistry::test(cx);
-            prompt_store::init(cx);
 
             // Auto-add an AgentPanel to every workspace so that implicitly
             // created workspaces (e.g. from thread activation) also have one.
@@ -16517,7 +16178,7 @@ async fn test_remote_project_integration_does_not_briefly_render_as_separate_pro
         let metadata = ThreadMetadata {
             thread_id: ThreadId::new(),
             session_id: Some(remote_thread_id.clone()),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: Agent::Stub.id(),
             title: Some("Worktree Thread".into()),
             title_override: None,
             updated_at: chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, 0, 0, 1).unwrap(),
@@ -17599,7 +17260,7 @@ async fn test_remote_archive_thread_with_active_connection(
         let metadata = ThreadMetadata {
             thread_id: ThreadId::new(),
             session_id: Some(wt_thread_id.clone()),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: Agent::Stub.id(),
             title: Some("Worktree Thread".into()),
             title_override: None,
             updated_at: chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2024, 1, 1, 0, 0, 0)
@@ -17741,7 +17402,7 @@ async fn test_remote_linked_worktree_workspace_to_remove_uses_remote_connection(
         let metadata = ThreadMetadata {
             thread_id: worktree_thread_id,
             session_id: Some(worktree_session_id.clone()),
-            agent_id: agent::ZED_AGENT_ID.clone(),
+            agent_id: Agent::Stub.id(),
             title: Some("Remote Worktree Thread".into()),
             title_override: None,
             updated_at: chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, 0, 0, 0).unwrap(),

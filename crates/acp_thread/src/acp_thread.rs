@@ -9,11 +9,11 @@ pub mod elicitation;
 mod mention;
 mod message_queue;
 pub mod notices;
+pub mod outline;
 pub mod prompt_capabilities;
 pub mod subagents;
 mod submission;
 mod terminal;
-pub use ::terminal::HeadlessTerminal;
 use action_log::ActionLog;
 use agent_client_protocol::{schema::MaybeUndefined, v1::schema as acp_v1, v2::schema as acp_v2};
 use agent_settings::AgentSettings;
@@ -163,151 +163,6 @@ pub fn command_category_from_meta(meta: Option<&acp_v2::Meta>) -> Option<Command
 
 /// Key used in ACP ToolCall meta to store the session id and message indexes
 pub const SUBAGENT_SESSION_INFO_META_KEY: &str = "subagent_session_info";
-
-pub const SANDBOX_AUTHORIZATION_META_KEY: &str = "sandbox_authorization";
-
-/// Stable `PermissionOption` ids for the sandbox-escalation approval prompt.
-///
-/// These are shared across the option construction (in the agent), the outcome
-/// dispatch, and the UI so the distinct grant lifetimes stay in sync. Note
-/// that `AllowThread` and `AllowAlways` both use
-/// `PermissionOptionKind::AllowAlways`; the id is what distinguishes them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SandboxPermission {
-    AllowOnce,
-    AllowThread,
-    AllowAlways,
-    Deny,
-}
-
-impl SandboxPermission {
-    pub fn as_id(self) -> &'static str {
-        match self {
-            Self::AllowOnce => "allow",
-            Self::AllowThread => "allow_thread",
-            Self::AllowAlways => "allow_always",
-            Self::Deny => "deny",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "allow" => Some(Self::AllowOnce),
-            "allow_thread" => Some(Self::AllowThread),
-            "allow_always" => Some(Self::AllowAlways),
-            "deny" => Some(Self::Deny),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct SandboxAuthorizationDetails {
-    #[serde(default)]
-    pub command: Option<String>,
-    /// Specific hosts the command requested network access to, in canonical
-    /// form (`github.com`, `*.npmjs.org`). Empty when no specific hosts were
-    /// requested (see `network_all_hosts`).
-    #[serde(default)]
-    pub network_hosts: Vec<String>,
-    /// Whether the command requested access to any host ("arbitrary network
-    /// access"). The `network` alias deserializes the field this replaced —
-    /// a plain bool meaning "network access" — so details persisted by older
-    /// builds still render the network request.
-    #[serde(default, alias = "network")]
-    pub network_all_hosts: bool,
-
-    #[serde(default)]
-    pub allow_fs_write_all: bool,
-    #[serde(default)]
-    pub unsandboxed: bool,
-    #[serde(default)]
-    pub write_paths: Vec<settings::GrantedWritePath>,
-    /// The agent-provided justification for requesting these permissions,
-    /// shown to the user (attributed to the agent) in the approval prompt.
-    #[serde(default)]
-    pub reason: String,
-}
-
-pub fn meta_with_sandbox_authorization(details: SandboxAuthorizationDetails) -> acp_v2::Meta {
-    acp_v2::Meta::from_iter([(
-        SANDBOX_AUTHORIZATION_META_KEY.into(),
-        serde_json::to_value(details).unwrap_or_default(),
-    )])
-}
-
-pub fn sandbox_authorization_details_from_meta(
-    meta: &Option<acp_v2::Meta>,
-) -> Option<SandboxAuthorizationDetails> {
-    meta.as_ref()
-        .and_then(|m| m.get(SANDBOX_AUTHORIZATION_META_KEY))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-}
-
-pub const SANDBOX_FALLBACK_AUTHORIZATION_META_KEY: &str = "sandbox_fallback_authorization";
-
-/// Stable `PermissionOption` id for the "Retry" choice in the sandbox
-/// *fallback* prompt (shown when the OS sandbox can't be created on this
-/// system). The remaining choices reuse the [`SandboxPermission`] ids.
-pub const SANDBOX_FALLBACK_RETRY_OPTION_ID: &str = "retry";
-
-/// Details shown when the OS sandbox could not be created for a command and
-/// the user is asked whether to run it without a sandbox. Distinct from
-/// [`SandboxAuthorizationDetails`] (a model-requested *escalation*): here the
-/// sandbox itself failed, so the prompt explains why and offers a retry.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct SandboxFallbackAuthorizationDetails {
-    #[serde(default)]
-    pub command: Option<String>,
-    /// Human-readable reason the OS sandbox could not be created (for example,
-    /// "bwrap not found on PATH"), shown to the user so they can decide
-    /// whether to run the command without a sandbox.
-    #[serde(default)]
-    pub reason: String,
-    /// Slug of the sandboxing docs section that best explains how to fix this
-    /// failure (see [`crate::SandboxCreationError::docs_section`]), rendered as a
-    /// "Learn more" link. `None` when the cause is unknown.
-    #[serde(default)]
-    pub docs_section: Option<String>,
-}
-
-pub fn meta_with_sandbox_fallback_authorization(
-    details: SandboxFallbackAuthorizationDetails,
-) -> acp_v2::Meta {
-    acp_v2::Meta::from_iter([(
-        SANDBOX_FALLBACK_AUTHORIZATION_META_KEY.into(),
-        serde_json::to_value(details).unwrap_or_default(),
-    )])
-}
-
-pub fn sandbox_fallback_authorization_details_from_meta(
-    meta: &Option<acp_v2::Meta>,
-) -> Option<SandboxFallbackAuthorizationDetails> {
-    meta.as_ref()
-        .and_then(|m| m.get(SANDBOX_FALLBACK_AUTHORIZATION_META_KEY))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-}
-
-/// Meta key recording why the OS sandbox was not applied to a terminal tool
-/// call, even though sandboxing was active for the thread. The value is a
-/// serialized [`SandboxNotAppliedReason`]. Surfaced as a warning in the UI and
-/// used to explain the situation to both the user and the agent.
-pub const SANDBOX_NOT_APPLIED_META_KEY: &str = "sandbox_not_applied";
-
-pub fn meta_with_sandbox_not_applied(reason: &SandboxNotAppliedReason) -> acp_v2::Meta {
-    acp_v2::Meta::from_iter([(
-        SANDBOX_NOT_APPLIED_META_KEY.into(),
-        serde_json::to_value(reason).unwrap_or_default(),
-    )])
-}
-
-pub fn sandbox_not_applied_from_meta(
-    meta: &Option<acp_v2::Meta>,
-) -> Option<SandboxNotAppliedReason> {
-    meta.as_ref()
-        .and_then(|m| m.get(SANDBOX_NOT_APPLIED_META_KEY))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SubagentSessionInfo {
@@ -1203,12 +1058,6 @@ pub struct ToolCall {
     advertises_cancel: bool,
     pub tool_name: Option<SharedString>,
     pub subagent_session_info: Option<SubagentSessionInfo>,
-    pub sandbox_authorization_details: Option<SandboxAuthorizationDetails>,
-    pub sandbox_fallback_authorization_details: Option<SandboxFallbackAuthorizationDetails>,
-    /// Why this terminal command ran without the OS sandbox even though
-    /// sandboxing was active (see [`SANDBOX_NOT_APPLIED_META_KEY`]). `None` when
-    /// the command was sandboxed normally (or sandboxing was off).
-    pub sandbox_not_applied: Option<SandboxNotAppliedReason>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1474,10 +1323,6 @@ impl ToolCall {
         };
         let tool_name = name.clone().or_else(|| tool_name_from_meta(&meta));
         let subagent_session_info = subagent_session_info_from_meta(&meta);
-        let sandbox_authorization_details = sandbox_authorization_details_from_meta(&meta);
-        let sandbox_fallback_authorization_details =
-            sandbox_fallback_authorization_details_from_meta(&meta);
-        let sandbox_not_applied = sandbox_not_applied_from_meta(&meta);
         let label = Self::new_label(
             origin,
             title.as_ref().filter(|title| !title.trim().is_empty()),
@@ -1512,9 +1357,6 @@ impl ToolCall {
                 .is_some_and(|capabilities| capabilities.cancel.is_some()),
             tool_name,
             subagent_session_info,
-            sandbox_authorization_details,
-            sandbox_fallback_authorization_details,
-            sandbox_not_applied,
         };
         result.update_raw_output_content(&language_registry, cx);
         Ok(result)
@@ -1675,15 +1517,6 @@ impl ToolCall {
                 if let Some(value) = subagent_session_info_from_meta(&meta) {
                     self.subagent_session_info = Some(value);
                 }
-                if let Some(value) = sandbox_authorization_details_from_meta(&meta) {
-                    self.sandbox_authorization_details = Some(value);
-                }
-                if let Some(value) = sandbox_fallback_authorization_details_from_meta(&meta) {
-                    self.sandbox_fallback_authorization_details = Some(value);
-                }
-                if let Some(value) = sandbox_not_applied_from_meta(&meta) {
-                    self.sandbox_not_applied = Some(value);
-                }
                 if meta.is_some() {
                     self.meta = meta;
                 }
@@ -1693,11 +1526,6 @@ impl ToolCall {
                 let meta_changed = MetadataUpdate::V2(meta).apply(&mut self.meta) || cleared;
                 if meta_changed {
                     self.subagent_session_info = subagent_session_info_from_meta(&self.meta);
-                    self.sandbox_authorization_details =
-                        sandbox_authorization_details_from_meta(&self.meta);
-                    self.sandbox_fallback_authorization_details =
-                        sandbox_fallback_authorization_details_from_meta(&self.meta);
-                    self.sandbox_not_applied = sandbox_not_applied_from_meta(&self.meta);
                 }
                 if name_changed || meta_changed {
                     self.tool_name = self
@@ -2000,15 +1828,9 @@ impl From<&ResolvedLocation> for AgentLocation {
 }
 
 #[derive(Debug, Clone)]
-pub enum SelectedPermissionParams {
-    Terminal { patterns: Vec<String> },
-}
-
-#[derive(Debug, Clone)]
 pub struct SelectedPermissionOutcome {
     pub option_id: acp_v2::PermissionOptionId,
     pub option_kind: acp_v2::PermissionOptionKind,
-    pub params: Option<SelectedPermissionParams>,
 }
 
 impl SelectedPermissionOutcome {
@@ -2019,13 +1841,7 @@ impl SelectedPermissionOutcome {
         Self {
             option_id,
             option_kind,
-            params: None,
         }
-    }
-
-    pub fn params(mut self, params: Option<SelectedPermissionParams>) -> Self {
-        self.params = params;
-        self
     }
 }
 
@@ -8453,7 +8269,6 @@ impl AcpThread {
         extra_env: Vec<(String, String)>,
         cwd: Option<PathBuf>,
         output_byte_limit: Option<u64>,
-        sandbox_wrap: Option<SandboxWrap>,
         shell: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
@@ -8479,10 +8294,6 @@ impl AcpThread {
         let project = self.project.clone();
         let language_registry = project.read(cx).languages().clone();
         let is_windows = project.read(cx).path_style(cx).is_windows();
-        // Headless hosts (e.g. the eval CLI) have no controlling TTY, so PTY
-        // setup fails with `ENOTTY`. Run the command non-interactively and
-        // without a PTY in that case.
-        let headless = HeadlessTerminal::is_enabled(cx);
 
         let terminal_id = acp_v2::TerminalId::new(Uuid::new_v4().to_string());
         let terminal_task = cx.spawn({
@@ -8490,28 +8301,10 @@ impl AcpThread {
             async move |_this, cx| {
                 let env = env.await;
 
-                let mut builder = ShellBuilder::new(&Shell::Program(shell), is_windows);
-                if headless
-                    || (cfg!(any(target_os = "linux", target_os = "windows"))
-                        && sandbox_wrap.is_some())
-                {
-                    builder = builder.non_interactive();
-                }
-                let (task_command, task_args) = builder
-                    .redirect_stdin_to_dev_null()
-                    .build(Some(command.clone()), &args);
-                // The sandbox owns the network proxy (for restricted-network
-                // policies) and injects the child's proxy env vars, returning
-                // the env to spawn with.
-                let (task_command, task_args, task_env, sandbox) = cx
-                    .background_spawn(prepare_sandbox_wrap(
-                        task_command,
-                        task_args,
-                        cwd.clone(),
-                        sandbox_wrap,
-                        env,
-                    ))
-                    .await?;
+                let (task_command, task_args) =
+                    ShellBuilder::new(&Shell::Program(shell), is_windows)
+                        .redirect_stdin_to_dev_null()
+                        .build(Some(command.clone()), &args);
                 let terminal = project
                     .update(cx, |project, cx| {
                         project.create_terminal_task(
@@ -8519,7 +8312,7 @@ impl AcpThread {
                                 command: Some(task_command),
                                 args: task_args,
                                 cwd: cwd.clone(),
-                                env: task_env,
+                                env,
                                 ..Default::default()
                             },
                             cx,
@@ -8535,7 +8328,6 @@ impl AcpThread {
                         output_byte_limit.map(|l| l as usize),
                         terminal,
                         language_registry,
-                        sandbox,
                         cx,
                     )
                 }))
@@ -8627,9 +8419,6 @@ impl AcpThread {
                 output_byte_limit.map(|l| l as usize),
                 terminal,
                 language_registry,
-                // External terminal providers manage their own sandboxing
-                // (if any). We don't wrap their commands.
-                None,
                 cx,
             )
         });
@@ -11021,21 +10810,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn sandbox_authorization_details_deserialize_legacy_network_bool() {
-        // Older builds persisted `network: bool`; the `alias` on
-        // `network_all_hosts` must keep those details rendering as a
-        // network request rather than silently dropping it.
-        let details: SandboxAuthorizationDetails =
-            serde_json::from_value(json!({ "network": true })).unwrap();
-        assert!(details.network_all_hosts);
-        assert!(details.network_hosts.is_empty());
-
-        let details: SandboxAuthorizationDetails =
-            serde_json::from_value(json!({ "network": false })).unwrap();
-        assert!(!details.network_all_hosts);
-    }
-
     #[gpui::test]
     async fn test_terminal_output_buffered_before_created_renders(cx: &mut gpui::TestAppContext) {
         init_test(cx);
@@ -11984,24 +11758,12 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     async fn test_terminal_kill_allows_wait_for_exit_to_complete(cx: &mut gpui::TestAppContext) {
-        assert_process_terminal_can_stop(false, cx).await;
-    }
-
-    #[cfg(unix)]
-    #[gpui::test]
-    async fn test_headless_terminal_retains_process_control(cx: &mut gpui::TestAppContext) {
-        assert_process_terminal_can_stop(true, cx).await;
-    }
-
-    #[cfg(unix)]
-    async fn assert_process_terminal_can_stop(headless: bool, cx: &mut gpui::TestAppContext) {
         use std::collections::HashMap;
         use task::Shell;
         use util::shell_builder::ShellBuilder;
 
         init_test(cx);
         cx.executor().allow_parking();
-        cx.update(|cx| cx.set_global(::terminal::HeadlessTerminal(headless)));
 
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
@@ -12057,10 +11819,7 @@ mod tests {
             .unwrap();
 
         let lower_terminal = cx.new(|cx| builder.subscribe(cx));
-        assert_eq!(
-            lower_terminal.read_with(cx, |terminal, _| terminal.is_pty()),
-            !headless
-        );
+        assert!(lower_terminal.read_with(cx, |terminal, _| terminal.is_pty()));
 
         // Create the acp_thread Terminal wrapper
         thread.update(cx, |thread, cx| {
@@ -12102,26 +11861,24 @@ mod tests {
 
         // Poll until the printf command produces output, rather than using a
         // fixed sleep which is flaky on loaded machines.
-        if !headless {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                let has_output = thread.read_with(cx, |thread, cx| {
-                    let term = thread
-                        .terminals
-                        .get(&terminal_id)
-                        .expect("terminal not found");
-                    let content = term.read(cx).inner().read(cx).get_content();
-                    content.contains("output_before_kill")
-                });
-                if has_output {
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "Timed out waiting for printf output to appear in terminal",
-                );
-                cx.executor().timer(Duration::from_millis(50)).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let has_output = thread.read_with(cx, |thread, cx| {
+                let term = thread
+                    .terminals
+                    .get(&terminal_id)
+                    .expect("terminal not found");
+                let content = term.read(cx).inner().read(cx).get_content();
+                content.contains("output_before_kill")
+            });
+            if has_output {
+                break;
             }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Timed out waiting for printf output to appear in terminal",
+            );
+            cx.executor().timer(Duration::from_millis(50)).await;
         }
 
         // Get the acp_thread Terminal and kill it
@@ -12131,12 +11888,7 @@ mod tests {
             let wait_for_exit = term.read(cx).wait_for_exit().expect("process terminal");
             term.update(cx, |term, cx| {
                 assert!(term.output().is_none(), "the process must still be running");
-                if headless {
-                    term.stop_by_user(cx);
-                    assert!(term.was_stopped_by_user());
-                } else {
-                    term.kill(cx);
-                }
+                term.kill(cx);
             });
             wait_for_exit
         });
@@ -12163,20 +11915,18 @@ mod tests {
         // Give the system a chance to process any pending updates
         cx.run_until_parked();
 
-        if !headless {
-            // Verify that the underlying terminal still has the output that was
-            // written before the kill. This verifies that killing doesn't lose output.
-            let inner_content = thread.read_with(cx, |thread, cx| {
-                let term = thread.terminals.get(&terminal_id).unwrap();
-                term.read(cx).inner().read(cx).get_content()
-            });
+        // Verify that the underlying terminal still has the output that was
+        // written before the kill. This verifies that killing doesn't lose output.
+        let inner_content = thread.read_with(cx, |thread, cx| {
+            let term = thread.terminals.get(&terminal_id).unwrap();
+            term.read(cx).inner().read(cx).get_content()
+        });
 
-            assert!(
-                inner_content.contains("output_before_kill"),
-                "Underlying terminal should contain output from before kill, got: {}",
-                inner_content
-            );
-        }
+        assert!(
+            inner_content.contains("output_before_kill"),
+            "Underlying terminal should contain output from before kill, got: {}",
+            inner_content
+        );
     }
 
     #[gpui::test]
@@ -17101,7 +16851,6 @@ mod tests {
         init_test(cx);
         let thread = new_test_thread(cx).await;
         cx.executor().allow_parking();
-        cx.update(|cx| cx.set_global(::terminal::HeadlessTerminal(true)));
         let terminal = thread
             .update(cx, |thread, cx| {
                 thread.create_terminal(
@@ -17116,7 +16865,6 @@ mod tests {
                         ("ZED_ACP_EMPTY".into(), String::new()),
                         ("PAGER".into(), "caller-pager".into()),
                     ],
-                    None,
                     None,
                     None,
                     util::get_default_system_shell_preferring_bash(),
@@ -17139,14 +16887,12 @@ mod tests {
         init_test(cx);
         let thread = new_test_thread(cx).await;
         cx.executor().allow_parking();
-        cx.update(|cx| cx.set_global(::terminal::HeadlessTerminal(true)));
         let terminal = thread
             .update(cx, |thread, cx| {
                 thread.create_terminal(
                     "echo native-output".into(),
                     Vec::new(),
                     Vec::new(),
-                    None,
                     None,
                     None,
                     util::get_default_system_shell_preferring_bash(),
@@ -25268,106 +25014,56 @@ mod tests {
                 "Reject",
                 acp_v2::PermissionOptionKind::RejectOnce,
             );
-            let choice = PermissionOptionChoice {
-                allow: allow.clone(),
-                deny: reject.clone(),
-                sub_patterns: vec!["^cargo build$".into()],
-            };
-            for options in [
-                PermissionOptions::Flat(vec![allow, reject]),
-                PermissionOptions::Dropdown(vec![choice.clone()]),
-                PermissionOptions::DropdownWithPatterns {
-                    choices: vec![choice],
-                    patterns: vec![
-                        PermissionPattern {
-                            pattern: "^cargo build$".into(),
-                            display_name: "cargo build".into(),
-                        },
-                        PermissionPattern {
-                            pattern: "^git status$".into(),
-                            display_name: "git status".into(),
-                        },
-                    ],
-                    tool_name: "test".into(),
-                },
-            ] {
-                let (mut selected_outcome, expected_patterns) = match &options {
-                    PermissionOptions::Flat(_) => (
-                        SelectedPermissionOutcome::new(option_id.into(), offered_kind.clone()),
-                        None,
-                    ),
-                    PermissionOptions::Dropdown(choices) => (
-                        choices
-                            .first()
-                            .expect("choice")
-                            .build_outcome(option_id == "allow"),
-                        Some(vec!["^cargo build$".to_owned()]),
-                    ),
-                    PermissionOptions::DropdownWithPatterns { .. } => (
-                        options
-                            .build_outcome_for_checked_patterns(&[1], option_id == "allow")
-                            .expect("checked pattern"),
-                        Some(vec!["^git status$".to_owned()]),
-                    ),
-                };
-                selected_outcome.option_kind = spoofed_kind.clone();
-                let thread = new_test_thread(cx).await;
-                let (events, _subscription) = track_permission_events(&thread, cx);
-                let tool_id = acp_v2::ToolCallId::new("choice");
-                let (request_id, response) = thread.update(cx, |thread, cx| {
-                    thread
-                        .request_tool_call_authorization_with_id(
-                            acp_v1::ToolCall::new(
-                                acp_v1::ToolCallId::new(tool_id.0.clone()),
-                                "Choose",
-                            )
+            let options = PermissionOptions::Flat(vec![allow, reject]);
+            let mut selected_outcome =
+                SelectedPermissionOutcome::new(option_id.into(), offered_kind.clone());
+            selected_outcome.option_kind = spoofed_kind.clone();
+            let thread = new_test_thread(cx).await;
+            let (events, _subscription) = track_permission_events(&thread, cx);
+            let tool_id = acp_v2::ToolCallId::new("choice");
+            let (request_id, response) = thread.update(cx, |thread, cx| {
+                thread
+                    .request_tool_call_authorization_with_id(
+                        acp_v1::ToolCall::new(acp_v1::ToolCallId::new(tool_id.0.clone()), "Choose")
                             .into(),
-                            options,
-                            kind,
-                            cx,
-                        )
-                        .expect("permission request")
-                });
-                thread.update(cx, |thread, cx| {
-                    thread.authorize_permission_request(
-                        request_id,
-                        SelectedPermissionOutcome::new("not-offered".into(), spoofed_kind.clone()),
+                        options,
+                        kind,
                         cx,
-                    );
-                    let request = thread
-                        .permission_request(request_id)
-                        .expect("invalid choice stays pending");
-                    assert_eq!(request.legacy_kind(), Some(kind));
-                    assert_eq!(request.legacy_tool_call_id(), Some(&tool_id));
-                    assert_eq!(thread.pending_permission_requests().count(), 1);
-                    let (_, call) = thread.tool_call(&tool_id).expect("waiting tool");
-                    assert_eq!(call.authorization_id(), Some(request_id));
-                    assert_eq!(call.status(), ToolCallStatus::WaitingForConfirmation);
-                });
-                assert_eq!(*events.borrow(), [(true, request_id)]);
-                thread.update(cx, |thread, cx| {
-                    thread.authorize_permission_request(request_id, selected_outcome, cx);
-                    assert!(thread.permission_request(request_id).is_none());
-                    assert!(thread.permission_request_for_tool(&tool_id).is_none());
-                    assert_eq!(thread.pending_permission_requests().count(), 0);
-                    let (_, call) = thread.tool_call(&tool_id).expect("selected tool");
-                    assert!(call.authorization_id().is_none());
-                    assert_eq!(call.status(), expected);
-                });
-                assert_eq!(*events.borrow(), [(true, request_id), (false, request_id)]);
-                let RequestPermissionOutcome::Selected(outcome) = response.await else {
-                    panic!("expected selected permission");
-                };
-                assert_eq!(outcome.option_id, option_id.into());
-                assert_eq!(outcome.option_kind, offered_kind);
-                match (outcome.params, expected_patterns) {
-                    (Some(SelectedPermissionParams::Terminal { patterns }), Some(expected)) => {
-                        assert_eq!(patterns, expected);
-                    }
-                    (None, None) => {}
-                    _ => panic!("native permission parameters were not preserved"),
-                }
-            }
+                    )
+                    .expect("permission request")
+            });
+            thread.update(cx, |thread, cx| {
+                thread.authorize_permission_request(
+                    request_id,
+                    SelectedPermissionOutcome::new("not-offered".into(), spoofed_kind.clone()),
+                    cx,
+                );
+                let request = thread
+                    .permission_request(request_id)
+                    .expect("invalid choice stays pending");
+                assert_eq!(request.legacy_kind(), Some(kind));
+                assert_eq!(request.legacy_tool_call_id(), Some(&tool_id));
+                assert_eq!(thread.pending_permission_requests().count(), 1);
+                let (_, call) = thread.tool_call(&tool_id).expect("waiting tool");
+                assert_eq!(call.authorization_id(), Some(request_id));
+                assert_eq!(call.status(), ToolCallStatus::WaitingForConfirmation);
+            });
+            assert_eq!(*events.borrow(), [(true, request_id)]);
+            thread.update(cx, |thread, cx| {
+                thread.authorize_permission_request(request_id, selected_outcome, cx);
+                assert!(thread.permission_request(request_id).is_none());
+                assert!(thread.permission_request_for_tool(&tool_id).is_none());
+                assert_eq!(thread.pending_permission_requests().count(), 0);
+                let (_, call) = thread.tool_call(&tool_id).expect("selected tool");
+                assert!(call.authorization_id().is_none());
+                assert_eq!(call.status(), expected);
+            });
+            assert_eq!(*events.borrow(), [(true, request_id), (false, request_id)]);
+            let RequestPermissionOutcome::Selected(outcome) = response.await else {
+                panic!("expected selected permission");
+            };
+            assert_eq!(outcome.option_id, option_id.into());
+            assert_eq!(outcome.option_kind, offered_kind);
         }
     }
 

@@ -344,7 +344,6 @@ mod tests {
     use acp_thread::{StubAgentConnection, ThreadStatus};
     use agent_client_protocol::v1::schema as acp_v1;
     use gpui::{TestAppContext, VisualTestContext, WindowHandle};
-    use language_model::fake_provider::FakeLanguageModelProvider;
     use serde_json::json;
     use util::path;
     use workspace::{AppState, MultiWorkspace, OpenOptions, OpenResult, open_paths};
@@ -361,20 +360,18 @@ mod tests {
         cx: VisualTestContext,
     }
 
-    async fn init(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<FakeLanguageModelProvider>) {
+    async fn init(cx: &mut TestAppContext) -> Arc<AppState> {
         init_test(cx);
-        let (app_state, fake_provider) = cx.update(|cx| {
-            agent::ThreadStore::init_global(cx);
-            let fake_provider = language_model::LanguageModelRegistry::test(cx);
+        let app_state = cx.update(|cx| {
             super::init(cx);
-            (AppState::test(cx), fake_provider)
+            AppState::test(cx)
         });
         app_state
             .fs
             .as_fake()
             .insert_tree(path!("/project"), json!({ "file.txt": "" }))
             .await;
-        (app_state, fake_provider)
+        app_state
     }
 
     fn set_keep_alive(keep_alive: bool, cx: &mut TestAppContext) {
@@ -444,16 +441,6 @@ mod tests {
         start_turn(project_window)
     }
 
-    fn start_zed_agent_thread(project_window: &mut ProjectWindow) -> (ThreadId, Entity<AcpThread>) {
-        project_window
-            .panel
-            .update_in(&mut project_window.cx, |panel, window, cx| {
-                panel.new_agent_thread_with_external_source_prompt(None, window, cx)
-            });
-        project_window.cx.run_until_parked();
-        start_turn(project_window)
-    }
-
     fn start_turn(project_window: &mut ProjectWindow) -> (ThreadId, Entity<AcpThread>) {
         send_message(&project_window.panel, &mut project_window.cx);
         let thread_id = active_thread_id(&project_window.panel, &project_window.cx);
@@ -504,7 +491,7 @@ mod tests {
     async fn test_closing_a_window_stops_its_threads_while_keep_alive_is_off(
         cx: &mut TestAppContext,
     ) {
-        let (app_state, _) = init(cx).await;
+        let app_state = init(cx).await;
         let mut project_window = open_project_window(&app_state, cx).await;
         let connection = StubAgentConnection::new();
         let (_, thread) = start_external_agent_thread(&mut project_window, &connection);
@@ -528,7 +515,7 @@ mod tests {
     async fn test_running_thread_outlives_its_window_while_keep_alive_is_on(
         cx: &mut TestAppContext,
     ) {
-        let (app_state, _) = init(cx).await;
+        let app_state = init(cx).await;
         set_keep_alive(true, cx);
         let mut project_window = open_project_window(&app_state, cx).await;
         // An external agent whose sessions are closed when the view showing them goes away.
@@ -571,7 +558,7 @@ mod tests {
     async fn test_reopening_a_project_attaches_its_panel_to_the_running_thread(
         cx: &mut TestAppContext,
     ) {
-        let (app_state, _) = init(cx).await;
+        let app_state = init(cx).await;
         set_keep_alive(true, cx);
         let mut project_window = open_project_window(&app_state, cx).await;
         // This agent can't load sessions, so only attaching to the live Thread can show it.
@@ -626,7 +613,7 @@ mod tests {
 
     #[gpui::test]
     async fn test_turning_keep_alive_off_stops_held_threads(cx: &mut TestAppContext) {
-        let (app_state, _) = init(cx).await;
+        let app_state = init(cx).await;
         set_keep_alive(true, cx);
         let mut project_window = open_project_window(&app_state, cx).await;
         let connection = StubAgentConnection::new();
@@ -646,41 +633,6 @@ mod tests {
             "the Thread should be released"
         );
         assert_eq!(connection.shutdown_calls(), 1);
-    }
-
-    #[gpui::test]
-    async fn test_zed_agent_thread_outlives_its_window_and_reattaches(cx: &mut TestAppContext) {
-        let (app_state, fake_provider) = init(cx).await;
-        set_keep_alive(true, cx);
-        let mut project_window = open_project_window(&app_state, cx).await;
-        let (thread_id, thread) = start_zed_agent_thread(&mut project_window);
-
-        close_window(project_window, cx);
-        let model = fake_provider.model("fake");
-        fake_provider.send_last_text(&model, "Still working");
-        cx.run_until_parked();
-        thread.read_with(cx, |thread, cx| {
-            assert_eq!(thread.status(), ThreadStatus::Generating);
-            assert!(thread.to_markdown(cx).contains("Still working"));
-        });
-
-        let reopened = open_project_window(&app_state, cx).await;
-        reopened.panel.read_with(&reopened.cx, |panel, cx| {
-            let conversation_view = panel
-                .conversation_view_for_id(&thread_id, cx)
-                .expect("the panel should show the Thread");
-            assert_eq!(
-                conversation_view.read(cx).root_thread(cx).as_ref(),
-                Some(&thread),
-                "the panel should attach to the live Thread, not a reloaded copy"
-            );
-        });
-
-        fake_provider.end_last(&model);
-        cx.run_until_parked();
-        thread.read_with(cx, |thread, _| {
-            assert_eq!(thread.status(), ThreadStatus::Idle);
-        });
     }
 
     fn enqueue(thread: &Entity<AcpThread>, text: &str, cx: &mut TestAppContext) {
@@ -732,7 +684,7 @@ mod tests {
 
     #[gpui::test]
     async fn test_queued_messages_outlive_the_window_and_go_out_in_order(cx: &mut TestAppContext) {
-        let (app_state, _) = init(cx).await;
+        let app_state = init(cx).await;
         set_keep_alive(true, cx);
         let mut project_window = open_project_window(&app_state, cx).await;
         let connection = StubAgentConnection::new();
@@ -769,50 +721,28 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_quit_saves_and_stops_held_threads(cx: &mut TestAppContext) {
-        let (app_state, _) = init(cx).await;
+    async fn test_quit_stops_held_threads(cx: &mut TestAppContext) {
+        let app_state = init(cx).await;
         set_keep_alive(true, cx);
         let mut project_window = open_project_window(&app_state, cx).await;
-        let (_, zed_agent_thread) = start_zed_agent_thread(&mut project_window);
         let connection = StubAgentConnection::new();
-        let (_, external_agent_thread) =
-            start_external_agent_thread(&mut project_window, &connection);
-        let session_id = zed_agent_thread.read_with(cx, |thread, _| thread.session_id().clone());
-        let held_threads = [
-            zed_agent_thread.downgrade(),
-            external_agent_thread.downgrade(),
-        ];
-        drop((zed_agent_thread, external_agent_thread));
+        let (_, thread) = start_external_agent_thread(&mut project_window, &connection);
+        let held_thread = thread.downgrade();
+        drop(thread);
         close_window(project_window, cx);
-        assert!(held_threads.iter().all(|thread| thread.is_upgradable()));
-
-        let thread_store = cx.update(|cx| agent::ThreadStore::global(cx));
-        thread_store
-            .update(cx, |thread_store, cx| {
-                thread_store.delete_thread(session_id.clone(), cx)
-            })
-            .await
-            .expect("the saved Thread should be deleted");
+        assert!(held_thread.is_upgradable());
 
         cx.update(|cx| cx.shutdown());
         cx.run_until_parked();
 
-        let saved = thread_store
-            .update(cx, |thread_store, cx| {
-                thread_store.load_thread(session_id, cx)
-            })
-            .await
-            .expect("the database should be readable")
-            .expect("Quit should save Zed's agent Thread");
-        assert!(!saved.messages.is_empty());
         assert_eq!(
             connection.shutdown_calls(),
             1,
-            "Quit should stop the external agent"
+            "Quit should stop the agent"
         );
         assert!(
-            !held_threads.iter().any(|thread| thread.is_upgradable()),
-            "Quit should release the Threads"
+            !held_thread.is_upgradable(),
+            "Quit should release the Thread"
         );
     }
 }

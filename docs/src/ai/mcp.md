@@ -20,8 +20,7 @@ Zed also handles the `notifications/tools/list_changed` notification from MCP se
 
 | Agent path                                | MCP behavior                                                                            |
 | ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| [Zed Agent](./zed-agent.md)               | Uses Zed-configured MCP servers directly                                                |
-| [External Agents](./external-agents.md)   | Zed can forward configured MCP servers over ACP; agents may also read native MCP config |
+| [Agents](./external-agents.md)   | Zed can forward configured MCP servers over ACP; agents may also read native MCP config |
 | [Terminal Threads](./terminal-threads.md) | Native CLIs/TUIs read their own MCP configuration                                       |
 
 ## Installing MCP Servers
@@ -96,73 +95,11 @@ Once installation is complete, you can return to the Agent Panel and start promp
 How reliably MCP tools get called can vary from model to model.
 Mentioning the MCP server by name can help the model pick tools from that server.
 
-However, if you want to _ensure_ a given MCP server will be used, you can create [a custom profile](./agent-profiles.md) where all built-in tools (or the ones that could cause conflicts with the server's tools) are turned off and only the tools coming from the MCP server are turned on.
+### Agents
 
-As an example, [the Dagger team suggests](https://container-use.com/agent-integrations#zed) doing that with their [Container Use MCP server](https://zed.dev/extensions/mcp-server-container-use):
+MCP servers configured in Zed are forwarded to [Agents](./external-agents.md) via the [Agent Client Protocol](https://agentclientprotocol.com/). Agents can also access MCP servers from their own native configuration files.
 
-```json [settings]
-"agent": {
-  "profiles": {
-    "container-use": {
-      "name": "Container Use",
-      "tools": {
-        "fetch": true,
-        "copy_path": false,
-        "find_path": false,
-        "delete_path": false,
-        "create_directory": false,
-        "list_directory": false,
-        "diagnostics": false,
-        "read_file": false,
-        "move_path": false,
-        "grep": false,
-        "edit_file": false,
-        "terminal": false
-      },
-      "enable_all_context_servers": false,
-      "context_servers": {
-        "container-use": {
-          "tools": {
-            "environment_create": true,
-            "environment_add_service": true,
-            "environment_update": true,
-            "environment_run_cmd": true,
-            "environment_open": true,
-            "environment_file_write": true,
-            "environment_file_read": true,
-            "environment_file_list": true,
-            "environment_file_delete": true,
-            "environment_checkpoint": true
-          }
-        }
-      }
-    }
-  }
-}
-```
-
-### Tool Permissions
-
-> **Note:** In Zed v0.224.0 and above, tool approval is controlled by `agent.tool_permissions.default`.
-> In earlier versions, it was controlled by the `agent.always_allow_tool_actions` boolean (default `false`).
-
-Zed's Agent Panel provides the `agent.tool_permissions.default` setting to control tool approval behavior for the native Zed agent:
-
-- `"confirm"` (default) — Prompts for approval before running any tool action, including MCP tool calls
-- `"allow"` — Auto-approves tool actions without prompting
-- `"deny"` — Blocks all tool actions
-
-For granular control over specific MCP tools, you can configure per-tool permission rules.
-MCP tools use the key format `mcp:<server>:<tool_name>` — for example, `mcp:github:create_issue`.
-The `default` key on a per-tool entry is the primary mechanism for MCP tools, since pattern-based rules match against an empty string for MCP tools and most patterns won't match.
-
-Learn more about [how tool permissions work](./tool-permissions.md), how to further customize them, and other details.
-
-### External Agents
-
-MCP servers configured in Zed are forwarded to [External Agents](./external-agents.md) via the [Agent Client Protocol](https://agentclientprotocol.com/). External Agents can also access MCP servers from their own native configuration files.
-
-For details on what configuration is shared between Zed and External Agents, see [Configuration Boundaries](./external-agents.md#configuration-boundaries).
+For details on what configuration is shared between Zed and agents, see [Configuration Boundaries](./external-agents.md#configuration-boundaries).
 
 ### Error Handling
 

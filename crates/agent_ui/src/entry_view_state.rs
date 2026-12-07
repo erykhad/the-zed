@@ -1,7 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
 use acp_thread::{AcpThread, AgentThreadEntry, AssistantMessageChunk, ToolCall};
-use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_settings::AgentSettings;
 use collections::{HashMap, HashSet};
@@ -56,7 +55,6 @@ enum ToolCallSync {
 pub struct EntryViewState {
     workspace: WeakEntity<Workspace>,
     project: WeakEntity<Project>,
-    thread_store: Option<Entity<ThreadStore>>,
     entries: Vec<Entry>,
     session_capabilities: SharedSessionCapabilities,
     agent_id: AgentId,
@@ -73,14 +71,12 @@ impl EntryViewState {
     pub fn new(
         workspace: WeakEntity<Workspace>,
         project: WeakEntity<Project>,
-        thread_store: Option<Entity<ThreadStore>>,
         session_capabilities: SharedSessionCapabilities,
         agent_id: AgentId,
     ) -> Self {
         Self {
             workspace,
             project,
-            thread_store,
             entries: Vec::new(),
             session_capabilities,
             agent_id,
@@ -347,7 +343,6 @@ impl EntryViewState {
                         let mut editor = MessageEditor::new(
                             self.workspace.clone(),
                             self.project.clone(),
-                            self.thread_store.clone(),
                             self.session_capabilities.clone(),
                             self.agent_id.clone(),
                             "Edit message － @ to include context",
@@ -1010,7 +1005,6 @@ mod tests {
                 EntryViewState::new(
                     workspace.downgrade(),
                     project.downgrade(),
-                    None,
                     Arc::new(RwLock::new(SessionCapabilities::default())),
                     "Test Agent".into(),
                 )
@@ -1159,7 +1153,6 @@ mod tests {
             EntryViewState::new(
                 workspace.downgrade(),
                 project.downgrade(),
-                None,
                 Arc::new(RwLock::new(SessionCapabilities::default())),
                 "Test Agent".into(),
             )

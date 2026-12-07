@@ -28,7 +28,6 @@ use workspace::AppState;
 use crate::{
     acp_endpoint::{KnownProject, UnavailableProject, UnavailableReason},
     projects::{ProjectLocation, RecentProjectsSource, known_projects, recent_projects_from_db},
-    sibling_threads,
 };
 
 /// The JSON-RPC error code for requests about a remote Project that the Host can't reach without
@@ -78,6 +77,7 @@ pub(crate) enum OpenThreadError {
     NotFound,
     UnknownProject,
     UnknownAgent(String),
+    NoDefaultAgent,
     RemoteProjectUnavailable {
         host: String,
         reason: UnavailableReason,
@@ -103,6 +103,10 @@ impl OpenThreadError {
             Self::UnknownAgent(agent) => RpcError::new(
                 ErrorCode::INVALID_PARAMS,
                 format!("There's no agent {agent:?} on this computer. Pick one from _zed/agents."),
+            ),
+            Self::NoDefaultAgent => RpcError::new(
+                ErrorCode::INVALID_PARAMS,
+                "This computer has no agent to start a Thread with by default. Pick one from _zed/agents.",
             ),
             Self::RemoteProjectUnavailable { host, reason } => RpcError::new(
                 REMOTE_PROJECT_UNAVAILABLE,
@@ -143,7 +147,6 @@ pub(crate) struct ThreadDirectory {
     /// connected to them without a window.
     needs_authentication: HashSet<RemoteConnectionIdentity<'static>>,
     _new_threads: Subscription,
-    _window_closed: Subscription,
 }
 
 struct LiveThread {
@@ -159,15 +162,7 @@ impl EventEmitter<ThreadDirectoryEvent> for ThreadDirectory {}
 
 impl ThreadDirectory {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
-        let agent_servers: AgentServerFactory = Rc::new(|agent, cx| {
-            let fs = AppState::try_global(cx)
-                .ok_or_else(|| anyhow!("Zed hasn't finished starting"))?
-                .fs
-                .clone();
-            let thread_store = agent::ThreadStore::try_global(cx)
-                .ok_or_else(|| anyhow!("Zed's agent isn't ready"))?;
-            Ok(agent.server(fs, thread_store))
-        });
+        let agent_servers: AgentServerFactory = Rc::new(|agent, _cx| Ok(agent.server()));
         let remote_connector: RemoteConnector = Rc::new(remote_connection::connect_without_prompts);
         Self::with_dependencies(agent_servers, remote_connector, cx)
     }
@@ -188,18 +183,6 @@ impl ThreadDirectory {
                 this.update(cx, |this, cx| this.track(thread, cx)).ok();
             });
         });
-        let this = cx.weak_entity();
-        let window_closed = cx.on_window_closed(move |cx, _| {
-            let this = this.clone();
-            // Once the window's workspace is released, and its agent panel has handed its
-            // running Threads to the Host.
-            cx.defer(move |cx| {
-                this.update(cx, |this, cx| {
-                    this.start_sibling_threads_without_windows(cx)
-                })
-                .ok();
-            });
-        });
         Self {
             live_threads: Vec::new(),
             opening: HashMap::default(),
@@ -208,34 +191,6 @@ impl ThreadDirectory {
             recent_projects,
             needs_authentication: HashSet::default(),
             _new_threads: new_threads,
-            _window_closed: window_closed,
-        }
-    }
-
-    /// Makes the Host start the sibling Threads of Zed's agent in every held Project that no
-    /// window shows. A Project whose window closed still has its agent panel's handler, which
-    /// fails for want of the window.
-    fn start_sibling_threads_without_windows(&self, cx: &mut Context<Self>) {
-        let Some(host_threads) = HostThreads::try_global(cx) else {
-            return;
-        };
-        let window_projects = window_projects(cx);
-        let host_threads = host_threads.read(cx);
-        let held_threads = host_threads
-            .held_projects()
-            .filter(|project| !window_projects.contains(project))
-            .flat_map(|project| {
-                host_threads
-                    .held_threads_in(project)
-                    .into_iter()
-                    .filter_map(|(thread_id, _)| host_threads.held_thread(thread_id).cloned())
-                    .map(|thread| (project.downgrade(), thread))
-            })
-            .collect::<Vec<_>>();
-        let this = cx.weak_entity();
-        for (project, thread) in held_threads {
-            let connection = thread.read(cx).connection().clone();
-            sibling_threads::install(&connection, this.clone(), project, cx);
         }
     }
 
@@ -456,7 +411,7 @@ impl ThreadDirectory {
     fn unavailable(&self, location: &ProjectLocation, cx: &App) -> Option<UnavailableReason> {
         let options = location.remote.as_ref()?;
         if let Some(found) = find_project(location, cx) {
-            let remote_client = found.project.read(cx).remote_client()?;
+            let remote_client = found.read(cx).remote_client()?;
             return match remote_client.read(cx).connection_state() {
                 ConnectionState::Connected | ConnectionState::HeartbeatMissed => None,
                 ConnectionState::Connecting | ConnectionState::Reconnecting => {
@@ -644,7 +599,7 @@ impl ThreadDirectory {
             Ok(server) => server,
             Err(error) => return Task::ready(Err(OpenThreadError::failed(error))),
         };
-        let (project, has_window) = match find_project(location, cx) {
+        let project = match find_project(location, cx) {
             Some(found) => {
                 if let Some(reason) = self.unavailable(location, cx) {
                     let host = location
@@ -657,12 +612,12 @@ impl ThreadDirectory {
                         reason,
                     }));
                 }
-                (Task::ready(Ok(found.project)), found.has_window)
+                Task::ready(Ok(found))
             }
-            None => (self.open_project_without_window(location, cx), false),
+            None => self.open_project_without_window(location, cx),
         };
 
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_this, cx| {
             let project = project.await?;
             let connection_store = cx.update(|cx| {
                 HostThreads::global(cx).update(cx, |host_threads, cx| {
@@ -681,11 +636,6 @@ impl ThreadDirectory {
                 .await
                 .map_err(|error| OpenThreadError::failed(format!("{error:?}")))?
                 .connection;
-            if !has_window {
-                cx.update(|cx| {
-                    sibling_threads::install(&connection, this.clone(), project.downgrade(), cx)
-                });
-            }
             Ok(Connected {
                 project,
                 connection_store,
@@ -823,31 +773,20 @@ fn window_projects(cx: &App) -> Vec<Entity<Project>> {
 
 /// A Project that a window shows, or that the Host holds, with exactly the folders at
 /// `location`.
-struct FoundProject {
-    project: Entity<Project>,
-    has_window: bool,
-}
-
-fn find_project(location: &ProjectLocation, cx: &App) -> Option<FoundProject> {
-    let window_projects = window_projects(cx)
-        .into_iter()
-        .map(|project| (project, true));
+fn find_project(location: &ProjectLocation, cx: &App) -> Option<Entity<Project>> {
     let held_projects = HostThreads::try_global(cx)
         .map(|host_threads| {
             host_threads
                 .read(cx)
                 .held_projects()
-                .map(|project| (project.clone(), false))
+                .cloned()
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    window_projects
+    window_projects(cx)
+        .into_iter()
         .chain(held_projects)
-        .find(|(project, _)| ProjectLocation::of_project(project.read(cx), cx).same_as(location))
-        .map(|(project, has_window)| FoundProject {
-            project,
-            has_window,
-        })
+        .find(|project| ProjectLocation::of_project(project.read(cx), cx).same_as(location))
 }
 
 fn unavailable_message(host: &str, reason: UnavailableReason) -> String {

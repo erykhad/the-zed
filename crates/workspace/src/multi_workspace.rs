@@ -888,31 +888,6 @@ impl MultiWorkspace {
         self.project_groups = restored;
     }
 
-    pub fn replace_project_group(
-        &mut self,
-        old_key: &ProjectGroupKey,
-        new_keys: Vec<ProjectGroupKey>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(mut index) = self
-            .project_groups
-            .iter()
-            .position(|group| group.key == *old_key)
-        else {
-            return;
-        };
-        let ProjectGroupState { expanded, .. } = self.project_groups.remove(index);
-        for key in new_keys {
-            if self.project_groups.iter().all(|group| group.key != key) {
-                self.project_groups
-                    .insert(index, ProjectGroupState { key, expanded });
-                index += 1;
-            }
-        }
-        self.serialize(cx);
-        cx.notify();
-    }
-
     pub fn project_group_keys(&self) -> Vec<ProjectGroupKey> {
         self.project_groups
             .iter()
