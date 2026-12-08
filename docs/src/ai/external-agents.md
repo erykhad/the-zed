@@ -50,6 +50,16 @@ Install Claude Agent from the [ACP Registry](#registry), then start a Claude Age
 
 To choose your billing method, open a Claude Agent thread, run `/login`, and authenticate with an API key or with Claude Code where supported. Claude-specific files such as `CLAUDE.md` may be read by Claude Agent directly.
 
+### Usage Limits {#claude-usage-limits}
+
+When a claude.ai usage limit stops a Claude Agent thread, Zed continues the thread on its own once the limit resets, as Claude Code does in a terminal. About a minute and a half after the reset, it sends the message Claude Code sends: "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete." Zed has to stay open until then.
+
+The thread shows when it will continue. Click **Don't Continue**, dismiss the message, or send a message of your own to stop it. If the limit stops the thread again right away, Zed gives up after two tries until you send a message yourself.
+
+Claude Agent reports the reset time when a turn runs into the limit. When a turn starts at the limit, Zed takes the reset time from the [Claude Code usage](../reference/all-settings.md#status-bar) shown in the status bar, so turning that off means such a thread won't continue on its own.
+
+To turn this off, set `agent.continue_after_usage_limit` to `false`.
+
 ## Codex {#codex-cli}
 
 Use Codex when you want Codex running as an ACP-integrated agent in Zed.

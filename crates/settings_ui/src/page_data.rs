@@ -8401,6 +8401,28 @@ fn ai_page(cx: &App) -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
+                title: "Continue After Usage Limit",
+                description: "Whether a Claude Agent thread that a claude.ai usage limit stopped continues on its own once the limit resets. Zed must stay open.",
+                field: Box::new(SettingField {
+                    json_path: Some("agent.continue_after_usage_limit"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent
+                            .as_ref()?
+                            .continue_after_usage_limit
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .agent
+                            .get_or_insert_default()
+                            .continue_after_usage_limit = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
                 title: "Max Idle Threads",
                 description: "Maximum number of idle agent threads with loadable sessions to keep loaded. When the limit is exceeded, the least recently updated threads are unloaded.",
                 field: Box::new(SettingField {

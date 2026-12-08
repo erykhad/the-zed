@@ -3787,7 +3787,12 @@ impl AgentPanel {
                 let Some(thread_view) = view.root_thread_view() else {
                     return true;
                 };
-                let thread = thread_view.read(cx).thread.read(cx);
+                let thread_view = thread_view.read(cx);
+                // Unloading it would drop its wait for the usage limit to reset.
+                if thread_view.is_waiting_for_usage_limit() {
+                    return false;
+                }
+                let thread = thread_view.thread.read(cx);
                 thread.connection().supports_load_session() && thread.is_idle_for_retention()
             })
             .collect::<Vec<_>>();

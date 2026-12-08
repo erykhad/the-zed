@@ -702,6 +702,7 @@ mod tests {
             notify_when_agent_waiting: NotifyWhenAgentWaiting::default(),
             play_sound_when_agent_done: PlaySoundWhenAgentDone::Never,
             prevent_idle_sleep: true,
+            continue_after_usage_limit: true,
             single_file_review: false,
             expand_edit_card: true,
             expand_terminal_card: true,

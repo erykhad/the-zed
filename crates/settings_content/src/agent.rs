@@ -181,6 +181,11 @@ pub struct AgentSettingsContent {
     ///
     /// Default: true
     pub prevent_idle_sleep: Option<bool>,
+    /// Whether a Claude Agent thread that a claude.ai usage limit stopped
+    /// continues on its own once the limit resets. Zed must stay open.
+    ///
+    /// Default: true
+    pub continue_after_usage_limit: Option<bool>,
     /// Whether to display agent edits in single-file editors in addition to the review multibuffer pane.
     ///
     /// Default: false
