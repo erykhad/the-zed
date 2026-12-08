@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use acp_thread::{AcpThread, AcpThreadEvent};
+use acp_thread::{AcpThread, AcpThreadEvent, ProtocolErrorInfo};
 use agent_client_protocol::v2::schema as acp;
 use agent_servers::CLAUDE_AGENT_ID;
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -107,11 +107,20 @@ enum LimitKind {
     Other,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LimitStatus {
+    Rejected,
+    #[serde(other)]
+    Other,
+}
+
 /// The Agent SDK's `SDKRateLimitInfo`. Unlike the usage endpoint, it reports
 /// utilization as a fraction and the reset time in Unix seconds.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RateLimitInfo {
+    status: Option<LimitStatus>,
     rate_limit_type: Option<LimitKind>,
     utilization: Option<f32>,
     resets_at: Option<i64>,
@@ -166,6 +175,83 @@ impl Usage {
         });
         *slot = Some(window);
     }
+
+    /// When the latest of the limits that are used up resets.
+    fn exhausted_until(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.limits()
+            .filter(|limit| limit.percent >= 100. && !limit.has_reset(now))
+            .filter_map(|limit| limit.resets_at)
+            .max()
+    }
+}
+
+/// The Agent SDK's `USAGE_LIMIT_ERROR_PREFIXES`: how Claude Code begins the
+/// message it reports when a claude.ai usage limit stops a turn.
+const USAGE_LIMIT_MESSAGE_PREFIXES: &[&str] = &[
+    "You've hit your",
+    "You've reached your",
+    "You're out of usage credits",
+    "Your org is out of usage · add funds to continue",
+    "Your org is out of usage · contact your admin",
+    "Your seat type doesn't include usage credits",
+    "Your seat type doesn't include usage",
+    "Your usage allocation has been disabled by your admin",
+    "Your group's usage limit is set to $0",
+    "Fable 5 requires usage credits",
+    "You're out of extra usage",
+    "Your seat type doesn't include extra usage",
+];
+
+/// The message Claude Code sends itself when it continues after a usage limit.
+pub const CONTINUE_AFTER_USAGE_LIMIT_PROMPT: &str = "Your claude.ai usage limit has reset. \
+    Continue the task you were working on when the limit was reached; \
+    do not repeat work that is already complete.";
+
+/// Claude Code's message, if `error` is a claude.ai usage limit that stopped a turn.
+pub fn usage_limit_message(error: &anyhow::Error) -> Option<SharedString> {
+    let message = match ProtocolErrorInfo::from_error(error) {
+        Some(protocol_error) => protocol_error.message.to_string(),
+        None => error.root_cause().to_string(),
+    };
+    // claude-agent-acp fails the prompt with an internal error, and the ACP SDK
+    // puts this in front of the message.
+    let message = message.strip_prefix("Internal error: ").unwrap_or(&message);
+    USAGE_LIMIT_MESSAGE_PREFIXES
+        .iter()
+        .any(|prefix| message.starts_with(prefix))
+        .then(|| message.to_string().into())
+}
+
+/// When the usage limit that stopped `thread` resets, if Zed knows.
+///
+/// Claude Agent reports the time while a turn runs into the limit, but not
+/// when a turn starts at it. The usage check in the status bar fills that
+/// gap when it's turned on.
+pub fn usage_limit_resets_at(
+    thread: &AcpThread,
+    now: DateTime<Utc>,
+    cx: &App,
+) -> Option<DateTime<Utc>> {
+    let reported = thread
+        .usage_meta()
+        .and_then(|meta| meta.get(RATE_LIMIT_META_KEY))
+        .and_then(rejected_until);
+    let checked = cx
+        .try_global::<GlobalClaudeUsageStore>()
+        .and_then(|store| store.0.read(cx).usage.as_ref()?.exhausted_until(now));
+    reported
+        .into_iter()
+        .chain(checked)
+        .filter(|resets_at| *resets_at > now)
+        .max()
+}
+
+fn rejected_until(value: &serde_json::Value) -> Option<DateTime<Utc>> {
+    let info = RateLimitInfo::deserialize(value).ok()?;
+    if info.status != Some(LimitStatus::Rejected) {
+        return None;
+    }
+    DateTime::from_timestamp(info.resets_at?, 0)
 }
 
 /// The adapter reports no account ID, so accounts are told apart by email and
@@ -805,6 +891,80 @@ mod tests {
         ] {
             assert!(LiveUpdate::parse(&ignored).is_none(), "{ignored}");
         }
+    }
+
+    #[test]
+    fn test_usage_limit_message() {
+        let limit = "You've hit your limit · resets 3pm (Europe/Warsaw)";
+        let data = serde_json::json!({"errorKind": "rate_limit"});
+        for error in [
+            anyhow!(
+                agent_client_protocol::Error::new(-32603, format!("Internal error: {limit}"))
+                    .data(data.clone())
+            ),
+            anyhow!(acp::Error::new(-32603, format!("Internal error: {limit}")).data(data)),
+            anyhow!(limit.to_string()),
+        ] {
+            let error = error.context("Sending prompt");
+            assert_eq!(usage_limit_message(&error).as_deref(), Some(limit));
+        }
+
+        for other in [
+            anyhow!(agent_client_protocol::Error::new(
+                -32603,
+                "Internal error: Claude is temporarily overloaded."
+            )),
+            anyhow!("Something else. You've hit your limit"),
+        ] {
+            assert_eq!(usage_limit_message(&other), None);
+        }
+    }
+
+    #[test]
+    fn test_rejected_until() {
+        let info = |status: &str| {
+            serde_json::json!({
+                "status": status,
+                "rateLimitType": "five_hour",
+                "utilization": 1.0,
+                "resetsAt": 1893474000,
+            })
+        };
+        assert_eq!(
+            rejected_until(&info("rejected")),
+            Some(timestamp("2030-01-01T05:00:00Z"))
+        );
+        assert_eq!(rejected_until(&info("allowed_warning")), None);
+        assert_eq!(
+            rejected_until(&serde_json::json!({"status": "rejected"})),
+            None
+        );
+    }
+
+    #[test]
+    fn test_exhausted_until() {
+        let usage: Usage = serde_json::from_str(
+            r#"{
+                "five_hour": {"utilization": 100.0, "resets_at": "2030-01-01T05:00:00Z"},
+                "seven_day": {"utilization": 100.0, "resets_at": "2030-01-03T00:00:00Z"},
+                "seven_day_sonnet": {"utilization": 20.0, "resets_at": "2030-01-05T00:00:00Z"}
+            }"#,
+        )
+        .expect("valid response");
+        assert_eq!(
+            usage.exhausted_until(timestamp("2030-01-01T02:00:00Z")),
+            Some(timestamp("2030-01-03T00:00:00Z"))
+        );
+        assert_eq!(
+            usage.exhausted_until(timestamp("2030-01-04T00:00:00Z")),
+            None
+        );
+
+        let usage: Usage = serde_json::from_str(RESPONSE).expect("valid response");
+        assert_eq!(
+            usage.exhausted_until(timestamp("2030-01-01T02:00:00Z")),
+            None
+        );
     }
 
     #[test]

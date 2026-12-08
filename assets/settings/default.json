@@ -1186,6 +1186,11 @@
     //
     // Default: true
     "prevent_idle_sleep": true,
+    // Whether a Claude Agent thread that a claude.ai usage limit stopped
+    // continues on its own once the limit resets. Zed must stay open.
+    //
+    // Default: true
+    "continue_after_usage_limit": true,
     // Whether to have edit cards in the agent panel expanded, showing a preview of the full diff.
     //
     // Default: true

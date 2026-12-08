@@ -18,9 +18,12 @@ use editor::actions::OpenExcerpts;
 use crate::message_editor::SharedSessionCapabilities;
 use crate::ui::TerminalToolHeader;
 
+use agent_servers::CLAUDE_AGENT_ID;
+use chrono::{DateTime, TimeDelta, Utc};
 use gpui::List;
 use gpui::Stateful;
 use gpui::TaskExt;
+use gpui::{AnyWindowHandle, AsyncApp};
 use heapless::Vec as ArrayVec;
 use itertools::Itertools;
 use project::ResolvedPath;
@@ -47,9 +50,41 @@ pub(super) fn subagent_label(thread: &AcpThread) -> SharedString {
         .unwrap_or_else(|| "Subagent".into())
 }
 
+/// Like Claude Code, give up rather than keep continuing a thread that a limit
+/// keeps stopping.
+const MAX_AUTOMATIC_CONTINUES: usize = 2;
+/// Claude Code also waits a little past the reset before it continues.
+const CONTINUE_DELAY_AFTER_RESET: TimeDelta = TimeDelta::seconds(90);
+/// The usage check in the status bar needs up to a minute to report a limit
+/// that Claude Agent didn't give a reset time for.
+const RESET_TIME_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+const USAGE_LIMIT_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+
+struct UsageLimitContinuation {
+    phase: UsageLimitContinuationPhase,
+    _task: Task<()>,
+}
+
+enum UsageLimitContinuationPhase {
+    FindingResetTime,
+    Scheduled { resume_at: DateTime<Utc> },
+    ResetTimeUnknown,
+}
+
 /// Most agents echo an accepted prompt almost immediately, so the in-flight status row
 /// only appears for submissions that stay unsettled long enough to be worth reporting.
 pub(crate) const UNSETTLED_SUBMISSION_REVEAL_DELAY: Duration = Duration::from_secs(1);
+
+fn format_continuation_time(resume_at: DateTime<Utc>) -> String {
+    let now = time::OffsetDateTime::now_utc();
+    let resume_at = time::OffsetDateTime::from_unix_timestamp(resume_at.timestamp()).unwrap_or(now);
+    time_format::format_localized_timestamp(
+        resume_at,
+        now,
+        time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC),
+        time_format::TimestampFormat::EnhancedAbsolute,
+    )
+}
 
 pub(super) struct ThreadRecovery {
     pub session_id: acp_v2::SessionId,
@@ -524,6 +559,11 @@ pub struct ThreadView {
     pub thread_retry_status: Option<RetryStatus>,
     pub(super) thread_error: Option<ThreadError>,
     pub thread_error_markdown: Option<Entity<Markdown>>,
+    usage_limit_continuation: Option<UsageLimitContinuation>,
+    /// Continuations sent since the user last sent a message, so that a limit
+    /// that keeps stopping the thread doesn't make it loop.
+    automatic_continues: usize,
+    window_handle: AnyWindowHandle,
     pub token_limit_callout_dismissed: bool,
     pub list_state: ListState,
     pub session_capabilities: SharedSessionCapabilities,
@@ -1019,6 +1059,9 @@ impl ThreadView {
             thread_retry_status: None,
             thread_error: None,
             thread_error_markdown: None,
+            usage_limit_continuation: None,
+            automatic_continues: 0,
+            window_handle: window.window_handle(),
             token_limit_callout_dismissed: false,
             expanded_tool_call_raw_inputs: HashSet::default(),
             subagent_scroll_handles: RefCell::new(HashMap::default()),
@@ -1817,6 +1860,8 @@ impl ThreadView {
         let contents = self.resolve_message_contents(&message_editor, cx);
 
         self.thread_error.take();
+        self.usage_limit_continuation = None;
+        self.automatic_continues = 0;
         self.editing_message.take();
         // Sending a message is active engagement: un-freeze the queue if it
         // was paused by a manual stop.
@@ -2050,8 +2095,128 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         let error = error.into();
+        self.usage_limit_continuation = match error {
+            ThreadError::UsageLimit { .. } => self.continue_after_usage_limit(cx),
+            _ => None,
+        };
         self.thread_error = Some(error);
         cx.notify();
+    }
+
+    fn continue_after_usage_limit(&self, cx: &mut Context<Self>) -> Option<UsageLimitContinuation> {
+        if !AgentSettings::get_global(cx).continue_after_usage_limit
+            || self.thread.read(cx).connection().agent_id().as_ref() != CLAUDE_AGENT_ID
+            || self.automatic_continues >= MAX_AUTOMATIC_CONTINUES
+        {
+            return None;
+        }
+
+        let known_resets_at =
+            claude_usage::usage_limit_resets_at(self.thread.read(cx), Utc::now(), cx);
+        let window_handle = self.window_handle;
+        let task = cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let set_phase = |phase: UsageLimitContinuationPhase, cx: &mut AsyncApp| {
+                this.update(cx, |this, cx| {
+                    if let Some(continuation) = &mut this.usage_limit_continuation {
+                        continuation.phase = phase;
+                    }
+                    cx.notify();
+                })
+            };
+
+            let resume_at = match known_resets_at {
+                Some(resets_at) => resets_at + CONTINUE_DELAY_AFTER_RESET,
+                None => {
+                    let lookup_deadline = executor.now() + RESET_TIME_LOOKUP_TIMEOUT;
+                    let resets_at = loop {
+                        executor.timer(USAGE_LIMIT_CHECK_INTERVAL).await;
+                        let Ok(resets_at) = this.read_with(cx, |this, cx| {
+                            claude_usage::usage_limit_resets_at(
+                                this.thread.read(cx),
+                                Utc::now(),
+                                cx,
+                            )
+                        }) else {
+                            return;
+                        };
+                        if let Some(resets_at) = resets_at {
+                            break resets_at;
+                        }
+                        if executor.now() >= lookup_deadline {
+                            set_phase(UsageLimitContinuationPhase::ResetTimeUnknown, cx).ok();
+                            return;
+                        }
+                    };
+                    let resume_at = resets_at + CONTINUE_DELAY_AFTER_RESET;
+                    if set_phase(UsageLimitContinuationPhase::Scheduled { resume_at }, cx).is_err()
+                    {
+                        return;
+                    }
+                    resume_at
+                }
+            };
+            // The executor's clock can stand still while the computer sleeps,
+            // so the wall clock can end the wait too.
+            let deadline = executor.now() + (resume_at - Utc::now()).to_std().unwrap_or_default();
+            while executor.now() < deadline && Utc::now() < resume_at {
+                let remaining = deadline.saturating_duration_since(executor.now());
+                executor
+                    .timer(remaining.min(USAGE_LIMIT_CHECK_INTERVAL))
+                    .await;
+            }
+
+            let result = cx.update_window(window_handle, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.send_usage_limit_continuation(window, cx)
+                })
+            });
+            if let Err(error) = result.and_then(|result| result) {
+                log::warn!("Couldn't continue the thread after the usage limit: {error:#}");
+            }
+        });
+
+        Some(UsageLimitContinuation {
+            phase: match known_resets_at {
+                Some(resets_at) => UsageLimitContinuationPhase::Scheduled {
+                    resume_at: resets_at + CONTINUE_DELAY_AFTER_RESET,
+                },
+                None => UsageLimitContinuationPhase::FindingResetTime,
+            },
+            _task: task,
+        })
+    }
+
+    pub(crate) fn is_waiting_for_usage_limit(&self) -> bool {
+        matches!(self.thread_error, Some(ThreadError::UsageLimit { .. }))
+            && self
+                .usage_limit_continuation
+                .as_ref()
+                .is_some_and(|continuation| {
+                    !matches!(
+                        continuation.phase,
+                        UsageLimitContinuationPhase::ResetTimeUnknown
+                    )
+                })
+    }
+
+    fn send_usage_limit_continuation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_waiting = self.is_waiting_for_usage_limit();
+        self.usage_limit_continuation = None;
+        if !is_waiting
+            || self.is_loading_contents
+            || self.thread.read(cx).status() == ThreadStatus::Generating
+        {
+            return;
+        }
+
+        self.automatic_continues += 1;
+        // Messages queued before the limit still go after the continued task.
+        self.update_message_queue(cx, MessageQueue::resume);
+        let prompt = vec![acp_v2::ContentBlock::Text(acp_v2::TextContent::new(
+            claude_usage::CONTINUE_AFTER_USAGE_LIMIT_PROMPT,
+        ))];
+        self.send_content(Task::ready(Ok(Some((prompt, Vec::new())))), window, cx);
     }
 
     pub fn cancel_generation(&mut self, cx: &mut Context<Self>) {
@@ -3116,6 +3281,7 @@ impl ThreadView {
 
     pub fn clear_thread_error(&mut self, cx: &mut Context<Self>) {
         self.thread_error = None;
+        self.usage_limit_continuation = None;
         self.thread_error_markdown = None;
         self.token_limit_callout_dismissed = true;
         cx.notify();
@@ -9547,6 +9713,9 @@ impl ThreadView {
                 self.render_any_thread_error(message.clone(), window, cx)
             }
             ThreadError::Refusal => self.render_refusal_error(cx),
+            ThreadError::UsageLimit { message } => {
+                self.render_usage_limit_error(message.clone(), cx)
+            }
             ThreadError::AuthenticationRequired(error) => {
                 self.render_authentication_required_error(error.clone(), cx)
             }
@@ -9577,6 +9746,55 @@ impl ThreadView {
             .icon(IconName::XCircle)
             .description(refusal_message.clone())
             .actions_slot(self.create_copy_button(&refusal_message))
+            .dismiss_action(self.dismiss_error_button(cx))
+    }
+
+    fn render_usage_limit_error(&self, message: SharedString, cx: &mut Context<Self>) -> Callout {
+        let status = self
+            .usage_limit_continuation
+            .as_ref()
+            .map(|continuation| match continuation.phase {
+                UsageLimitContinuationPhase::FindingResetTime => {
+                    "Finding out when the limit resets, to continue this thread then.".to_string()
+                }
+                UsageLimitContinuationPhase::Scheduled { resume_at } => format!(
+                    "This thread continues on its own after the limit resets ({}).",
+                    format_continuation_time(resume_at)
+                ),
+                UsageLimitContinuationPhase::ResetTimeUnknown => {
+                    "Zed couldn't find out when the limit resets, \
+                    so this thread won't continue on its own."
+                        .to_string()
+                }
+            });
+        let is_waiting = self.is_waiting_for_usage_limit();
+
+        Callout::new()
+            .severity(Severity::Warning)
+            .icon(IconName::Warning)
+            .title("Usage Limit Reached")
+            .description_slot(
+                v_flex()
+                    .gap_1()
+                    .text_color(cx.theme().colors().text_muted)
+                    .child(message.clone())
+                    .children(status),
+            )
+            .actions_slot(
+                h_flex()
+                    .gap_0p5()
+                    .when(is_waiting, |this| {
+                        this.child(
+                            Button::new("cancel-usage-limit-continuation", "Don't Continue")
+                                .label_size(LabelSize::Small)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.usage_limit_continuation = None;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(self.create_copy_button(message.to_string())),
+            )
             .dismiss_action(self.dismiss_error_button(cx))
     }
 

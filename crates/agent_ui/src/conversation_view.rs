@@ -111,6 +111,7 @@ pub(crate) enum ThreadError {
     Refusal,
     AuthenticationRequired(SharedString),
     MaxOutputTokens,
+    UsageLimit { message: SharedString },
     Other { message: SharedString },
 }
 
@@ -132,6 +133,8 @@ impl From<&anyhow::Error> for ThreadError {
                     .unwrap_or_else(|| auth_error.to_string())
                     .into(),
             )
+        } else if let Some(message) = claude_usage::usage_limit_message(error) {
+            Self::UsageLimit { message }
         } else {
             Self::Other {
                 message: format!("{:#}", error).into(),
@@ -16425,6 +16428,132 @@ pub(crate) mod tests {
                 "Expected ThreadError::MaxOutputTokens, got: {:?}",
                 error.is_some()
             );
+        });
+    }
+
+    const USAGE_LIMIT_MESSAGE: &str = "You've hit your limit · resets 3pm (Europe/Warsaw)";
+
+    async fn run_into_usage_limit(
+        connection: StubAgentConnection,
+        rejected_until: Option<chrono::DateTime<chrono::Utc>>,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ThreadView>,
+        Entity<AcpThread>,
+        &mut VisualTestContext,
+    ) {
+        let limited = connection.defer_next_prompt_response();
+        let (conversation, cx) =
+            setup_conversation_view(StubAgentServer::new(connection), cx).await;
+        let view = active_thread(&conversation, cx);
+        let thread = view.read_with(cx, |view, _| view.thread.clone());
+        message_editor(&conversation, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("Do the task", window, cx);
+        });
+        view.update_in(cx, |view, window, cx| view.send(window, cx));
+        cx.run_until_parked();
+
+        if let Some(resets_at) = rejected_until {
+            thread.update(cx, |thread, cx| {
+                let rate_limit = json!({
+                    "status": "rejected",
+                    "rateLimitType": "five_hour",
+                    "utilization": 1.0,
+                    "resetsAt": resets_at.timestamp(),
+                });
+                thread.update_usage(
+                    acp_v2::UsageUpdate::new(10, 100).meta(acp_v2::Meta::from_iter([(
+                        "_claude/rateLimit".into(),
+                        rate_limit,
+                    )])),
+                    cx,
+                );
+            });
+        }
+        limited
+            .send(Err(anyhow!(
+                agent_client_protocol::Error::new(
+                    -32603,
+                    format!("Internal error: {USAGE_LIMIT_MESSAGE}"),
+                )
+                .data(json!({"errorKind": "rate_limit"}))
+            )))
+            .expect("limited turn");
+        cx.run_until_parked();
+        (view, thread, cx)
+    }
+
+    fn has_continuation_prompt(thread: &Entity<AcpThread>, cx: &mut VisualTestContext) -> bool {
+        thread.read_with(cx, |thread, cx| {
+            thread
+                .to_markdown(cx)
+                .contains("Your claude.ai usage limit has reset.")
+        })
+    }
+
+    #[gpui::test]
+    async fn test_claude_thread_continues_after_usage_limit_resets(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection =
+            StubAgentConnection::new().with_agent_id(agent_servers::CLAUDE_AGENT_ID.into());
+        let resets_at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+        let (view, thread, cx) = run_into_usage_limit(connection, Some(resets_at), cx).await;
+        view.read_with(cx, |view, _| {
+            assert!(matches!(
+                &view.thread_error,
+                Some(ThreadError::UsageLimit { message }) if message.as_ref() == USAGE_LIMIT_MESSAGE
+            ));
+            assert!(view.is_waiting_for_usage_limit());
+        });
+
+        // Like Claude Code, it waits a little past the reset.
+        cx.executor().advance_clock(Duration::from_secs(60 * 60));
+        cx.run_until_parked();
+        assert!(!has_continuation_prompt(&thread, cx));
+
+        cx.executor().advance_clock(Duration::from_secs(2 * 60));
+        cx.run_until_parked();
+        assert!(has_continuation_prompt(&thread, cx));
+        view.read_with(cx, |view, _| {
+            assert!(view.thread_error.is_none());
+            assert!(!view.is_waiting_for_usage_limit());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_usage_limit_without_continuation(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        // Other agents' limits aren't claude.ai limits.
+        let resets_at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+        let (view, _thread, cx) =
+            run_into_usage_limit(StubAgentConnection::new(), Some(resets_at), cx).await;
+        view.read_with(cx, |view, _| {
+            assert!(matches!(
+                view.thread_error,
+                Some(ThreadError::UsageLimit { .. })
+            ));
+            assert!(!view.is_waiting_for_usage_limit());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_usage_limit_with_unknown_reset_time(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection =
+            StubAgentConnection::new().with_agent_id(agent_servers::CLAUDE_AGENT_ID.into());
+        let (view, thread, cx) = run_into_usage_limit(connection, None, cx).await;
+        assert!(view.read_with(cx, |view, _| view.is_waiting_for_usage_limit()));
+
+        cx.executor().advance_clock(Duration::from_secs(10 * 60));
+        cx.run_until_parked();
+        assert!(!has_continuation_prompt(&thread, cx));
+        view.read_with(cx, |view, _| {
+            assert!(matches!(
+                view.thread_error,
+                Some(ThreadError::UsageLimit { .. })
+            ));
+            assert!(!view.is_waiting_for_usage_limit());
         });
     }
 

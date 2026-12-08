@@ -6717,6 +6717,7 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `single_file_review`                   | `false`                                         | Show edit-review controls in individual files as well as the review multibuffer.                                  |
 | `notify_when_agent_waiting`            | `"always"`                                      | OS notifications when a hidden agent is done or needs confirmation: `"always"` or `"never"`.                      |
 | `play_sound_when_agent_done`           | `"never"`                                       | Completion and input-required sounds: `"never"`, `"when_hidden"`, or `"always"`.                                  |
+| `continue_after_usage_limit`           | `true`                                          | Continue a Claude Agent thread on its own once the claude.ai usage limit that stopped it resets.                  |
 | `expand_edit_card`                     | `true`                                          | Expand new edit cards to show diffs.                                                                              |
 | `expand_terminal_card`                 | `true`                                          | Expand new terminal cards to show output.                                                                         |
 | `terminal_init_command`                | `""`                                            | Command run when creating or recreating a Terminal Thread shell, or an empty string to disable.                   |
@@ -6727,7 +6728,7 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `show_turn_stats`                      | `false`                                         | Show generation time and completed-turn duration.                                                                 |
 | `show_merge_conflict_indicator`        | `true`                                          | Show the status-bar merge-conflict indicator for agent-assisted resolution.                                       |
 
-Some of these settings have their own documentation with complete examples: [Notifications](../ai/agent-panel.md#get-notified) and [Terminal Thread Initialization](../ai/terminal-threads.md#terminal-thread-init-command).
+Some of these settings have their own documentation with complete examples: [Notifications](../ai/agent-panel.md#get-notified), [Terminal Thread Initialization](../ai/terminal-threads.md#terminal-thread-init-command) and [Usage Limits](../ai/external-agents.md#claude-usage-limits).
 
 ### Prevent Idle Sleep
 
