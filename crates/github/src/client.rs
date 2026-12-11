@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
 use futures::{AsyncReadExt as _, FutureExt as _};
 use gpui::{AsyncApp, BackgroundExecutor, SharedString};
-use http_client::{AsyncBody, Method, Request, StatusCode, http::HeaderMap};
+use http_client::{AsyncBody, Method, Request, StatusCode, Url, http::HeaderMap};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
@@ -20,9 +20,29 @@ const GH_TOKEN_CACHE_DURATION: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
 const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60 * 60);
 
+const TOKEN_CREDENTIALS_USERNAME: &str = "token";
+
 /// The keychain entry a token for `host` is saved under.
 pub fn token_credentials_url(host: &str) -> String {
     format!("https://{host}/zed-github-token")
+}
+
+/// Reads a host typed by the user, such as `github.com` or
+/// `https://GitHub.example.com/`, as the lowercase host name lookups use.
+pub(crate) fn parse_host(input: &str) -> Result<SharedString> {
+    let input = input.trim();
+    let url = if input.contains("://") {
+        Url::parse(input)
+    } else {
+        Url::parse(&format!("https://{input}"))
+    };
+    url.ok()
+        .and_then(|url| {
+            url.host_str()
+                .map(|host| SharedString::from(host.to_lowercase()))
+        })
+        .filter(|host| !host.is_empty())
+        .with_context(|| format!("\"{input}\" is not a host name, such as github.com"))
 }
 
 /// Hosts that share the github.com identity, so `GH_TOKEN` and `GITHUB_TOKEN`
@@ -100,6 +120,39 @@ impl Client {
         }
 
         self.gh_token(host).await
+    }
+
+    /// Saves a token for `host` in the keychain. Lookups use it right away.
+    pub async fn save_token(&self, host: &SharedString, token: &str, cx: &AsyncApp) -> Result<()> {
+        let token = non_empty(token.to_string()).context("The token is empty")?;
+        self.dependencies
+            .credentials_provider
+            .write_credentials(
+                &token_credentials_url(host),
+                TOKEN_CREDENTIALS_USERNAME,
+                token.as_bytes(),
+                cx,
+            )
+            .await
+            .with_context(|| format!("Couldn't save the token for {host} in the keychain"))?;
+        let mut state = self.state.lock();
+        state.saved_tokens.insert(host.clone(), Some(token));
+        state.gh_tokens.remove(host);
+        Ok(())
+    }
+
+    /// Deletes the token saved for `host`. Lookups fall back to the
+    /// environment variables and `gh`, which is asked again.
+    pub async fn delete_token(&self, host: &SharedString, cx: &AsyncApp) -> Result<()> {
+        self.dependencies
+            .credentials_provider
+            .delete_credentials(&token_credentials_url(host), cx)
+            .await
+            .with_context(|| format!("Couldn't delete the token for {host} from the keychain"))?;
+        let mut state = self.state.lock();
+        state.saved_tokens.insert(host.clone(), None);
+        state.gh_tokens.remove(host);
+        Ok(())
     }
 
     async fn saved_token(&self, host: &SharedString, cx: &AsyncApp) -> Option<String> {

@@ -26,7 +26,21 @@ Zed needs a GitHub token on this computer, not on the remote machine. It uses th
 
 A token from `GH_TOKEN` or `GITHUB_TOKEN` is never sent to a host other than `github.com` and `*.ghe.com`, so a repository whose remote points somewhere else can't capture it.
 
-Without a token, Zed shows no badge.
+The quickest way to connect is the GitHub CLI: run `gh auth login` on this computer, then switch back to Zed. Zed asks `gh` for its token again every few minutes. To use an environment variable instead, set it before starting Zed, for example `GH_TOKEN` in your shell profile.
+
+Without a token, Zed shows no badge. When the branch's push remote is on GitHub and no token was found, the git panel shows "Connect GitHub to see pull requests" above the branch name, with **Sign In With Token** and a link to this section. In a remote project, it adds that the token must be on this computer, not on the remote machine.
+
+### Sign in with a token
+
+Run `github: Sign In With Token` from the command palette, or click **Sign In With Token** in the git panel. Enter the host, such as `github.com` or your GitHub Enterprise host, and a token. A [personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) works if it can read the repositories and their pull requests. `gh auth token` prints the token the GitHub CLI uses.
+
+Zed saves the token in the system keychain for that host only. It takes precedence over `GH_TOKEN`, `GITHUB_TOKEN`, the enterprise variables and `gh` for that host, and other hosts keep using theirs. Badges update right away, without a restart.
+
+If the keychain can't save the token, the dialog shows the error. On Linux, this happens when no Secret Service keyring, such as GNOME Keyring or KWallet, is running. Use `gh auth login` or an environment variable instead.
+
+### Sign out
+
+Run `github: Sign Out` and enter the host. Zed deletes the token it saved for that host and goes back to the environment variables and `gh`. It does not sign `gh` out.
 
 ## Which pull request is shown
 

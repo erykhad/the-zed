@@ -18,13 +18,24 @@ use std::sync::Arc;
 use anyhow::Result;
 use credentials_provider::CredentialsProvider;
 use futures::{FutureExt as _, future::BoxFuture};
-use gpui::App;
+use gpui::{App, actions};
 use http_client::HttpClient;
 use settings::{RegisterSetting, Settings};
 
 pub use client::token_credentials_url;
 pub use pull_request::*;
 pub use pull_request_store::*;
+
+actions!(
+    github,
+    [
+        /// Saves a GitHub token for a host in the system keychain. Zed uses it
+        /// before environment variables and `gh`.
+        SignInWithToken,
+        /// Deletes the GitHub token saved in Zed for a host.
+        SignOut,
+    ]
+);
 
 /// Runs the GitHub CLI.
 pub trait GhCli: Send + Sync {

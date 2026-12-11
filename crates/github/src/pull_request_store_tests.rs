@@ -1116,3 +1116,271 @@ async fn test_switching_branches_shows_the_new_branch_pull_request(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(describe_status(&store, &repository, cx), "no pull request");
 }
+
+async fn sign_in(
+    store: &Entity<PullRequestStore>,
+    host: &str,
+    token: &str,
+    cx: &mut TestAppContext,
+) -> anyhow::Result<()> {
+    let task = store.update(cx, |store, cx| store.sign_in(host, token, cx));
+    let result = task.await;
+    cx.run_until_parked();
+    result
+}
+
+async fn sign_out(
+    store: &Entity<PullRequestStore>,
+    host: &str,
+    cx: &mut TestAppContext,
+) -> anyhow::Result<()> {
+    let task = store.update(cx, |store, cx| store.sign_out(host, cx));
+    let result = task.await;
+    cx.run_until_parked();
+    result
+}
+
+#[gpui::test]
+async fn test_signing_in_shows_the_pull_request_without_a_restart(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    add_github_repository(&fakes, "octo", "app");
+    fakes.github.add_pull_request(
+        "github.com",
+        "octo",
+        "app",
+        FakePullRequest::open(12, "octo", "app", "feature", "tip"),
+    );
+    let store = start_store(&fakes, cx);
+    let (_fs, _project, repository) = open_project(
+        Some("feature"),
+        "tip",
+        &[("origin", "https://github.com/octo/app.git")],
+        cx,
+    )
+    .await;
+    assert_eq!(
+        describe_status(&store, &repository, cx),
+        "missing token for github.com"
+    );
+
+    sign_in(&store, " https://GitHub.com/ ", " saved-token\n", cx)
+        .await
+        .unwrap();
+    assert_eq!(
+        describe_status(&store, &repository, cx),
+        "octo/app#12 Open, Mergeable"
+    );
+    let requests = fakes.github.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].authorization.as_deref(),
+        Some("Bearer saved-token")
+    );
+    assert_eq!(
+        fakes
+            .credentials
+            .state
+            .lock()
+            .keys
+            .get("https://github.com/zed-github-token")
+            .cloned(),
+        Some(b"saved-token".to_vec())
+    );
+}
+
+#[gpui::test]
+async fn test_signing_in_replaces_a_token_already_in_use(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.env.set("GH_TOKEN", "env-token");
+    let (authorization, _project) = authorization_used(&fakes, cx).await;
+    assert_eq!(authorization.as_deref(), Some("Bearer env-token"));
+    let store = cx.update(|cx| PullRequestStore::global(cx)).unwrap();
+
+    sign_in(&store, "github.com", "saved-token", cx)
+        .await
+        .unwrap();
+    let requests = fakes.github.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].authorization.as_deref(),
+        Some("Bearer saved-token")
+    );
+}
+
+#[gpui::test]
+async fn test_signing_out_falls_back_to_env_then_gh(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.save_token("github.com", "saved-token");
+    fakes.env.set("GH_TOKEN", "env-token");
+    fakes.gh.set_token("github.com", "gh-cli-token");
+    let (authorization, _project) = authorization_used(&fakes, cx).await;
+    assert_eq!(authorization.as_deref(), Some("Bearer saved-token"));
+    let store = cx.update(|cx| PullRequestStore::global(cx)).unwrap();
+    fakes.github.take_requests();
+
+    sign_out(&store, "github.com", cx).await.unwrap();
+    assert_eq!(
+        fakes.credentials.state.lock().keys.len(),
+        0,
+        "signing out deletes the saved token"
+    );
+    let requests = fakes.github.take_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].authorization.as_deref(),
+        Some("Bearer env-token")
+    );
+
+    fakes.env.remove("GH_TOKEN");
+    sign_in(&store, "github.com", "saved-token", cx)
+        .await
+        .unwrap();
+    sign_out(&store, "github.com", cx).await.unwrap();
+    let requests = fakes.github.requests();
+    assert_eq!(
+        requests
+            .last()
+            .and_then(|request| request.authorization.as_deref()),
+        Some("Bearer gh-cli-token")
+    );
+}
+
+#[gpui::test]
+async fn test_signing_out_without_another_token_shows_the_missing_token(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.save_token("github.com", "saved-token");
+    add_github_repository(&fakes, "octo", "app");
+    fakes.github.add_pull_request(
+        "github.com",
+        "octo",
+        "app",
+        FakePullRequest::open(12, "octo", "app", "feature", "tip"),
+    );
+    let store = start_store(&fakes, cx);
+    let (_fs, _project, repository) = open_project(
+        Some("feature"),
+        "tip",
+        &[("origin", "https://github.com/octo/app.git")],
+        cx,
+    )
+    .await;
+    assert_eq!(
+        describe_status(&store, &repository, cx),
+        "octo/app#12 Open, Mergeable"
+    );
+
+    sign_out(&store, "github.com", cx).await.unwrap();
+    assert_eq!(
+        describe_status(&store, &repository, cx),
+        "missing token for github.com"
+    );
+}
+
+#[gpui::test]
+async fn test_saved_token_is_used_only_for_its_host(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.save_token("github.example.com", "enterprise-saved-token");
+    fakes.env.set("GH_TOKEN", "env-token");
+    fakes.gh.set_token("github.com", "gh-cli-token");
+
+    assert_eq!(
+        authorization_used(&fakes, cx).await.0.as_deref(),
+        Some("Bearer env-token")
+    );
+}
+
+#[gpui::test]
+async fn test_saved_token_comes_before_enterprise_env_tokens(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.env.set("GH_ENTERPRISE_TOKEN", "enterprise-env-token");
+    fakes.github.add_repository(
+        "github.example.com",
+        "corp",
+        "app",
+        FakeRepository {
+            default_branch: "main".into(),
+            parent: None,
+        },
+    );
+    let store = start_store(&fakes, cx);
+    let (_fs, _project, _repository) = open_project(
+        Some("feature"),
+        "tip",
+        &[("origin", "https://github.example.com/corp/app.git")],
+        cx,
+    )
+    .await;
+    sign_in(&store, "github.example.com", "enterprise-saved-token", cx)
+        .await
+        .unwrap();
+
+    let requests = fakes.github.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| request.authorization.as_deref().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        vec![
+            "Bearer enterprise-env-token",
+            "Bearer enterprise-saved-token"
+        ]
+    );
+}
+
+#[gpui::test]
+async fn test_keychain_error_when_signing_in_is_returned(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.credentials.state.lock().fail_writes = true;
+    let store = start_store(&fakes, cx);
+    let (_fs, _project, repository) = open_project(
+        Some("feature"),
+        "tip",
+        &[("origin", "https://github.com/octo/app.git")],
+        cx,
+    )
+    .await;
+
+    let error = sign_in(&store, "github.com", "saved-token", cx)
+        .await
+        .expect_err("saving the token should fail");
+    assert!(
+        format!("{error:#}").contains("keyring unavailable"),
+        "unexpected error: {error:#}"
+    );
+    assert_eq!(
+        describe_status(&store, &repository, cx),
+        "missing token for github.com"
+    );
+    assert_eq!(fakes.github.requests(), Vec::new());
+
+    let error = sign_out(&store, "github.com", cx)
+        .await
+        .expect_err("deleting the token should fail");
+    assert!(
+        format!("{error:#}").contains("keyring unavailable"),
+        "unexpected error: {error:#}"
+    );
+}
+
+#[gpui::test]
+async fn test_unreadable_keychain_falls_back_to_env(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.credentials.state.lock().fail_reads = true;
+    fakes.env.set("GH_TOKEN", "env-token");
+
+    assert_eq!(
+        authorization_used(&fakes, cx).await.0.as_deref(),
+        Some("Bearer env-token")
+    );
+}
+
+#[gpui::test]
+async fn test_signing_in_rejects_an_empty_host_or_token(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    let store = start_store(&fakes, cx);
+
+    assert!(sign_in(&store, "github.com", "  ", cx).await.is_err());
+    assert!(sign_in(&store, " ", "token", cx).await.is_err());
+    assert!(sign_in(&store, "not a host", "token", cx).await.is_err());
+    assert_eq!(fakes.credentials.state.lock().keys.len(), 0);
+}

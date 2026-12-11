@@ -88,6 +88,8 @@ enum RefreshReason {
     Requested,
     /// A push from Zed. Replaces a running lookup, which may predate the push.
     Pushed,
+    /// A token was saved or deleted. Replaces a running lookup, which may use the old token.
+    TokenChanged,
 }
 
 enum Resolution {
@@ -163,6 +165,65 @@ impl PullRequestStore {
     /// created for it shows up right away.
     pub fn repository_pushed(&mut self, repository: &Entity<Repository>, cx: &mut Context<Self>) {
         self.start_refresh(repository.entity_id(), RefreshReason::Pushed, cx);
+    }
+
+    /// The GitHub host of the repository's push remote, once the store has
+    /// resolved it.
+    pub fn github_host(&self, repository: &Entity<Repository>) -> Option<SharedString> {
+        let target = self
+            .repositories
+            .get(&repository.entity_id())?
+            .target
+            .as_ref()?;
+        Some(target.repository.host.clone())
+    }
+
+    /// Saves `token` for `host` in the keychain, where it takes precedence
+    /// over environment variables and `gh`, and looks up again every pull
+    /// request on that host. Fails when the keychain can't be written, such
+    /// as on Linux without a Secret Service keyring.
+    pub fn sign_in(&mut self, host: &str, token: &str, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let host = match crate::client::parse_host(host) {
+            Ok(host) => host,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let token = token.to_string();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            client.save_token(&host, &token, cx).await?;
+            this.update(cx, |this, cx| this.token_changed(&host, cx))
+        })
+    }
+
+    /// Deletes the token saved for `host`, so lookups fall back to
+    /// environment variables and `gh`.
+    pub fn sign_out(&mut self, host: &str, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let host = match crate::client::parse_host(host) {
+            Ok(host) => host,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            client.delete_token(&host, cx).await?;
+            this.update(cx, |this, cx| this.token_changed(&host, cx))
+        })
+    }
+
+    fn token_changed(&mut self, host: &SharedString, cx: &mut Context<Self>) {
+        let ids = self
+            .repositories
+            .iter()
+            .filter(|(_, tracked)| {
+                tracked
+                    .target
+                    .as_ref()
+                    .is_none_or(|target| target.repository.host == *host)
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.start_refresh(id, RefreshReason::TokenChanged, cx);
+        }
     }
 
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
