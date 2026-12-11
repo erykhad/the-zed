@@ -128,7 +128,7 @@ fn render_rollup(ix: usize, linked: Vec<LinkedPullRequest>) -> AnyElement {
                         pull_request.key.number,
                         summary(&pull_request)
                     );
-                    let url = pull_request.url.clone();
+                    let url = pull_request.url;
                     menu = menu.entry(label, None, move |_, cx| cx.open_url(&url));
                 }
                 menu

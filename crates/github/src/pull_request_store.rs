@@ -765,16 +765,16 @@ impl PullRequestStore {
         if !thread_metadata.is_loaded() {
             return;
         }
-        let entries = thread_metadata.entries().cloned().collect::<Vec<_>>();
 
         let mut writes = Vec::new();
+        let mut changed = false;
         match std::mem::replace(&mut self.database_rows, DatabaseRows::Merged) {
             DatabaseRows::Loading => {
                 self.database_rows = DatabaseRows::Loading;
                 return;
             }
             DatabaseRows::Loaded(mut rows) => {
-                for metadata in &entries {
+                for metadata in thread_metadata.entries() {
                     self.seen_thread_ids.insert(metadata.thread_id);
                     if let Some(folders) = rows.remove(&metadata.thread_id) {
                         self.threads.insert(
@@ -787,86 +787,47 @@ impl PullRequestStore {
                     }
                 }
                 writes.extend(rows.into_keys().map(DbWrite::DeleteThread));
+                changed = true;
             }
             DatabaseRows::Merged => {}
         }
 
-        let present_ids = entries
-            .iter()
-            .map(|metadata| metadata.thread_id)
-            .collect::<HashSet<_>>();
         self.threads.retain(|thread_id, _| {
-            let present = present_ids.contains(thread_id);
+            let present = thread_metadata.entry(*thread_id).is_some();
             if !present {
                 writes.push(DbWrite::DeleteThread(*thread_id));
+                changed = true;
             }
             present
         });
 
-        for metadata in entries {
+        // Metadata changes often, such as on every streamed update, so only
+        // new and changed Threads are looked at.
+        let changed_entries = thread_metadata
+            .entries()
+            .filter(|metadata| match self.threads.get(&metadata.thread_id) {
+                Some(thread) => thread.metadata != **metadata,
+                None => !self.seen_thread_ids.contains(&metadata.thread_id),
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+
+        for metadata in changed_entries {
+            changed = true;
             let thread_id = metadata.thread_id;
-            let checked_out = metadata
+            let folder_paths = metadata
                 .folder_paths()
                 .ordered_paths()
-                .map(|path| {
-                    (
-                        path.clone(),
-                        self.checked_out_branch(&metadata, path, cx),
-                    )
-                })
+                .cloned()
                 .collect::<Vec<_>>();
 
-            if let Some(thread) = self.threads.get_mut(&thread_id) {
-                let sent_message = metadata.interacted_at.is_some()
-                    && metadata.interacted_at != thread.metadata.interacted_at;
-                let mut folders = Vec::with_capacity(checked_out.len());
-                for (path, branch) in checked_out {
-                    let position = thread
-                        .folders
-                        .iter()
-                        .position(|folder| folder.path == path);
-                    let mut folder = match position {
-                        Some(position) => thread.folders.swap_remove(position),
-                        None => {
-                            let folder = ThreadFolder {
-                                path,
-                                thread_branch: branch.clone(),
-                                link: None,
-                            };
-                            writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
-                            folder
-                        }
-                    };
-                    if sent_message
-                        && let Some(branch) = branch
-                        && folder.thread_branch.as_ref() != Some(&branch)
-                    {
-                        folder.thread_branch = Some(branch);
-                        if folder
-                            .link
-                            .as_ref()
-                            .is_some_and(|link| link.source != LinkSource::SetByHand)
-                        {
-                            folder.link = None;
-                        }
-                        writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
-                    }
-                    folders.push(folder);
-                }
-                writes.extend(
-                    thread
-                        .folders
-                        .drain(..)
-                        .map(|folder| DbWrite::DeleteFolder(thread_id, folder.path)),
-                );
-                thread.folders = folders;
-                thread.metadata = metadata;
-            } else if self.seen_thread_ids.insert(thread_id) {
-                let folders = checked_out
+            let Some(thread) = self.threads.get(&thread_id) else {
+                self.seen_thread_ids.insert(thread_id);
+                let folders = folder_paths
                     .into_iter()
-                    .map(|(path, thread_branch)| ThreadFolder {
+                    .map(|path| ThreadFolder {
+                        thread_branch: self.checked_out_branch(&metadata, &path, cx),
                         path,
-                        thread_branch,
                         link: None,
                     })
                     .collect::<Vec<_>>();
@@ -877,14 +838,85 @@ impl PullRequestStore {
                 );
                 self.threads
                     .insert(thread_id, TrackedThread { metadata, folders });
+                continue;
+            };
+
+            let sent_message = metadata.interacted_at.is_some()
+                && metadata.interacted_at != thread.metadata.interacted_at;
+            let folders_changed = thread.folders.len() != folder_paths.len()
+                || thread
+                    .folders
+                    .iter()
+                    .zip(&folder_paths)
+                    .any(|(folder, path)| folder.path != *path);
+            if !sent_message && !folders_changed {
+                if let Some(thread) = self.threads.get_mut(&thread_id) {
+                    thread.metadata = metadata;
+                }
+                continue;
             }
+
+            let checked_out = folder_paths
+                .into_iter()
+                .map(|path| {
+                    let branch = self.checked_out_branch(&metadata, &path, cx);
+                    (path, branch)
+                })
+                .collect::<Vec<_>>();
+            let Some(thread) = self.threads.get_mut(&thread_id) else {
+                continue;
+            };
+            let mut folders = Vec::with_capacity(checked_out.len());
+            for (path, branch) in checked_out {
+                let position = thread
+                    .folders
+                    .iter()
+                    .position(|folder| folder.path == path);
+                let mut folder = match position {
+                    Some(position) => thread.folders.remove(position),
+                    None => {
+                        let folder = ThreadFolder {
+                            path,
+                            thread_branch: branch.clone(),
+                            link: None,
+                        };
+                        writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
+                        folder
+                    }
+                };
+                if sent_message
+                    && let Some(branch) = branch
+                    && folder.thread_branch.as_ref() != Some(&branch)
+                {
+                    folder.thread_branch = Some(branch);
+                    if folder
+                        .link
+                        .as_ref()
+                        .is_some_and(|link| link.source != LinkSource::SetByHand)
+                    {
+                        folder.link = None;
+                    }
+                    writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
+                }
+                folders.push(folder);
+            }
+            writes.extend(
+                thread
+                    .folders
+                    .drain(..)
+                    .map(|folder| DbWrite::DeleteFolder(thread_id, folder.path)),
+            );
+            thread.folders = folders;
+            thread.metadata = metadata;
         }
 
         for write in writes {
             self.db_writes.unbounded_send(write).log_err();
         }
-        self.sync_lookups(cx);
-        cx.notify();
+        if changed {
+            self.sync_lookups(cx);
+            cx.notify();
+        }
     }
 
     /// The links of the unarchived Thread folders looked up by `key`, each
