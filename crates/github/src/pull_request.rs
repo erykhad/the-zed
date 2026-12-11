@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+
+use chrono::{DateTime, Utc};
 use gpui::SharedString;
 
 /// A repository on a GitHub host, such as `github.com/zed-industries/zed`.
@@ -91,6 +94,40 @@ pub struct PullRequest {
     pub head_sha: SharedString,
     /// The repository the pull request's branch lives in. `None` when it was deleted.
     pub head_repository: Option<GitHubRepository>,
+    /// When it was merged or closed. `None` while it is open.
+    pub closed_at: Option<DateTime<Utc>>,
+}
+
+impl PullRequest {
+    /// Whether it was merged or closed after `time`, such as after a Thread was created.
+    pub fn finished_after(&self, time: DateTime<Utc>) -> bool {
+        !self.state.is_open() && self.closed_at.is_some_and(|closed_at| closed_at > time)
+    }
+}
+
+/// How a **Linked Pull Request** got linked to its Thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkSource {
+    /// The pull request was created from Zed.
+    CreatedInZed,
+    /// A search by the Thread Branch found it open.
+    Discovered,
+    /// The user linked it. It is never dropped automatically.
+    SetByHand,
+}
+
+/// A Thread's pull request in one of its repository folders.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkedPullRequest {
+    pub folder: PathBuf,
+    /// `None` for a folder with a link but no Thread Branch.
+    pub thread_branch: Option<SharedString>,
+    pub pull_request: PullRequest,
+    /// `None` when the pull request is shown without being linked: a merged
+    /// or closed one that the Thread Branch's tip is part of.
+    pub link_source: Option<LinkSource>,
+    /// Whether it was merged or closed after the Thread was created.
+    pub is_finished: bool,
 }
 
 /// What the pull request store knows about a repository's checked-out branch.

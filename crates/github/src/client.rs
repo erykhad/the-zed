@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use chrono::{DateTime, Utc};
 use collections::HashMap;
 use futures::{AsyncReadExt as _, FutureExt as _};
 use gpui::{AsyncApp, BackgroundExecutor, SharedString};
@@ -8,6 +9,7 @@ use http_client::{AsyncBody, Method, Request, StatusCode, http::HeaderMap};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
+use util::ResultExt as _;
 
 use crate::GitHubDependencies;
 use crate::pull_request::{
@@ -167,7 +169,7 @@ impl Client {
             .graphql(
                 &repository.host,
                 token,
-                BRANCH_PULL_REQUESTS_QUERY,
+                &format!("{BRANCH_PULL_REQUESTS_QUERY}{PULL_REQUEST_FIELDS_FRAGMENT}"),
                 json!({
                     "owner": repository.owner,
                     "name": repository.name,
@@ -196,6 +198,31 @@ impl Client {
             own,
             parent,
         })
+    }
+
+    /// Reads a pull request by its number. `None` when GitHub has no such
+    /// pull request, or the repository isn't visible with this token.
+    pub async fn pull_request(
+        &self,
+        key: &PullRequestKey,
+        token: &str,
+    ) -> Result<Option<PullRequest>> {
+        let data: PullRequestByNumberData = self
+            .graphql(
+                &key.repository.host,
+                token,
+                &format!("{PULL_REQUEST_BY_NUMBER_QUERY}{PULL_REQUEST_FIELDS_FRAGMENT}"),
+                json!({
+                    "owner": key.repository.owner,
+                    "name": key.repository.name,
+                    "number": key.number,
+                }),
+            )
+            .await?;
+        Ok(data
+            .repository
+            .and_then(|repository| repository.pull_request)
+            .map(|node| node.into_pull_request(&key.repository)))
     }
 
     /// Whether `tip` is the pull request's head or one of its ancestors, so the
@@ -426,13 +453,16 @@ query BranchPullRequests($owner: String!, $name: String!, $head: String!) {
     }
   }
 }
+";
 
+const PULL_REQUEST_FIELDS_FRAGMENT: &str = "
 fragment PullRequestFields on PullRequest {
   number
   title
   url
   state
   isDraft
+  closedAt
   headRefName
   headRefOid
   headRepository { name owner { login } }
@@ -441,6 +471,25 @@ fragment PullRequestFields on PullRequest {
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
 }
 ";
+
+const PULL_REQUEST_BY_NUMBER_QUERY: &str = "
+query PullRequestByNumber($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { ...PullRequestFields }
+  }
+}
+";
+
+#[derive(Deserialize)]
+struct PullRequestByNumberData {
+    repository: Option<PullRequestRepositoryNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequestRepositoryNode {
+    pull_request: Option<PullRequestNode>,
+}
 
 #[derive(Deserialize)]
 struct GraphQlResponse<T> {
@@ -507,6 +556,7 @@ struct PullRequestNode {
     url: String,
     state: PullRequestStateNode,
     is_draft: bool,
+    closed_at: Option<String>,
     head_ref_name: String,
     head_ref_oid: String,
     head_repository: Option<RepositoryRefNode>,
@@ -625,6 +675,11 @@ impl PullRequestNode {
             head_sha: self.head_ref_oid.into(),
             head_repository: self.head_repository.map(|head| {
                 GitHubRepository::new(repository.host.clone(), head.owner.login, head.name)
+            }),
+            closed_at: self.closed_at.and_then(|closed_at| {
+                DateTime::parse_from_rfc3339(&closed_at)
+                    .map(|closed_at| closed_at.with_timezone(&Utc))
+                    .log_err()
             }),
         }
     }

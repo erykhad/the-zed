@@ -154,6 +154,8 @@ pub struct FakePullRequest {
     pub mergeable: &'static str,
     /// The check rollup state, such as `SUCCESS`, `FAILURE` or `PENDING`.
     pub checks: Option<&'static str>,
+    /// When it was merged or closed, in RFC 3339.
+    pub closed_at: Option<String>,
 }
 
 impl FakePullRequest {
@@ -177,11 +179,18 @@ impl FakePullRequest {
             review_decision: None,
             mergeable: "MERGEABLE",
             checks: None,
+            closed_at: None,
         }
     }
 
     pub fn with_state(mut self, state: &'static str) -> Self {
         self.state = state;
+        self
+    }
+
+    /// Sets when it was merged or closed, such as `2026-01-01T00:00:00Z`.
+    pub fn with_closed_at(mut self, closed_at: &str) -> Self {
+        self.closed_at = Some(closed_at.to_string());
         self
     }
 }
@@ -267,6 +276,33 @@ impl FakeGitHub {
             })
         {
             pull_request.state = state;
+        }
+    }
+
+    /// Merges or closes a pull request (`state` is `MERGED` or `CLOSED`) at
+    /// `closed_at`, in RFC 3339.
+    pub fn finish_pull_request(
+        &self,
+        host: &str,
+        owner: &str,
+        name: &str,
+        number: u64,
+        state: &'static str,
+        closed_at: &str,
+    ) {
+        self.set_pull_request_state(host, owner, name, number, state);
+        if let Some(pull_request) = self
+            .state
+            .lock()
+            .pull_requests
+            .get_mut(&repository_key(host, owner, name))
+            .and_then(|pull_requests| {
+                pull_requests
+                    .iter_mut()
+                    .find(|pull_request| pull_request.number == number)
+            })
+        {
+            pull_request.closed_at = Some(closed_at.to_string());
         }
     }
 
@@ -377,6 +413,23 @@ async fn handle_request(
             );
             return json_response(200, response);
         }
+        if query.contains("query PullRequestByNumber(") {
+            let variables = variables.unwrap_or_default();
+            let variable = |name: &str| {
+                variables
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let number = variables
+                .get("number")
+                .and_then(Value::as_u64)
+                .unwrap_or_default();
+            let response =
+                pull_request_by_number(&state, &host, &variable("owner"), &variable("name"), number);
+            return json_response(200, response);
+        }
         return json_response(200, json!({ "errors": [{ "message": "unknown query" }] }));
     }
 
@@ -445,6 +498,34 @@ fn branch_pull_requests(
     })
 }
 
+fn pull_request_by_number(
+    state: &FakeGitHubState,
+    host: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> Value {
+    if !state
+        .repositories
+        .contains_key(&repository_key(host, owner, name))
+    {
+        return json!({
+            "data": { "repository": null },
+            "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository" }],
+        });
+    }
+    let pull_request = state
+        .pull_requests
+        .get(&repository_key(host, owner, name))
+        .and_then(|pull_requests| {
+            pull_requests
+                .iter()
+                .find(|pull_request| pull_request.number == number)
+        })
+        .map(|pull_request| pull_request_node(host, owner, name, pull_request));
+    json!({ "data": { "repository": { "pullRequest": pull_request } } })
+}
+
 fn pull_request_node(host: &str, owner: &str, name: &str, pull_request: &FakePullRequest) -> Value {
     json!({
         "number": pull_request.number,
@@ -452,6 +533,7 @@ fn pull_request_node(host: &str, owner: &str, name: &str, pull_request: &FakePul
         "url": format!("https://{host}/{owner}/{name}/pull/{}", pull_request.number),
         "state": pull_request.state,
         "isDraft": pull_request.is_draft,
+        "closedAt": pull_request.closed_at,
         "headRefName": pull_request.head_ref_name,
         "headRefOid": pull_request.head_sha,
         "headRepository": {

@@ -63,6 +63,7 @@ pub struct ThreadItem {
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
     on_hover: Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>,
     action_slot: Option<AnyElement>,
+    end_slot: Option<AnyElement>,
     base_bg: Option<Hsla>,
 }
 
@@ -97,6 +98,7 @@ impl ThreadItem {
             on_click: None,
             on_hover: Box::new(|_, _, _| {}),
             action_slot: None,
+            end_slot: None,
             base_bg: None,
         }
     }
@@ -233,6 +235,13 @@ impl ThreadItem {
 
     pub fn action_slot(mut self, element: impl IntoElement) -> Self {
         self.action_slot = Some(element.into_any_element());
+        self
+    }
+
+    /// Always visible at the end of the title line, before the hover actions.
+    /// Clicks on it don't activate the row.
+    pub fn end_slot(mut self, element: impl IntoElement) -> Self {
+        self.end_slot = Some(element.into_any_element());
         self
     }
 
@@ -457,6 +466,16 @@ impl RenderOnce for ThreadItem {
                     )
                     .when(self.is_truncated && opaque_window, |this| {
                         this.child(gradient_overlay)
+                    })
+                    .when_some(self.end_slot, |this, slot| {
+                        this.child(
+                            h_flex()
+                                .flex_none()
+                                .child(slot)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                }),
+                        )
                     })
                     .when(self.hovered, |this| {
                         this.when_some(self.action_slot, |this, slot| {

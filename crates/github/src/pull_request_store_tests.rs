@@ -21,25 +21,26 @@ use crate::{
 
 const DOT_GIT: &str = path!("/project/.git");
 
-fn init_test(cx: &mut TestAppContext) -> FakeGitHubDependencies {
+pub(crate) fn init_test(cx: &mut TestAppContext) -> FakeGitHubDependencies {
     zlog::init_test();
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
+        cx.set_global(db::AppDatabase::test_new());
         GitHostingProviderRegistry::default_global(cx);
         git_hosting_providers::init(cx);
     });
     FakeGitHubDependencies::new()
 }
 
-fn start_store(
+pub(crate) fn start_store(
     fakes: &FakeGitHubDependencies,
     cx: &mut TestAppContext,
 ) -> Entity<PullRequestStore> {
     cx.update(|cx| PullRequestStore::init_global(fakes.dependencies(), cx))
 }
 
-fn add_github_repository(fakes: &FakeGitHubDependencies, owner: &str, name: &str) {
+pub(crate) fn add_github_repository(fakes: &FakeGitHubDependencies, owner: &str, name: &str) {
     fakes.github.add_repository(
         "github.com",
         owner,
@@ -51,7 +52,7 @@ fn add_github_repository(fakes: &FakeGitHubDependencies, owner: &str, name: &str
     );
 }
 
-fn tracked_upstream(ref_name: &str) -> Upstream {
+pub(crate) fn tracked_upstream(ref_name: &str) -> Upstream {
     Upstream {
         ref_name: ref_name.to_string().into(),
         tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
@@ -113,7 +114,7 @@ fn status(
 }
 
 /// A one-line summary of a status, so expectations read like the badge.
-fn describe(status: &BranchPullRequest) -> String {
+pub(crate) fn describe(status: &BranchPullRequest) -> String {
     match status {
         BranchPullRequest::NotApplicable => "not applicable".into(),
         BranchPullRequest::MissingToken { host } => format!("missing token for {host}"),
