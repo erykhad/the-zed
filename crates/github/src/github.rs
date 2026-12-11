@@ -5,11 +5,14 @@
 //! (ADR 0011).
 
 mod client;
+mod persistence;
 mod pull_request;
 mod pull_request_store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
+#[cfg(test)]
+mod linked_pull_request_tests;
 #[cfg(test)]
 mod pull_request_store_tests;
 

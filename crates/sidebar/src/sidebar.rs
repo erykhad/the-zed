@@ -1,3 +1,4 @@
+mod pull_request_badge;
 mod thread_switcher;
 
 use acp_thread::ThreadStatus;
@@ -964,6 +965,10 @@ impl Sidebar {
             },
         )
         .detach();
+
+        if let Some(pull_requests) = github::PullRequestStore::global(cx) {
+            cx.observe(&pull_requests, |_, _, cx| cx.notify()).detach();
+        }
 
         let channels_with_threads = channels_with_threads(cx);
         cx.spawn(async move |this, cx| {
@@ -6269,8 +6274,18 @@ impl Sidebar {
             (thread.icon, thread.icon_from_external_svg.clone())
         };
 
+        let pull_request_badge = github::PullRequestStore::global(cx).and_then(|store| {
+            pull_request_badge::render_linked_pull_requests(
+                ix,
+                store
+                    .read(cx)
+                    .linked_pull_requests(thread.metadata.thread_id, cx),
+            )
+        });
+
         let thread_item = ThreadItem::new(id, title.clone())
             .base_bg(sidebar_bg)
+            .when_some(pull_request_badge, |this, badge| this.end_slot(badge))
             .icon(icon)
             .when(is_draft, |this| {
                 this.icon_color(Color::Custom(cx.theme().colors().icon_muted.opacity(0.2)))

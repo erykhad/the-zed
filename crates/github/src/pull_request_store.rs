@@ -1,16 +1,25 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::client::Client;
-use crate::pull_request::{BranchPullRequest, GitHubRepository, PullRequest};
+use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder};
+use crate::pull_request::{
+    BranchPullRequest, GitHubRepository, LinkSource, LinkedPullRequest, PullRequest,
+    PullRequestKey,
+};
 use crate::{GitHubDependencies, GitHubSettings};
+use agent_ui::ThreadId;
+use agent_ui::thread_metadata_store::{ThreadMetadata, ThreadMetadataStore};
 use anyhow::Result;
 use collections::{HashMap, HashSet};
+use futures::StreamExt as _;
+use futures::channel::mpsc;
 use git::{GitHostingProvider as _, GitHostingProviderRegistry};
 use git_hosting_providers::Github;
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, SharedString, Subscription,
-    Task, WeakEntity,
+    Task, TaskExt as _, WeakEntity,
 };
 use project::Project;
 use project::git_store::{
@@ -26,7 +35,8 @@ struct GlobalPullRequestStore(Entity<PullRequestStore>);
 impl Global for GlobalPullRequestStore {}
 
 /// Finds the GitHub pull request of every repository's checked-out branch in
-/// every open project, and keeps it fresh.
+/// every open project, and each Thread's Linked Pull Requests, and keeps them
+/// fresh.
 ///
 /// A branch's pull request lives in the repository of its push remote, or in
 /// that repository's fork parent, and must come from the push remote's owner.
@@ -34,27 +44,114 @@ impl Global for GlobalPullRequestStore {}
 /// while the branch tip is part of it, so a reused branch name never shows an
 /// old pull request. Nothing is looked up on the default branch or with no
 /// branch checked out.
+///
+/// Each Thread created while the store runs gets a Thread Branch per
+/// repository folder: the branch checked out there when the Thread was
+/// created, replaced only when the Thread sends a message while another
+/// branch is checked out. Its Linked Pull Request is stored by number. An
+/// open one, or one set by hand, is kept. A merged or closed one is kept only
+/// while the Thread Branch's tip is part of it; otherwise the link is dropped
+/// and the Thread Branch is searched again, as for the checked-out branch. A
+/// search that finds an open pull request stores it as the link.
 pub struct PullRequestStore {
     client: Arc<Client>,
     enabled: bool,
-    git_stores: HashMap<EntityId, Vec<Subscription>>,
+    db_writes: mpsc::UnboundedSender<DbWrite>,
+    git_stores: HashMap<EntityId, TrackedGitStore>,
     repositories: HashMap<EntityId, TrackedRepository>,
+    branch_lookups: HashMap<LookupKey, BranchLookup>,
+    /// Linked Pull Requests of folders whose repository isn't open in any
+    /// project, so only the link itself can be read.
+    link_lookups: HashMap<PullRequestKey, LinkLookup>,
+    database_rows: DatabaseRows,
+    threads: HashMap<ThreadId, TrackedThread>,
+    /// Every Thread ID seen since the metadata store loaded. Any other ID is a
+    /// new Thread.
+    seen_thread_ids: HashSet<ThreadId>,
     last_focus_refresh: Option<Instant>,
+    _db_writer: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+enum DatabaseRows {
+    Loading,
+    Loaded(HashMap<ThreadId, Vec<ThreadFolder>>),
+    Merged,
+}
+
+#[derive(Debug)]
+enum DbWrite {
+    SaveFolder(ThreadId, ThreadFolder),
+    DeleteFolder(ThreadId, PathBuf),
+    DeleteThread(ThreadId),
+}
+
+struct TrackedGitStore {
+    project: WeakEntity<Project>,
     _subscriptions: Vec<Subscription>,
 }
 
 struct TrackedRepository {
     repository: WeakEntity<Repository>,
     git_store_id: EntityId,
-    branch: Option<LocalBranch>,
+    work_directory: Arc<Path>,
+    checked_out: Option<SharedString>,
     remote_urls: Option<RemoteUrls>,
+}
+
+struct TrackedThread {
+    metadata: ThreadMetadata,
+    folders: Vec<ThreadFolder>,
+}
+
+/// A branch of a repository, looked up for the git panel when it is checked
+/// out, and for the Threads whose Thread Branch it is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct LookupKey {
+    repository_id: EntityId,
+    branch: SharedString,
+}
+
+struct BranchLookup {
+    branch: LocalBranch,
     target: Option<LookupTarget>,
+    /// The pull request a search by the branch name finds.
     status: BranchPullRequest,
+    /// The Linked Pull Requests of Threads on this branch that are still linked.
+    links: HashMap<PullRequestKey, PullRequest>,
+    /// The links read by the last refresh, found or not.
+    checked_links: HashSet<PullRequestKey>,
     refresh: Option<Task<()>>,
     poll: Option<Task<()>>,
 }
 
-/// The parts of a repository's state that decide which pull request it has.
+#[derive(Default)]
+struct LinkLookup {
+    pull_request: Option<PullRequest>,
+    refresh: Option<Task<()>>,
+    poll: Option<Task<()>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FolderLookup {
+    Branch(LookupKey),
+    Link(PullRequestKey),
+    None,
+}
+
+/// What reading a Linked Pull Request by number found.
+enum LinkCheck {
+    Found {
+        pull_request: PullRequest,
+        /// Whether the Thread Branch's tip is part of a merged or closed pull
+        /// request. `None` when it wasn't checked or couldn't be.
+        tip_contained: Option<bool>,
+    },
+    /// GitHub has no such pull request, or it isn't visible with this token.
+    Missing,
+}
+
+/// The parts of a repository's state that decide which pull request a branch has.
 #[derive(Clone, Debug, PartialEq)]
 struct LocalBranch {
     name: SharedString,
@@ -84,7 +181,7 @@ struct LookupTarget {
 enum RefreshReason {
     /// The branch, its upstream, its tip or the remotes changed.
     BranchChanged,
-    /// Focus, the periodic timer or a settings change. Skipped while a lookup runs.
+    /// Focus, the periodic timer or a new link. Skipped while a lookup runs.
     Requested,
     /// A push from Zed. Replaces a running lookup, which may predate the push.
     Pushed,
@@ -97,6 +194,21 @@ enum Resolution {
     Target(LookupTarget),
 }
 
+struct RefreshInput {
+    client: Arc<Client>,
+    enabled: bool,
+    repository: Entity<Repository>,
+    branch: LocalBranch,
+    remote_urls: Option<RemoteUrls>,
+    previous_target: Option<LookupTarget>,
+    status: BranchPullRequest,
+    shows_finished_pull_request: bool,
+    /// Whether every link of a Thread folder on the branch was read before.
+    all_links_read: bool,
+    /// Every linked pull request, with whether all folders linking it set it by hand.
+    links: HashMap<PullRequestKey, bool>,
+}
+
 impl PullRequestStore {
     pub fn global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalPullRequestStore>()
@@ -104,7 +216,8 @@ impl PullRequestStore {
     }
 
     /// Creates the store, makes it global, and starts tracking the
-    /// repositories of every project created from now on.
+    /// repositories of every project created from now on, and the Threads
+    /// created from now on.
     pub fn init_global(dependencies: GitHubDependencies, cx: &mut App) -> Entity<Self> {
         let store = cx.new(|cx| Self::new(dependencies, cx));
         cx.set_global(GlobalPullRequestStore(store.clone()));
@@ -112,8 +225,9 @@ impl PullRequestStore {
             let store = store.downgrade();
             move |project, _, cx| {
                 let git_store = project.git_store().clone();
+                let project = cx.entity().downgrade();
                 store
-                    .update(cx, |store, cx| store.track_git_store(git_store, cx))
+                    .update(cx, |store, cx| store.track_git_store(project, git_store, cx))
                     .ok();
             }
         })
@@ -123,13 +237,60 @@ impl PullRequestStore {
 
     fn new(dependencies: GitHubDependencies, cx: &mut Context<Self>) -> Self {
         let enabled = GitHubSettings::get_global(cx).github_integration;
+        let db = GitHubDb::global(cx);
+
+        let (db_writes, mut writes) = mpsc::unbounded::<DbWrite>();
+        let db_writer = cx.background_spawn({
+            let db = db.clone();
+            async move {
+                while let Some(write) = writes.next().await {
+                    let result = match write {
+                        DbWrite::SaveFolder(thread_id, folder) => {
+                            db.save_thread_folder(thread_id, folder).await
+                        }
+                        DbWrite::DeleteFolder(thread_id, path) => {
+                            db.delete_thread_folder(thread_id, path).await
+                        }
+                        DbWrite::DeleteThread(thread_id) => db.delete_thread(thread_id).await,
+                    };
+                    result.log_err();
+                }
+            }
+        });
+
+        let load = cx.background_spawn(async move { db.list_thread_folders() });
+        cx.spawn(async move |this, cx| {
+            let rows = load.await.log_err().unwrap_or_default();
+            this.update(cx, |this, cx| {
+                let mut threads = HashMap::<ThreadId, Vec<ThreadFolder>>::default();
+                for StoredFolder { thread_id, folder } in rows {
+                    threads.entry(thread_id).or_default().push(folder);
+                }
+                this.database_rows = DatabaseRows::Loaded(threads);
+                this.sync_threads(cx);
+            })
+        })
+        .detach_and_log_err(cx);
+
+        let mut subscriptions = vec![cx.observe_global::<SettingsStore>(Self::settings_changed)];
+        if let Some(thread_metadata) = ThreadMetadataStore::try_global(cx) {
+            subscriptions.push(cx.observe(&thread_metadata, |this, _, cx| this.sync_threads(cx)));
+        }
+
         Self {
             client: Arc::new(Client::new(dependencies, cx.background_executor().clone())),
             enabled,
+            db_writes,
             git_stores: HashMap::default(),
             repositories: HashMap::default(),
+            branch_lookups: HashMap::default(),
+            link_lookups: HashMap::default(),
+            database_rows: DatabaseRows::Loading,
+            threads: HashMap::default(),
+            seen_thread_ids: HashSet::default(),
             last_focus_refresh: None,
-            _subscriptions: vec![cx.observe_global::<SettingsStore>(Self::settings_changed)],
+            _db_writer: db_writer,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -137,12 +298,108 @@ impl PullRequestStore {
     pub fn branch_pull_request(&self, repository: &Entity<Repository>) -> BranchPullRequest {
         self.repositories
             .get(&repository.entity_id())
-            .map(|tracked| tracked.status.clone())
+            .and_then(|tracked| {
+                self.branch_lookups.get(&LookupKey {
+                    repository_id: repository.entity_id(),
+                    branch: tracked.checked_out.clone()?,
+                })
+            })
+            .map(|lookup| lookup.status.clone())
             .unwrap_or_default()
     }
 
-    /// Call when a Zed window gains focus. Refreshes every repository's pull
-    /// request and re-reads remote URLs, at most once a minute.
+    /// The Thread's Linked Pull Requests, one per repository folder that has
+    /// one, in the Thread's folder order. Empty for archived Threads and for
+    /// Threads created before the store ran.
+    pub fn linked_pull_requests(&self, thread_id: ThreadId, cx: &App) -> Vec<LinkedPullRequest> {
+        let Some(thread) = self.threads.get(&thread_id) else {
+            return Vec::new();
+        };
+        if !self.enabled || thread.metadata.archived {
+            return Vec::new();
+        }
+        thread
+            .folders
+            .iter()
+            .filter_map(|folder| {
+                let (pull_request, link_source) =
+                    match self.folder_lookup(&thread.metadata, folder, cx) {
+                        FolderLookup::Branch(key) => {
+                            let lookup = self.branch_lookups.get(&key)?;
+                            match &folder.link {
+                                Some(link) => {
+                                    (lookup.links.get(&link.key)?.clone(), Some(link.source))
+                                }
+                                None => (lookup.status.pull_request()?.clone(), None),
+                            }
+                        }
+                        FolderLookup::Link(key) => {
+                            let lookup = self.link_lookups.get(&key)?;
+                            (
+                                lookup.pull_request.clone()?,
+                                folder.link.as_ref().map(|link| link.source),
+                            )
+                        }
+                        FolderLookup::None => return None,
+                    };
+                let is_finished = thread
+                    .metadata
+                    .created_at
+                    .is_some_and(|created_at| pull_request.finished_after(created_at));
+                Some(LinkedPullRequest {
+                    folder: folder.path.clone(),
+                    thread_branch: folder.thread_branch.clone(),
+                    pull_request,
+                    link_source,
+                    is_finished,
+                })
+            })
+            .collect()
+    }
+
+    /// The Thread's Thread Branch in one of its folders.
+    pub fn thread_branch(&self, thread_id: ThreadId, folder: &Path) -> Option<SharedString> {
+        self.threads
+            .get(&thread_id)?
+            .folders
+            .iter()
+            .find(|thread_folder| thread_folder.path == folder)?
+            .thread_branch
+            .clone()
+    }
+
+    /// Makes a pull request the Linked Pull Request of a Thread folder,
+    /// replacing any link it had.
+    pub fn link_pull_request(
+        &mut self,
+        thread_id: ThreadId,
+        folder: &Path,
+        key: PullRequestKey,
+        source: LinkSource,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread_folder) = self.threads.get_mut(&thread_id).and_then(|thread| {
+            thread
+                .folders
+                .iter_mut()
+                .find(|thread_folder| thread_folder.path == folder)
+        }) else {
+            return;
+        };
+        // Read it again even if a refresh read it before, when it was linked differently.
+        for lookup in self.branch_lookups.values_mut() {
+            lookup.checked_links.remove(&key);
+        }
+        thread_folder.link = Some(Link { key, source });
+        self.db_writes
+            .unbounded_send(DbWrite::SaveFolder(thread_id, thread_folder.clone()))
+            .log_err();
+        self.sync_lookups(cx);
+        cx.notify();
+    }
+
+    /// Call when a Zed window gains focus. Refreshes every pull request and
+    /// re-reads remote URLs, at most once a minute.
     pub fn window_activated(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         if self
@@ -152,29 +409,52 @@ impl PullRequestStore {
             return;
         }
         self.last_focus_refresh = Some(now);
-        let ids = self.repositories.keys().copied().collect::<Vec<_>>();
-        for id in ids {
-            if let Some(tracked) = self.repositories.get_mut(&id) {
-                tracked.remote_urls = None;
-            }
-            self.start_refresh(id, RefreshReason::Requested, cx);
+        for tracked in self.repositories.values_mut() {
+            tracked.remote_urls = None;
         }
+        self.refresh_all(RefreshReason::Requested, cx);
     }
 
     /// Call after Zed pushed the repository's branch, so a pull request
     /// created for it shows up right away.
     pub fn repository_pushed(&mut self, repository: &Entity<Repository>, cx: &mut Context<Self>) {
-        self.start_refresh(repository.entity_id(), RefreshReason::Pushed, cx);
+        let Some(branch) = self
+            .repositories
+            .get(&repository.entity_id())
+            .and_then(|tracked| tracked.checked_out.clone())
+        else {
+            return;
+        };
+        let key = LookupKey {
+            repository_id: repository.entity_id(),
+            branch,
+        };
+        self.start_refresh(key, RefreshReason::Pushed, cx);
+    }
+
+    fn refresh_all(&mut self, reason: RefreshReason, cx: &mut Context<Self>) {
+        let branch_keys = self.branch_lookups.keys().cloned().collect::<Vec<_>>();
+        for key in branch_keys {
+            self.start_refresh(key, reason, cx);
+        }
+        let link_keys = self.link_lookups.keys().cloned().collect::<Vec<_>>();
+        for key in link_keys {
+            self.start_link_refresh(key, reason, cx);
+        }
     }
 
     /// The GitHub host of the repository's push remote, once the store has
     /// resolved it.
     pub fn github_host(&self, repository: &Entity<Repository>) -> Option<SharedString> {
-        let target = self
-            .repositories
-            .get(&repository.entity_id())?
-            .target
-            .as_ref()?;
+        let key = LookupKey {
+            repository_id: repository.entity_id(),
+            branch: self
+                .repositories
+                .get(&repository.entity_id())?
+                .checked_out
+                .clone()?,
+        };
+        let target = self.branch_lookups.get(&key)?.target.as_ref()?;
         Some(target.repository.host.clone())
     }
 
@@ -210,19 +490,28 @@ impl PullRequestStore {
     }
 
     fn token_changed(&mut self, host: &SharedString, cx: &mut Context<Self>) {
-        let ids = self
-            .repositories
+        let branch_keys = self
+            .branch_lookups
             .iter()
-            .filter(|(_, tracked)| {
-                tracked
+            .filter(|(_, lookup)| {
+                lookup
                     .target
                     .as_ref()
                     .is_none_or(|target| target.repository.host == *host)
             })
-            .map(|(id, _)| *id)
+            .map(|(key, _)| key.clone())
             .collect::<Vec<_>>();
-        for id in ids {
-            self.start_refresh(id, RefreshReason::TokenChanged, cx);
+        for key in branch_keys {
+            self.start_refresh(key, RefreshReason::TokenChanged, cx);
+        }
+        let link_keys = self
+            .link_lookups
+            .keys()
+            .filter(|key| key.repository.host == *host)
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in link_keys {
+            self.start_link_refresh(key, RefreshReason::TokenChanged, cx);
         }
     }
 
@@ -232,18 +521,25 @@ impl PullRequestStore {
             return;
         }
         self.enabled = enabled;
-        let ids = self.repositories.keys().copied().collect::<Vec<_>>();
-        for id in ids {
-            if let Some(tracked) = self.repositories.get_mut(&id) {
-                tracked.target = None;
-                tracked.refresh = None;
-                tracked.poll = None;
-            }
-            self.start_refresh(id, RefreshReason::BranchChanged, cx);
+        for lookup in self.branch_lookups.values_mut() {
+            lookup.target = None;
+            lookup.refresh = None;
+            lookup.poll = None;
         }
+        for lookup in self.link_lookups.values_mut() {
+            lookup.refresh = None;
+            lookup.poll = None;
+        }
+        self.refresh_all(RefreshReason::BranchChanged, cx);
+        cx.notify();
     }
 
-    fn track_git_store(&mut self, git_store: Entity<GitStore>, cx: &mut Context<Self>) {
+    fn track_git_store(
+        &mut self,
+        project: WeakEntity<Project>,
+        git_store: Entity<GitStore>,
+        cx: &mut Context<Self>,
+    ) {
         let git_store_id = git_store.entity_id();
         if self.git_stores.contains_key(&git_store_id) {
             return;
@@ -263,10 +559,16 @@ impl PullRequestStore {
                 this.git_stores.remove(&git_store_id);
                 this.repositories
                     .retain(|_, tracked| tracked.git_store_id != git_store_id);
-                cx.notify();
+                this.sync_lookups(cx);
             }),
         ];
-        self.git_stores.insert(git_store_id, subscriptions);
+        self.git_stores.insert(
+            git_store_id,
+            TrackedGitStore {
+                project,
+                _subscriptions: subscriptions,
+            },
+        );
         self.sync_git_store(&git_store, cx);
     }
 
@@ -282,104 +584,518 @@ impl PullRequestStore {
             .iter()
             .map(|repository| repository.entity_id())
             .collect::<HashSet<_>>();
-        let count_before = self.repositories.len();
         self.repositories
             .retain(|id, tracked| tracked.git_store_id != git_store_id || current_ids.contains(id));
-        if self.repositories.len() != count_before {
-            cx.notify();
-        }
 
         for repository in repositories {
-            let id = repository.entity_id();
-            self.repositories
-                .entry(id)
+            let snapshot = repository.read(cx);
+            let work_directory = snapshot.work_directory_abs_path.clone();
+            let checked_out = snapshot
+                .branch
+                .as_ref()
+                .map(|branch| SharedString::from(branch.name().to_string()));
+            let tracked = self
+                .repositories
+                .entry(repository.entity_id())
                 .or_insert_with(|| TrackedRepository {
                     repository: repository.downgrade(),
                     git_store_id,
-                    branch: None,
+                    work_directory: work_directory.clone(),
+                    checked_out: None,
                     remote_urls: None,
-                    target: None,
-                    status: BranchPullRequest::NotApplicable,
-                    refresh: None,
-                    poll: None,
                 });
-            let branch = local_branch(&repository.read(cx).snapshot());
-            self.branch_changed(id, branch, cx);
+            tracked.work_directory = work_directory;
+            tracked.checked_out = checked_out;
         }
+        self.sync_lookups(cx);
     }
 
-    fn branch_changed(
-        &mut self,
-        id: EntityId,
-        branch: Option<LocalBranch>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(tracked) = self.repositories.get_mut(&id) else {
-            return;
-        };
-        if tracked.branch == branch {
-            return;
+    /// Starts looking up every branch that is checked out or is the Thread
+    /// Branch of an unarchived Thread, and stops looking up the others.
+    fn sync_lookups(&mut self, cx: &mut Context<Self>) {
+        let mut wanted_branches = HashSet::<LookupKey>::default();
+        let mut wanted_links = HashSet::<PullRequestKey>::default();
+        for (repository_id, tracked) in &self.repositories {
+            if let Some(branch) = &tracked.checked_out {
+                wanted_branches.insert(LookupKey {
+                    repository_id: *repository_id,
+                    branch: branch.clone(),
+                });
+            }
         }
-        let name_changed = tracked.branch.as_ref().map(|branch| &branch.name)
-            != branch.as_ref().map(|branch| &branch.name);
-        if name_changed {
-            tracked.target = None;
-            tracked.poll = None;
-            tracked.status = if branch.is_some() && self.enabled {
-                BranchPullRequest::Loading
-            } else {
-                BranchPullRequest::NotApplicable
+        let mut wanted_link_keys = HashMap::<LookupKey, HashSet<PullRequestKey>>::default();
+        for thread in self.threads.values() {
+            if thread.metadata.archived {
+                continue;
+            }
+            for folder in &thread.folders {
+                match self.folder_lookup(&thread.metadata, folder, cx) {
+                    FolderLookup::Branch(key) => {
+                        if let Some(link) = &folder.link {
+                            wanted_link_keys
+                                .entry(key.clone())
+                                .or_default()
+                                .insert(link.key.clone());
+                        }
+                        wanted_branches.insert(key);
+                    }
+                    FolderLookup::Link(key) => {
+                        wanted_links.insert(key);
+                    }
+                    FolderLookup::None => {}
+                }
+            }
+        }
+
+        let count_before = self.branch_lookups.len() + self.link_lookups.len();
+        self.branch_lookups
+            .retain(|key, _| wanted_branches.contains(key));
+        self.link_lookups.retain(|key, _| wanted_links.contains(key));
+        let mut changed = self.branch_lookups.len() + self.link_lookups.len() != count_before;
+
+        for key in wanted_branches {
+            let Some(branch) = self
+                .repositories
+                .get(&key.repository_id)
+                .and_then(|tracked| tracked.repository.upgrade())
+                .map(|repository| branch_state(repository.read(cx), &key.branch))
+            else {
+                continue;
             };
+            match self.branch_lookups.get_mut(&key) {
+                None => {
+                    self.branch_lookups.insert(
+                        key.clone(),
+                        BranchLookup {
+                            branch,
+                            target: None,
+                            status: if self.enabled {
+                                BranchPullRequest::Loading
+                            } else {
+                                BranchPullRequest::NotApplicable
+                            },
+                            links: HashMap::default(),
+                            checked_links: HashSet::default(),
+                            refresh: None,
+                            poll: None,
+                        },
+                    );
+                    changed = true;
+                    self.start_refresh(key, RefreshReason::BranchChanged, cx);
+                }
+                Some(lookup) if lookup.branch != branch => {
+                    lookup.branch = branch;
+                    self.start_refresh(key, RefreshReason::BranchChanged, cx);
+                }
+                Some(lookup) => {
+                    let has_unread_link = wanted_link_keys.get(&key).is_some_and(|links| {
+                        links
+                            .iter()
+                            .any(|link| !lookup.checked_links.contains(link))
+                    });
+                    if has_unread_link {
+                        self.start_refresh(key, RefreshReason::Requested, cx);
+                    }
+                }
+            }
+        }
+
+        for key in wanted_links {
+            if !self.link_lookups.contains_key(&key) {
+                self.link_lookups.insert(key.clone(), LinkLookup::default());
+                changed = true;
+                self.start_link_refresh(key, RefreshReason::BranchChanged, cx);
+            }
+        }
+
+        if self.link_open_pull_requests(cx) {
+            changed = true;
+        }
+        if changed {
             cx.notify();
         }
-        tracked.branch = branch;
-        self.start_refresh(id, RefreshReason::BranchChanged, cx);
     }
 
-    fn start_refresh(&mut self, id: EntityId, reason: RefreshReason, cx: &mut Context<Self>) {
-        let Some(tracked) = self.repositories.get_mut(&id) else {
+    /// Links the open pull request a search already found to the Thread
+    /// folders on its branch that have no link, such as a new Thread's.
+    fn link_open_pull_requests(&mut self, cx: &App) -> bool {
+        let mut new_links = Vec::new();
+        for (thread_id, thread) in &self.threads {
+            if thread.metadata.archived {
+                continue;
+            }
+            for (index, folder) in thread.folders.iter().enumerate() {
+                if folder.link.is_some() {
+                    continue;
+                }
+                if let FolderLookup::Branch(key) = self.folder_lookup(&thread.metadata, folder, cx)
+                    && let Some(pull_request) = self
+                        .branch_lookups
+                        .get(&key)
+                        .and_then(|lookup| lookup.status.pull_request())
+                        .filter(|pull_request| pull_request.state.is_open())
+                {
+                    new_links.push((*thread_id, index, key, pull_request.clone()));
+                }
+            }
+        }
+
+        let linked_any = !new_links.is_empty();
+        for (thread_id, index, key, pull_request) in new_links {
+            let Some(folder) = self
+                .threads
+                .get_mut(&thread_id)
+                .and_then(|thread| thread.folders.get_mut(index))
+            else {
+                continue;
+            };
+            folder.link = Some(Link {
+                key: pull_request.key.clone(),
+                source: LinkSource::Discovered,
+            });
+            self.db_writes
+                .unbounded_send(DbWrite::SaveFolder(thread_id, folder.clone()))
+                .log_err();
+            if let Some(lookup) = self.branch_lookups.get_mut(&key) {
+                lookup.checked_links.insert(pull_request.key.clone());
+                lookup.links.insert(pull_request.key.clone(), pull_request);
+            }
+        }
+        linked_any
+    }
+
+    /// Where a Thread folder's pull request comes from: the lookup of its
+    /// Thread Branch in the repository open for that folder, else its link alone.
+    fn folder_lookup(
+        &self,
+        metadata: &ThreadMetadata,
+        folder: &ThreadFolder,
+        cx: &App,
+    ) -> FolderLookup {
+        if let Some(repository_id) = self.repository_for_folder(metadata, &folder.path, cx)
+            && let Some(branch) = &folder.thread_branch
+        {
+            return FolderLookup::Branch(LookupKey {
+                repository_id,
+                branch: branch.clone(),
+            });
+        }
+        match &folder.link {
+            Some(link) => FolderLookup::Link(link.key.clone()),
+            None => FolderLookup::None,
+        }
+    }
+
+    /// The open repository that contains a Thread folder, in a project on the
+    /// same machine as the Thread.
+    fn repository_for_folder(
+        &self,
+        metadata: &ThreadMetadata,
+        folder: &Path,
+        cx: &App,
+    ) -> Option<EntityId> {
+        self.repositories
+            .iter()
+            .filter(|(_, tracked)| folder.starts_with(&tracked.work_directory))
+            .filter(|(_, tracked)| {
+                self.git_stores
+                    .get(&tracked.git_store_id)
+                    .and_then(|git_store| git_store.project.upgrade())
+                    .is_some_and(|project| {
+                        metadata.matches_remote_connection(
+                            project.read(cx).remote_connection_options(cx),
+                        )
+                    })
+            })
+            .max_by_key(|(id, tracked)| {
+                (
+                    tracked.work_directory.components().count(),
+                    std::cmp::Reverse(id.as_u64()),
+                )
+            })
+            .map(|(id, _)| *id)
+    }
+
+    fn checked_out_branch(
+        &self,
+        metadata: &ThreadMetadata,
+        folder: &Path,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let repository_id = self.repository_for_folder(metadata, folder, cx)?;
+        let repository = self.repositories.get(&repository_id)?.repository.upgrade()?;
+        let branch = repository.read(cx).branch.as_ref()?;
+        Some(SharedString::from(branch.name().to_string()))
+    }
+
+    /// Follows the Thread metadata store: gives new Threads their Thread
+    /// Branches, updates them when a Thread sends a message, and forgets
+    /// deleted Threads.
+    fn sync_threads(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_metadata) = ThreadMetadataStore::try_global(cx) else {
             return;
         };
-        if reason == RefreshReason::Requested && tracked.refresh.is_some() {
+        let thread_metadata = thread_metadata.read(cx);
+        if !thread_metadata.is_loaded() {
             return;
         }
-        tracked.refresh = Some(cx.spawn(async move |this, cx| {
-            Self::refresh(this.clone(), id, reason, cx).await.log_err();
-            this.update(cx, |this, _| {
-                if let Some(tracked) = this.repositories.get_mut(&id) {
-                    tracked.refresh = None;
+
+        let mut writes = Vec::new();
+        let mut changed = false;
+        match std::mem::replace(&mut self.database_rows, DatabaseRows::Merged) {
+            DatabaseRows::Loading => {
+                self.database_rows = DatabaseRows::Loading;
+                return;
+            }
+            DatabaseRows::Loaded(mut rows) => {
+                for metadata in thread_metadata.entries() {
+                    self.seen_thread_ids.insert(metadata.thread_id);
+                    if let Some(folders) = rows.remove(&metadata.thread_id) {
+                        self.threads.insert(
+                            metadata.thread_id,
+                            TrackedThread {
+                                metadata: metadata.clone(),
+                                folders,
+                            },
+                        );
+                    }
                 }
+                writes.extend(rows.into_keys().map(DbWrite::DeleteThread));
+                changed = true;
+            }
+            DatabaseRows::Merged => {}
+        }
+
+        self.threads.retain(|thread_id, _| {
+            let present = thread_metadata.entry(*thread_id).is_some();
+            if !present {
+                writes.push(DbWrite::DeleteThread(*thread_id));
+                changed = true;
+            }
+            present
+        });
+
+        // Metadata changes often, such as on every streamed update, so only
+        // new and changed Threads are looked at.
+        let changed_entries = thread_metadata
+            .entries()
+            .filter(|metadata| match self.threads.get(&metadata.thread_id) {
+                Some(thread) => thread.metadata != **metadata,
+                None => !self.seen_thread_ids.contains(&metadata.thread_id),
             })
-            .ok();
+            .cloned()
+            .collect::<Vec<_>>();
+
+        for metadata in changed_entries {
+            changed = true;
+            let thread_id = metadata.thread_id;
+            let folder_paths = metadata
+                .folder_paths()
+                .ordered_paths()
+                .cloned()
+                .collect::<Vec<_>>();
+
+            let Some(thread) = self.threads.get(&thread_id) else {
+                self.seen_thread_ids.insert(thread_id);
+                let folders = folder_paths
+                    .into_iter()
+                    .map(|path| ThreadFolder {
+                        thread_branch: self.checked_out_branch(&metadata, &path, cx),
+                        path,
+                        link: None,
+                    })
+                    .collect::<Vec<_>>();
+                writes.extend(
+                    folders
+                        .iter()
+                        .map(|folder| DbWrite::SaveFolder(thread_id, folder.clone())),
+                );
+                self.threads
+                    .insert(thread_id, TrackedThread { metadata, folders });
+                continue;
+            };
+
+            let sent_message = metadata.interacted_at.is_some()
+                && metadata.interacted_at != thread.metadata.interacted_at;
+            let folders_changed = thread.folders.len() != folder_paths.len()
+                || thread
+                    .folders
+                    .iter()
+                    .zip(&folder_paths)
+                    .any(|(folder, path)| folder.path != *path);
+            if !sent_message && !folders_changed {
+                if let Some(thread) = self.threads.get_mut(&thread_id) {
+                    thread.metadata = metadata;
+                }
+                continue;
+            }
+
+            let checked_out = folder_paths
+                .into_iter()
+                .map(|path| {
+                    let branch = self.checked_out_branch(&metadata, &path, cx);
+                    (path, branch)
+                })
+                .collect::<Vec<_>>();
+            let Some(thread) = self.threads.get_mut(&thread_id) else {
+                continue;
+            };
+            let mut folders = Vec::with_capacity(checked_out.len());
+            for (path, branch) in checked_out {
+                let position = thread
+                    .folders
+                    .iter()
+                    .position(|folder| folder.path == path);
+                let mut folder = match position {
+                    Some(position) => thread.folders.remove(position),
+                    None => {
+                        let folder = ThreadFolder {
+                            path,
+                            thread_branch: branch.clone(),
+                            link: None,
+                        };
+                        writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
+                        folder
+                    }
+                };
+                if sent_message
+                    && let Some(branch) = branch
+                    && folder.thread_branch.as_ref() != Some(&branch)
+                {
+                    folder.thread_branch = Some(branch);
+                    if folder
+                        .link
+                        .as_ref()
+                        .is_some_and(|link| link.source != LinkSource::SetByHand)
+                    {
+                        folder.link = None;
+                    }
+                    writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
+                }
+                folders.push(folder);
+            }
+            writes.extend(
+                thread
+                    .folders
+                    .drain(..)
+                    .map(|folder| DbWrite::DeleteFolder(thread_id, folder.path)),
+            );
+            thread.folders = folders;
+            thread.metadata = metadata;
+        }
+
+        for write in writes {
+            self.db_writes.unbounded_send(write).log_err();
+        }
+        if changed {
+            self.sync_lookups(cx);
+            cx.notify();
+        }
+    }
+
+    /// The links of the unarchived Thread folders looked up by `key`, each
+    /// with whether every folder linking it set it by hand.
+    fn links_for(&self, key: &LookupKey, cx: &App) -> HashMap<PullRequestKey, bool> {
+        let mut links = HashMap::<PullRequestKey, bool>::default();
+        for thread in self.threads.values() {
+            if thread.metadata.archived {
+                continue;
+            }
+            for folder in &thread.folders {
+                if let Some(link) = &folder.link
+                    && self.folder_lookup(&thread.metadata, folder, cx)
+                        == FolderLookup::Branch(key.clone())
+                {
+                    let set_by_hand = link.source == LinkSource::SetByHand;
+                    links
+                        .entry(link.key.clone())
+                        .and_modify(|all_by_hand| *all_by_hand &= set_by_hand)
+                        .or_insert(set_by_hand);
+                }
+            }
+        }
+        links
+    }
+
+    fn start_refresh(&mut self, key: LookupKey, reason: RefreshReason, cx: &mut Context<Self>) {
+        let Some(lookup) = self.branch_lookups.get_mut(&key) else {
+            return;
+        };
+        if reason == RefreshReason::Requested && lookup.refresh.is_some() {
+            return;
+        }
+        lookup.refresh = Some(cx.spawn({
+            let key = key.clone();
+            async move |this, cx| {
+                Self::refresh(this.clone(), key.clone(), reason, cx)
+                    .await
+                    .log_err();
+                this.update(cx, |this, _| {
+                    if let Some(lookup) = this.branch_lookups.get_mut(&key) {
+                        lookup.refresh = None;
+                    }
+                })
+                .ok();
+            }
         }));
     }
 
     async fn refresh(
         this: WeakEntity<Self>,
-        id: EntityId,
+        key: LookupKey,
         reason: RefreshReason,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        let Some((client, enabled, repository, branch, remote_urls, previous_target, status)) =
-            this.read_with(cx, |this, _| {
-                let tracked = this.repositories.get(&id)?;
-                Some((
-                    this.client.clone(),
-                    this.enabled,
-                    tracked.repository.upgrade()?,
-                    tracked.branch.clone(),
-                    tracked.remote_urls.clone(),
-                    tracked.target.clone(),
-                    tracked.status.clone(),
-                ))
-            })?
+        let Some(input) = this.read_with(cx, |this, cx| {
+            let tracked = this.repositories.get(&key.repository_id)?;
+            let lookup = this.branch_lookups.get(&key)?;
+            let links = this.links_for(&key, cx);
+            Some(RefreshInput {
+                client: this.client.clone(),
+                enabled: this.enabled,
+                repository: tracked.repository.upgrade()?,
+                branch: lookup.branch.clone(),
+                remote_urls: tracked.remote_urls.clone(),
+                previous_target: lookup.target.clone(),
+                status: lookup.status.clone(),
+                shows_finished_pull_request: lookup
+                    .status
+                    .pull_request()
+                    .into_iter()
+                    .chain(lookup.links.values())
+                    .any(|pull_request| !pull_request.state.is_open()),
+                all_links_read: links
+                    .keys()
+                    .all(|link| lookup.checked_links.contains(link)),
+                links,
+            })
+        })?
         else {
             return Ok(());
         };
+        let RefreshInput {
+            client,
+            enabled,
+            repository,
+            branch,
+            remote_urls,
+            previous_target,
+            status,
+            shows_finished_pull_request,
+            all_links_read,
+            links,
+        } = input;
 
-        let Some(branch) = branch.filter(|_| enabled) else {
-            return Self::finish(&this, id, None, BranchPullRequest::NotApplicable, cx);
-        };
+        if !enabled {
+            return Self::finish(
+                &this,
+                key,
+                None,
+                BranchPullRequest::NotApplicable,
+                HashMap::default(),
+                cx,
+            );
+        }
 
         let remote_urls = match remote_urls.filter(|urls| {
             urls.read_with == (branch.origin_url.clone(), branch.upstream_url.clone())
@@ -388,7 +1104,7 @@ impl PullRequestStore {
             None => {
                 let remote_urls = read_remote_urls(&repository, &branch, cx).await;
                 this.update(cx, |this, _| {
-                    if let Some(tracked) = this.repositories.get_mut(&id) {
+                    if let Some(tracked) = this.repositories.get_mut(&key.repository_id) {
                         tracked.remote_urls = Some(remote_urls.clone());
                     }
                 })?;
@@ -397,39 +1113,57 @@ impl PullRequestStore {
         };
 
         let target = match resolve_target(&repository, &branch, &remote_urls.by_name, cx).await {
-            Resolution::NotApplicable => {
-                return Self::finish(&this, id, None, BranchPullRequest::NotApplicable, cx);
-            }
-            Resolution::Target(target) => target,
+            Resolution::NotApplicable => None,
+            Resolution::Target(target) => Some(target),
         };
 
         if reason == RefreshReason::BranchChanged
+            && all_links_read
             && let Some(previous_target) = &previous_target
+            && let Some(target) = &target
             && previous_target.repository == target.repository
             && previous_target.head == target.head
         {
             // A new commit doesn't change an open pull request or create one,
             // but it may be new work after a merged or closed one.
-            let shows_finished_pull_request = status
-                .pull_request()
-                .is_some_and(|pull_request| !pull_request.state.is_open());
             if previous_target.tip == target.tip || !shows_finished_pull_request {
+                let target = target.clone();
                 this.update(cx, |this, _| {
-                    if let Some(tracked) = this.repositories.get_mut(&id) {
-                        tracked.target = Some(target);
+                    if let Some(lookup) = this.branch_lookups.get_mut(&key) {
+                        lookup.target = Some(target);
                     }
                 })?;
                 return Ok(());
             }
         }
 
+        let read_links = links.keys().cloned().collect::<HashSet<_>>();
+        let link_checks = check_links(&client, links, branch.tip.as_ref(), cx).await;
+        this.update(cx, |this, _| {
+            if let Some(lookup) = this.branch_lookups.get_mut(&key) {
+                lookup.checked_links.extend(read_links);
+            }
+        })?;
+
+        let Some(target) = target else {
+            return Self::finish(
+                &this,
+                key,
+                None,
+                BranchPullRequest::NotApplicable,
+                link_checks,
+                cx,
+            );
+        };
+
         let Some(token) = client.token(&target.repository.host, cx).await else {
             let host = target.repository.host.clone();
             return Self::finish(
                 &this,
-                id,
+                key,
                 Some(target),
                 BranchPullRequest::MissingToken { host },
+                link_checks,
                 cx,
             );
         };
@@ -450,40 +1184,273 @@ impl PullRequestStore {
                 }
             }
         };
-        Self::finish(&this, id, Some(target), status, cx)
+        Self::finish(&this, key, Some(target), status, link_checks, cx)
     }
 
+    /// Stores a branch's lookup, applies the link rules to the Thread
+    /// folders on that branch, and schedules the next poll.
     fn finish(
         this: &WeakEntity<Self>,
-        id: EntityId,
+        key: LookupKey,
         target: Option<LookupTarget>,
         status: BranchPullRequest,
+        link_checks: HashMap<PullRequestKey, LinkCheck>,
         cx: &mut AsyncApp,
     ) -> Result<()> {
         this.update(cx, |this, cx| {
-            let Some(tracked) = this.repositories.get_mut(&id) else {
+            if !this.branch_lookups.contains_key(&key) {
+                return;
+            }
+            let folders_on_branch = this
+                .threads
+                .iter()
+                .filter(|(_, thread)| !thread.metadata.archived)
+                .flat_map(|(thread_id, thread)| {
+                    thread
+                        .folders
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, folder)| {
+                            this.folder_lookup(&thread.metadata, folder, cx)
+                                == FolderLookup::Branch(key.clone())
+                        })
+                        .map(|(index, _)| (*thread_id, index))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+
+            let previous_links = this
+                .branch_lookups
+                .get(&key)
+                .map(|lookup| lookup.links.clone())
+                .unwrap_or_default();
+            let discovered = status
+                .pull_request()
+                .filter(|pull_request| pull_request.state.is_open())
+                .cloned();
+            let mut links = HashMap::<PullRequestKey, PullRequest>::default();
+            let mut writes = Vec::new();
+            for (thread_id, index) in folders_on_branch {
+                let Some(folder) = this
+                    .threads
+                    .get_mut(&thread_id)
+                    .and_then(|thread| thread.folders.get_mut(index))
+                else {
+                    continue;
+                };
+                let mut changed = false;
+                if let Some(link) = &folder.link {
+                    let set_by_hand = link.source == LinkSource::SetByHand;
+                    let keep = match link_checks.get(&link.key) {
+                        Some(LinkCheck::Found {
+                            pull_request,
+                            tip_contained,
+                        }) => {
+                            let keep = pull_request.state.is_open()
+                                || set_by_hand
+                                || *tip_contained != Some(false);
+                            if keep {
+                                links.insert(link.key.clone(), pull_request.clone());
+                            }
+                            keep
+                        }
+                        Some(LinkCheck::Missing) => set_by_hand,
+                        None => {
+                            if let Some(pull_request) = previous_links.get(&link.key) {
+                                links.insert(link.key.clone(), pull_request.clone());
+                            }
+                            true
+                        }
+                    };
+                    if !keep {
+                        folder.link = None;
+                        changed = true;
+                    }
+                }
+                if folder.link.is_none()
+                    && let Some(pull_request) = &discovered
+                {
+                    folder.link = Some(Link {
+                        key: pull_request.key.clone(),
+                        source: LinkSource::Discovered,
+                    });
+                    links.insert(pull_request.key.clone(), pull_request.clone());
+                    changed = true;
+                }
+                if changed {
+                    writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
+                }
+            }
+
+            let Some(lookup) = this.branch_lookups.get_mut(&key) else {
                 return;
             };
             let is_open = status
                 .pull_request()
-                .is_some_and(|pull_request| pull_request.state.is_open());
-            tracked.poll = is_open.then(|| {
+                .into_iter()
+                .chain(links.values())
+                .any(|pull_request| pull_request.state.is_open());
+            lookup.poll = is_open.then(|| {
+                let key = key.clone();
                 cx.spawn(async move |this, cx| {
                     cx.background_executor()
                         .timer(OPEN_PULL_REQUEST_REFRESH_INTERVAL)
                         .await;
                     this.update(cx, |this, cx| {
-                        this.start_refresh(id, RefreshReason::Requested, cx)
+                        this.start_refresh(key, RefreshReason::Requested, cx)
                     })
                     .ok();
                 })
             });
-            tracked.target = target;
-            if tracked.status != status {
-                tracked.status = status;
+            lookup.target = target;
+            lookup.checked_links.extend(links.keys().cloned());
+            let changed = lookup.status != status || lookup.links != links || !writes.is_empty();
+            lookup.status = status;
+            lookup.links = links;
+            for write in writes {
+                this.db_writes.unbounded_send(write).log_err();
+            }
+            if changed {
                 cx.notify();
             }
         })
+    }
+
+    fn start_link_refresh(
+        &mut self,
+        key: PullRequestKey,
+        reason: RefreshReason,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lookup) = self.link_lookups.get_mut(&key) else {
+            return;
+        };
+        if reason == RefreshReason::Requested && lookup.refresh.is_some() {
+            return;
+        }
+        lookup.refresh = Some(cx.spawn({
+            let key = key.clone();
+            async move |this, cx| {
+                let (client, enabled) =
+                    match this.read_with(cx, |this, _| (this.client.clone(), this.enabled)) {
+                        Ok(result) => result,
+                        Err(_) => return,
+                    };
+                let pull_request = if enabled {
+                    match check_links(&client, [(key.clone(), true)].into_iter().collect(), None, cx)
+                        .await
+                        .remove(&key)
+                    {
+                        Some(LinkCheck::Found { pull_request, .. }) => Some(Some(pull_request)),
+                        Some(LinkCheck::Missing) => Some(None),
+                        None => None,
+                    }
+                } else {
+                    Some(None)
+                };
+                this.update(cx, |this, cx| {
+                    let Some(lookup) = this.link_lookups.get_mut(&key) else {
+                        return;
+                    };
+                    lookup.refresh = None;
+                    if let Some(pull_request) = pull_request {
+                        let is_open = pull_request
+                            .as_ref()
+                            .is_some_and(|pull_request| pull_request.state.is_open());
+                        lookup.poll = is_open.then(|| {
+                            let key = key.clone();
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(OPEN_PULL_REQUEST_REFRESH_INTERVAL)
+                                    .await;
+                                this.update(cx, |this, cx| {
+                                    this.start_link_refresh(key, RefreshReason::Requested, cx)
+                                })
+                                .ok();
+                            })
+                        });
+                        if lookup.pull_request != pull_request {
+                            lookup.pull_request = pull_request;
+                            cx.notify();
+                        }
+                    }
+                })
+                .ok();
+            }
+        }));
+    }
+}
+
+/// Reads each linked pull request by number. For a merged or closed one that
+/// some folder didn't set by hand, also checks whether `tip` is part of it.
+/// Links that couldn't be read are left out.
+async fn check_links(
+    client: &Client,
+    links: HashMap<PullRequestKey, bool>,
+    tip: Option<&SharedString>,
+    cx: &AsyncApp,
+) -> HashMap<PullRequestKey, LinkCheck> {
+    let mut checks = HashMap::default();
+    for (key, all_set_by_hand) in links {
+        let Some(token) = client.token(&key.repository.host, cx).await else {
+            continue;
+        };
+        let pull_request = match client.pull_request(&key, &token).await {
+            Ok(Some(pull_request)) => pull_request,
+            Ok(None) => {
+                checks.insert(key, LinkCheck::Missing);
+                continue;
+            }
+            Err(error) => {
+                log::error!(
+                    "failed to read {}/{}#{}: {error:#}",
+                    key.repository.owner,
+                    key.repository.name,
+                    key.number
+                );
+                continue;
+            }
+        };
+        let tip_contained = match tip {
+            Some(tip) if !pull_request.state.is_open() && !all_set_by_hand => client
+                .tip_is_in_pull_request(&pull_request, tip, &token)
+                .await
+                .log_err(),
+            _ => None,
+        };
+        checks.insert(
+            key,
+            LinkCheck::Found {
+                pull_request,
+                tip_contained,
+            },
+        );
+    }
+    checks
+}
+
+/// The state of a branch, checked out or not.
+fn branch_state(snapshot: &RepositorySnapshot, name: &SharedString) -> LocalBranch {
+    if let Some(branch) = local_branch(snapshot)
+        && branch.name == *name
+    {
+        return branch;
+    }
+    let entry = snapshot
+        .branch_list
+        .iter()
+        .find(|branch| !branch.is_remote() && branch.name() == name.as_ref());
+    LocalBranch {
+        name: name.clone(),
+        upstream_ref: entry
+            .and_then(|branch| branch.upstream.as_ref())
+            .map(|upstream| upstream.ref_name.clone()),
+        tip: entry
+            .and_then(|branch| branch.most_recent_commit.as_ref())
+            .map(|commit| commit.sha.clone()),
+        remote_default_branch: snapshot.remote_default_branch.clone(),
+        origin_url: snapshot.remote_origin_url.clone(),
+        upstream_url: snapshot.remote_upstream_url.clone(),
     }
 }
 

@@ -5003,9 +5003,12 @@ dependencies = [
 name = "github"
 version = "0.1.0"
 dependencies = [
+ "agent_ui",
  "anyhow",
+ "chrono",
  "collections",
  "credentials_provider",
+ "db",
  "fs",
  "futures",
  "git",
@@ -12439,6 +12442,7 @@ dependencies = [
  "fs",
  "git",
  "git_ui_core",
+ "github",
  "gpui",
  "http_client",
  "itertools 0.14.0",

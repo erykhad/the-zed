@@ -15,14 +15,18 @@ doctest = false
 [features]
 test-support = [
     "credentials_provider/test-support",
+    "db/test-support",
     "gpui/test-support",
     "http_client/test-support",
 ]
 
 [dependencies]
+agent_ui.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
 collections.workspace = true
 credentials_provider.workspace = true
+db.workspace = true
 futures.workspace = true
 git.workspace = true
 git_hosting_providers.workspace = true
@@ -38,7 +42,9 @@ util.workspace = true
 zed_credentials_provider.workspace = true
 
 [dev-dependencies]
+agent_ui = { workspace = true, features = ["test-support"] }
 credentials_provider = { workspace = true, features = ["test-support"] }
+db = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 git = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
