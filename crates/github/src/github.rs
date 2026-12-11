@@ -31,7 +31,7 @@ actions!(
     [
         /// Saves a GitHub token for a host in the system keychain. Zed uses it
         /// before environment variables and `gh`.
-        SignInWithToken,
+        SignIn,
         /// Deletes the GitHub token saved in Zed for a host.
         SignOut,
     ]

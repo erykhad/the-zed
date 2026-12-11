@@ -102,16 +102,16 @@ pub(crate) fn render_missing_token_line(is_remote_project: bool, cx: &App) -> An
             h_flex()
                 .gap_1()
                 .child(
-                    Button::new("github-sign-in-with-token", "Sign In With Token")
+                    Button::new("github-sign-in", "Sign In")
                         .size(ButtonSize::Compact)
                         .style(ButtonStyle::Outlined)
                         .label_size(LabelSize::Small)
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(github::SignInWithToken.boxed_clone(), cx)
+                            window.dispatch_action(github::SignIn.boxed_clone(), cx)
                         }),
                 )
                 .child(
-                    Button::new("github-connect-docs", "Use gh or an Env Var")
+                    Button::new("github-connect-docs", "Use an Env Var or gh")
                         .size(ButtonSize::Compact)
                         .label_size(LabelSize::Small)
                         .end_icon(
@@ -120,7 +120,7 @@ pub(crate) fn render_missing_token_line(is_remote_project: bool, cx: &App) -> An
                                 .color(Color::Muted),
                         )
                         .tooltip(Tooltip::text(
-                            "How to sign in with the GitHub CLI or an environment variable",
+                            "How to connect with an environment variable or the GitHub CLI",
                         ))
                         .on_click(|_, _, cx| cx.open_url(&connect_docs_url())),
                 ),
