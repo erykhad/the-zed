@@ -185,6 +185,8 @@ enum RefreshReason {
     Requested,
     /// A push from Zed. Replaces a running lookup, which may predate the push.
     Pushed,
+    /// A token was saved or deleted. Replaces a running lookup, which may use the old token.
+    TokenChanged,
 }
 
 enum Resolution {
@@ -438,6 +440,78 @@ impl PullRequestStore {
         let link_keys = self.link_lookups.keys().cloned().collect::<Vec<_>>();
         for key in link_keys {
             self.start_link_refresh(key, reason, cx);
+        }
+    }
+
+    /// The GitHub host of the repository's push remote, once the store has
+    /// resolved it.
+    pub fn github_host(&self, repository: &Entity<Repository>) -> Option<SharedString> {
+        let key = LookupKey {
+            repository_id: repository.entity_id(),
+            branch: self
+                .repositories
+                .get(&repository.entity_id())?
+                .checked_out
+                .clone()?,
+        };
+        let target = self.branch_lookups.get(&key)?.target.as_ref()?;
+        Some(target.repository.host.clone())
+    }
+
+    /// Saves `token` for `host` in the keychain, where it takes precedence
+    /// over environment variables and `gh`, and looks up again every pull
+    /// request on that host. Fails when the keychain can't be written, such
+    /// as on Linux without a Secret Service keyring.
+    pub fn sign_in(&mut self, host: &str, token: &str, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let host = match crate::client::parse_host(host) {
+            Ok(host) => host,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let token = token.to_string();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            client.save_token(&host, &token, cx).await?;
+            this.update(cx, |this, cx| this.token_changed(&host, cx))
+        })
+    }
+
+    /// Deletes the token saved for `host`, so lookups fall back to
+    /// environment variables and `gh`.
+    pub fn sign_out(&mut self, host: &str, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let host = match crate::client::parse_host(host) {
+            Ok(host) => host,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            client.delete_token(&host, cx).await?;
+            this.update(cx, |this, cx| this.token_changed(&host, cx))
+        })
+    }
+
+    fn token_changed(&mut self, host: &SharedString, cx: &mut Context<Self>) {
+        let branch_keys = self
+            .branch_lookups
+            .iter()
+            .filter(|(_, lookup)| {
+                lookup
+                    .target
+                    .as_ref()
+                    .is_none_or(|target| target.repository.host == *host)
+            })
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in branch_keys {
+            self.start_refresh(key, RefreshReason::TokenChanged, cx);
+        }
+        let link_keys = self
+            .link_lookups
+            .keys()
+            .filter(|key| key.repository.host == *host)
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in link_keys {
+            self.start_link_refresh(key, RefreshReason::TokenChanged, cx);
         }
     }
 

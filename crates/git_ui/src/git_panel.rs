@@ -12,7 +12,7 @@ use crate::commit_tooltip::{CommitAvatar, CommitTooltip};
 use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{Diff, ProjectDiff};
-use crate::pull_request_badge::render_pull_request_badge;
+use crate::pull_request_badge::{render_missing_token_line, render_pull_request_badge};
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::solo_diff_view::SoloDiffView;
 use crate::staged_diff::StagedDiff;
@@ -47,7 +47,7 @@ use git::{
     StashAll, StashApply, StashPop, StashStaged, StashTracked, ToggleCommitEditor,
     ToggleFillCommitEditor, TrashUntrackedFiles, UnstageAll, ViewFile, parse_git_remote_url,
 };
-use github::PullRequestStore;
+use github::{BranchPullRequest, PullRequestStore};
 use gpui::{
     AbsoluteLength, Action, Anchor, AnyElement, AsyncWindowContext, ClickEvent, ClipboardItem,
     DismissEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, MouseButton,
@@ -6717,9 +6717,20 @@ impl GitPanel {
                 }))
         };
 
+        let missing_github_token = PullRequestStore::global(cx).is_some_and(|store| {
+            matches!(
+                store.read(cx).branch_pull_request(&active_repository),
+                BranchPullRequest::MissingToken { .. }
+            )
+        });
+        let is_remote_project = self.project.read(cx).is_via_remote_server();
+
         let footer = v_flex()
             .when(self.commit_editor_layout.is_expanded(), |this| {
                 this.flex_1().min_h_0()
+            })
+            .when(missing_github_token, |this| {
+                this.child(render_missing_token_line(is_remote_project, cx))
             })
             .child(PanelRepoFooter::new(
                 display_name,

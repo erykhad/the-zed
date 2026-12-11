@@ -52,6 +52,7 @@ mod git_panel_settings;
 pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
+mod github_token_modal;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
@@ -161,6 +162,23 @@ pub fn init(cx: &mut App) {
                 );
             },
         );
+
+        workspace.register_action(|workspace, _: &github::SignInWithToken, window, cx| {
+            github_token_modal::GitHubTokenModal::toggle(
+                workspace,
+                github_token_modal::GitHubTokenAction::SignIn,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &github::SignOut, window, cx| {
+            github_token_modal::GitHubTokenModal::toggle(
+                workspace,
+                github_token_modal::GitHubTokenAction::SignOut,
+                window,
+                cx,
+            );
+        });
 
         let project = workspace.project().read(cx);
         if project.is_read_only(cx) {
