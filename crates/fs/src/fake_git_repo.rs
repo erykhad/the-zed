@@ -74,6 +74,8 @@ pub struct FakeGitRepositoryState {
     pub branch_upstreams: HashMap<String, git::repository::Upstream>,
     /// List of remotes, keys are names and values are URLs
     pub remotes: HashMap<String, String>,
+    /// The remote each branch pushes to (`<branch>@{push}`), keyed by branch name.
+    pub push_remotes: HashMap<String, String>,
     pub simulated_index_write_error_message: Option<String>,
     pub simulated_graph_error: Option<String>,
     pub access: GitAccess,
@@ -117,6 +119,7 @@ impl FakeGitRepositoryState {
             merge_base_contents: Default::default(),
             oids: Default::default(),
             remotes: HashMap::default(),
+            push_remotes: HashMap::default(),
             graph_commits: Vec::new(),
             commit_data: Default::default(),
             commit_history: Vec::new(),
@@ -1399,8 +1402,12 @@ impl GitRepository for FakeGitRepository {
         })
     }
 
-    fn get_push_remote(&self, _branch: String) -> BoxFuture<'_, Result<Option<Remote>>> {
-        unimplemented!()
+    fn get_push_remote(&self, branch: String) -> BoxFuture<'_, Result<Option<Remote>>> {
+        self.with_state_async(false, move |state| {
+            Ok(state.push_remotes.get(&branch).map(|name| Remote {
+                name: name.clone().into(),
+            }))
+        })
     }
 
     fn get_branch_remote(&self, _branch: String) -> BoxFuture<'_, Result<Option<Remote>>> {

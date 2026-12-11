@@ -1,0 +1,631 @@
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use collections::HashMap;
+use futures::{AsyncReadExt as _, FutureExt as _};
+use gpui::{AsyncApp, BackgroundExecutor, SharedString};
+use http_client::{AsyncBody, Method, Request, StatusCode, http::HeaderMap};
+use parking_lot::Mutex;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::GitHubDependencies;
+use crate::pull_request::{
+    ChecksStatus, GitHubRepository, Mergeability, PullRequest, PullRequestKey, PullRequestState,
+    ReviewDecision,
+};
+
+const GH_TIMEOUT: Duration = Duration::from_secs(10);
+const GH_TOKEN_CACHE_DURATION: Duration = Duration::from_secs(5 * 60);
+const DEFAULT_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
+const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// The keychain entry a token for `host` is saved under.
+pub fn token_credentials_url(host: &str) -> String {
+    format!("https://{host}/zed-github-token")
+}
+
+/// Hosts that share the github.com identity, so `GH_TOKEN` and `GITHUB_TOKEN`
+/// apply to them. Every other GitHub host gets the enterprise variables only,
+/// so a github.com token never goes to a host taken from a remote URL.
+fn uses_github_com_env_tokens(host: &str) -> bool {
+    host == "github.com" || host.ends_with(".ghe.com")
+}
+
+fn graphql_url(host: &str) -> String {
+    if uses_github_com_env_tokens(host) {
+        format!("https://api.{host}/graphql")
+    } else {
+        format!("https://{host}/api/graphql")
+    }
+}
+
+fn rest_url(host: &str, path: &str) -> String {
+    if uses_github_com_env_tokens(host) {
+        format!("https://api.{host}/{path}")
+    } else {
+        format!("https://{host}/api/v3/{path}")
+    }
+}
+
+/// Talks to GitHub's API with a token found on this computer. Shared by every
+/// lookup, so rate limits and caches apply across repositories.
+pub(crate) struct Client {
+    dependencies: GitHubDependencies,
+    executor: BackgroundExecutor,
+    state: Mutex<ClientState>,
+}
+
+#[derive(Default)]
+struct ClientState {
+    rate_limited_until: HashMap<SharedString, Instant>,
+    saved_tokens: HashMap<SharedString, Option<String>>,
+    gh_tokens: HashMap<SharedString, (Instant, Option<String>)>,
+    tip_in_pull_request: HashMap<(PullRequestKey, SharedString), bool>,
+}
+
+/// The pull requests whose head branch has a given name, in the push
+/// remote's repository and in its fork parent.
+pub(crate) struct BranchSearch {
+    pub default_branch: Option<SharedString>,
+    pub own: Vec<PullRequest>,
+    pub parent: Vec<PullRequest>,
+}
+
+impl Client {
+    pub fn new(dependencies: GitHubDependencies, executor: BackgroundExecutor) -> Self {
+        Self {
+            dependencies,
+            executor,
+            state: Mutex::default(),
+        }
+    }
+
+    /// Finds a token for `host`: a token saved in the keychain, then the
+    /// environment variables for that kind of host, then `gh auth token`.
+    pub async fn token(&self, host: &SharedString, cx: &AsyncApp) -> Option<String> {
+        if let Some(token) = self.saved_token(host, cx).await {
+            return Some(token);
+        }
+
+        let env_var_names: &[&str] = if uses_github_com_env_tokens(host) {
+            &["GH_TOKEN", "GITHUB_TOKEN"]
+        } else {
+            &["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]
+        };
+        for name in env_var_names {
+            if let Some(token) = (self.dependencies.env_var)(name).and_then(non_empty) {
+                return Some(token);
+            }
+        }
+
+        self.gh_token(host).await
+    }
+
+    async fn saved_token(&self, host: &SharedString, cx: &AsyncApp) -> Option<String> {
+        if let Some(token) = self.state.lock().saved_tokens.get(host) {
+            return token.clone();
+        }
+        let token = match self
+            .dependencies
+            .credentials_provider
+            .read_credentials(&token_credentials_url(host), cx)
+            .await
+        {
+            Ok(credentials) => credentials
+                .and_then(|(_, token)| String::from_utf8(token).ok())
+                .and_then(non_empty),
+            Err(error) => {
+                log::warn!("failed to read the saved GitHub token for {host}: {error:#}");
+                None
+            }
+        };
+        self.state
+            .lock()
+            .saved_tokens
+            .insert(host.clone(), token.clone());
+        token
+    }
+
+    async fn gh_token(&self, host: &SharedString) -> Option<String> {
+        let now = self.executor.now();
+        if let Some((fetched_at, token)) = self.state.lock().gh_tokens.get(host)
+            && now.duration_since(*fetched_at) < GH_TOKEN_CACHE_DURATION
+        {
+            return token.clone();
+        }
+
+        let token = futures::select_biased! {
+            token = self.dependencies.gh.auth_token(host).fuse() => match token {
+                Ok(token) => token.and_then(non_empty),
+                Err(error) => {
+                    log::warn!("`gh auth token --hostname {host}` failed: {error:#}");
+                    None
+                }
+            },
+            _ = self.executor.timer(GH_TIMEOUT).fuse() => {
+                log::warn!("`gh auth token --hostname {host}` timed out");
+                None
+            }
+        };
+        self.state
+            .lock()
+            .gh_tokens
+            .insert(host.clone(), (self.executor.now(), token.clone()));
+        token
+    }
+
+    /// Searches the repository, and its fork parent, for pull requests from
+    /// the branch `head`, newest first.
+    pub async fn search_branch(
+        &self,
+        repository: &GitHubRepository,
+        head: &str,
+        token: &str,
+    ) -> Result<BranchSearch> {
+        let data: BranchPullRequestsData = self
+            .graphql(
+                &repository.host,
+                token,
+                BRANCH_PULL_REQUESTS_QUERY,
+                json!({
+                    "owner": repository.owner,
+                    "name": repository.name,
+                    "head": head,
+                }),
+            )
+            .await?;
+        let Some(node) = data.repository else {
+            return Ok(BranchSearch {
+                default_branch: None,
+                own: Vec::new(),
+                parent: Vec::new(),
+            });
+        };
+        let own = pull_requests_from(node.pull_requests, repository);
+        let parent = match node.parent {
+            Some(parent) => {
+                let parent_repository =
+                    GitHubRepository::new(repository.host.clone(), parent.owner.login, parent.name);
+                pull_requests_from(parent.pull_requests, &parent_repository)
+            }
+            None => Vec::new(),
+        };
+        Ok(BranchSearch {
+            default_branch: node.default_branch_ref.map(|branch| branch.name.into()),
+            own,
+            parent,
+        })
+    }
+
+    /// Whether `tip` is the pull request's head or one of its ancestors, so the
+    /// branch has no work the pull request lacks. Compared in the head
+    /// repository; a commit GitHub doesn't know counts as new work.
+    pub async fn tip_is_in_pull_request(
+        &self,
+        pull_request: &PullRequest,
+        tip: &SharedString,
+        token: &str,
+    ) -> Result<bool> {
+        if pull_request.head_sha == *tip {
+            return Ok(true);
+        }
+        let cache_key = (pull_request.key.clone(), tip.clone());
+        if let Some(contained) = self.state.lock().tip_in_pull_request.get(&cache_key) {
+            return Ok(*contained);
+        }
+        let head_repository = pull_request
+            .head_repository
+            .as_ref()
+            .unwrap_or(&pull_request.key.repository);
+        let path = format!(
+            "repos/{}/{}/compare/{}...{}?per_page=1",
+            head_repository.owner, head_repository.name, pull_request.head_sha, tip
+        );
+        let response = self
+            .send(&head_repository.host, token, Method::GET, &path, None)
+            .await?;
+        let contained = match response.status {
+            StatusCode::NOT_FOUND => false,
+            status if status.is_success() => {
+                let comparison: Comparison = serde_json::from_slice(&response.body)
+                    .context("failed to parse GitHub's comparison")?;
+                matches!(comparison.status.as_str(), "identical" | "behind")
+            }
+            status => bail!("GitHub compare failed with {status}"),
+        };
+        self.state
+            .lock()
+            .tip_in_pull_request
+            .insert(cache_key, contained);
+        Ok(contained)
+    }
+
+    async fn graphql<T: for<'de> Deserialize<'de>>(
+        &self,
+        host: &SharedString,
+        token: &str,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<T> {
+        let body = serde_json::to_vec(&json!({ "query": query, "variables": variables }))?;
+        let response = self
+            .send(host, token, Method::POST, "graphql", Some(body))
+            .await?;
+        if !response.status.is_success() {
+            bail!(
+                "GitHub request to {host} failed with {}: {}",
+                response.status,
+                String::from_utf8_lossy(&response.body)
+            );
+        }
+        let response: GraphQlResponse<T> = serde_json::from_slice(&response.body)
+            .with_context(|| format!("failed to parse GitHub's response from {host}"))?;
+        match response.data {
+            Some(data) => Ok(data),
+            None => Err(anyhow!(
+                "GitHub request to {host} failed: {}",
+                response
+                    .errors
+                    .iter()
+                    .map(|error| error.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )),
+        }
+    }
+
+    /// Sends a request, first waiting out any rate limit GitHub reported for
+    /// the host, and retrying when the response itself is rate limited.
+    async fn send(
+        &self,
+        host: &SharedString,
+        token: &str,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<RawResponse> {
+        let url = if path == "graphql" {
+            graphql_url(host)
+        } else {
+            rest_url(host, path)
+        };
+        loop {
+            let rate_limited_until = self.state.lock().rate_limited_until.get(host).copied();
+            if let Some(until) = rate_limited_until {
+                let now = self.executor.now();
+                if until > now {
+                    self.executor.timer(until - now).await;
+                }
+            }
+
+            let request = Request::builder()
+                .method(method.clone())
+                .uri(&url)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("Content-Type", "application/json")
+                .body(match &body {
+                    Some(body) => AsyncBody::from(body.clone()),
+                    None => AsyncBody::empty(),
+                })?;
+            let mut response = self.dependencies.http_client.send(request).await?;
+            let mut response_body = Vec::new();
+            response
+                .body_mut()
+                .read_to_end(&mut response_body)
+                .await
+                .context("failed to read GitHub's response")?;
+            let response = RawResponse {
+                status: response.status(),
+                headers: response.headers().clone(),
+                body: response_body,
+            };
+
+            if response.status == StatusCode::UNAUTHORIZED {
+                bail!("GitHub rejected the token for {host}");
+            }
+            if let Some(wait) = rate_limit_wait(&response) {
+                log::info!("GitHub rate limit reached for {host}, waiting {wait:?}");
+                let until = self.executor.now() + wait;
+                self.state
+                    .lock()
+                    .rate_limited_until
+                    .insert(host.clone(), until);
+                continue;
+            }
+            return Ok(response);
+        }
+    }
+}
+
+struct RawResponse {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+/// How long GitHub asks to wait, when the response says a rate limit was hit.
+fn rate_limit_wait(response: &RawResponse) -> Option<Duration> {
+    let header = |name: &str| {
+        response
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+    };
+    let remaining_is_zero = header("x-ratelimit-remaining") == Some("0");
+    let rate_limited = match response.status {
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => {
+            remaining_is_zero || header("retry-after").is_some()
+        }
+        status if status.is_success() => {
+            serde_json::from_slice::<GraphQlResponse<serde_json::Value>>(&response.body).is_ok_and(
+                |response| {
+                    response
+                        .errors
+                        .iter()
+                        .any(|error| error.kind.as_deref() == Some("RATE_LIMITED"))
+                },
+            )
+        }
+        _ => false,
+    };
+    if !rate_limited {
+        return None;
+    }
+
+    let wait =
+        if let Some(seconds) = header("retry-after").and_then(|value| value.parse::<u64>().ok()) {
+            Duration::from_secs(seconds)
+        } else if let Some(reset) =
+            header("x-ratelimit-reset").and_then(|value| value.parse::<u64>().ok())
+        {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            Duration::from_secs(u64::saturating_sub(reset, now))
+        } else {
+            DEFAULT_RATE_LIMIT_WAIT
+        };
+    Some(wait.clamp(Duration::from_secs(1), MAX_RATE_LIMIT_WAIT))
+}
+
+fn non_empty(token: String) -> Option<String> {
+    let token = token.trim();
+    (!token.is_empty()).then(|| token.to_string())
+}
+
+fn pull_requests_from(
+    connection: PullRequestConnection,
+    repository: &GitHubRepository,
+) -> Vec<PullRequest> {
+    connection
+        .nodes
+        .into_iter()
+        .flatten()
+        .map(|node| node.into_pull_request(repository))
+        .collect()
+}
+
+const BRANCH_PULL_REQUESTS_QUERY: &str = "
+query BranchPullRequests($owner: String!, $name: String!, $head: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequests(headRefName: $head, first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { ...PullRequestFields }
+    }
+    parent {
+      name
+      owner { login }
+      pullRequests(headRefName: $head, first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+        nodes { ...PullRequestFields }
+      }
+    }
+  }
+}
+
+fragment PullRequestFields on PullRequest {
+  number
+  title
+  url
+  state
+  isDraft
+  headRefName
+  headRefOid
+  headRepository { name owner { login } }
+  reviewDecision
+  mergeable
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+}
+";
+
+#[derive(Deserialize)]
+struct GraphQlResponse<T> {
+    data: Option<T>,
+    #[serde(default)]
+    errors: Vec<GraphQlError>,
+}
+
+#[derive(Deserialize)]
+struct GraphQlError {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct BranchPullRequestsData {
+    repository: Option<RepositoryNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RepositoryNode {
+    default_branch_ref: Option<RefNode>,
+    pull_requests: PullRequestConnection,
+    parent: Option<ParentNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ParentNode {
+    name: String,
+    owner: OwnerNode,
+    pull_requests: PullRequestConnection,
+}
+
+#[derive(Deserialize)]
+struct RefNode {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct OwnerNode {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct RepositoryRefNode {
+    name: String,
+    owner: OwnerNode,
+}
+
+#[derive(Deserialize)]
+struct PullRequestConnection {
+    nodes: Vec<Option<PullRequestNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequestNode {
+    number: u64,
+    title: String,
+    url: String,
+    state: PullRequestStateNode,
+    is_draft: bool,
+    head_ref_name: String,
+    head_ref_oid: String,
+    head_repository: Option<RepositoryRefNode>,
+    review_decision: Option<ReviewDecisionNode>,
+    mergeable: MergeableNode,
+    commits: CommitConnection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum PullRequestStateNode {
+    Open,
+    Closed,
+    Merged,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ReviewDecisionNode {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum MergeableNode {
+    Mergeable,
+    Conflicting,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Deserialize)]
+struct CommitConnection {
+    nodes: Vec<Option<CommitNode>>,
+}
+
+#[derive(Deserialize)]
+struct CommitNode {
+    commit: CommitFields,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommitFields {
+    status_check_rollup: Option<StatusCheckRollup>,
+}
+
+#[derive(Deserialize)]
+struct StatusCheckRollup {
+    state: StatusStateNode,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum StatusStateNode {
+    Success,
+    Failure,
+    Error,
+    Pending,
+    Expected,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Deserialize)]
+struct Comparison {
+    status: String,
+}
+
+impl PullRequestNode {
+    fn into_pull_request(self, repository: &GitHubRepository) -> PullRequest {
+        let state = match self.state {
+            PullRequestStateNode::Open if self.is_draft => PullRequestState::Draft,
+            PullRequestStateNode::Open => PullRequestState::Open,
+            PullRequestStateNode::Closed => PullRequestState::Closed,
+            PullRequestStateNode::Merged => PullRequestState::Merged,
+        };
+        let checks = self
+            .commits
+            .nodes
+            .into_iter()
+            .flatten()
+            .next()
+            .and_then(|node| node.commit.status_check_rollup)
+            .and_then(|rollup| match rollup.state {
+                StatusStateNode::Success => Some(ChecksStatus::Passing),
+                StatusStateNode::Failure | StatusStateNode::Error => Some(ChecksStatus::Failing),
+                StatusStateNode::Pending | StatusStateNode::Expected => Some(ChecksStatus::Pending),
+                StatusStateNode::Unknown => None,
+            });
+        PullRequest {
+            key: PullRequestKey {
+                repository: repository.clone(),
+                number: self.number,
+            },
+            title: self.title.into(),
+            url: self.url.into(),
+            state,
+            checks,
+            review_decision: self.review_decision.and_then(|decision| match decision {
+                ReviewDecisionNode::Approved => Some(ReviewDecision::Approved),
+                ReviewDecisionNode::ChangesRequested => Some(ReviewDecision::ChangesRequested),
+                ReviewDecisionNode::ReviewRequired => Some(ReviewDecision::ReviewRequired),
+                ReviewDecisionNode::Unknown => None,
+            }),
+            mergeability: match self.mergeable {
+                MergeableNode::Mergeable => Mergeability::Mergeable,
+                MergeableNode::Conflicting => Mergeability::Conflicting,
+                MergeableNode::Unknown => Mergeability::Unknown,
+            },
+            head_ref_name: self.head_ref_name.into(),
+            head_sha: self.head_ref_oid.into(),
+            head_repository: self.head_repository.map(|head| {
+                GitHubRepository::new(repository.host.clone(), head.owner.login, head.name)
+            }),
+        }
+    }
+}

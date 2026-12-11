@@ -700,6 +700,11 @@ pub struct GitSettings {
     pub worktree_directory: Option<String>,
     /// Settings for automatically fetching the default branch's remote and the current branch's upstream remote.
     pub auto_fetch: Option<AutoFetchSettingsContent>,
+    /// Whether to look up GitHub pull requests for branches and show their badges.
+    /// When off, Zed makes no GitHub requests.
+    ///
+    /// Default: true
+    pub github_integration: Option<bool>,
 }
 
 #[with_fallible_options]

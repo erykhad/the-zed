@@ -1,0 +1,477 @@
+//! Fakes for everything the GitHub integration reads from outside Zed: the
+//! GitHub API, `gh`, environment variables and the keychain.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use anyhow::Result;
+use collections::HashMap;
+use credentials_provider::test_support::FakeCredentialsProvider;
+use futures::{AsyncReadExt as _, FutureExt as _, future::BoxFuture};
+use http_client::{AsyncBody, FakeHttpClient, HttpClient, Request, Response, Url};
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+
+use crate::{GhCli, GitHubDependencies, token_credentials_url};
+
+/// Every external dependency, faked. Nothing is set up: no token, no
+/// repositories on GitHub.
+pub struct FakeGitHubDependencies {
+    pub github: FakeGitHub,
+    pub gh: Arc<FakeGh>,
+    pub env: FakeEnvironment,
+    pub credentials: Arc<FakeCredentialsProvider>,
+}
+
+impl FakeGitHubDependencies {
+    pub fn new() -> Self {
+        Self {
+            github: FakeGitHub::new(),
+            gh: Arc::new(FakeGh::default()),
+            env: FakeEnvironment::default(),
+            credentials: Arc::new(FakeCredentialsProvider::default()),
+        }
+    }
+
+    pub fn dependencies(&self) -> GitHubDependencies {
+        self.dependencies_with_http_client(self.github.http_client())
+    }
+
+    pub fn dependencies_with_http_client(
+        &self,
+        http_client: Arc<dyn HttpClient>,
+    ) -> GitHubDependencies {
+        GitHubDependencies {
+            http_client,
+            credentials_provider: self.credentials.clone(),
+            env_var: self.env.env_var(),
+            gh: self.gh.clone(),
+        }
+    }
+
+    /// Saves a token in the fake keychain, as signing in from Zed does.
+    pub fn save_token(&self, host: &str, token: &str) {
+        self.credentials
+            .state
+            .lock()
+            .keys
+            .insert(token_credentials_url(host), token.as_bytes().to_vec());
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct FakeEnvironment(Arc<Mutex<HashMap<String, String>>>);
+
+impl FakeEnvironment {
+    pub fn set(&self, name: &str, value: &str) {
+        self.0.lock().insert(name.to_string(), value.to_string());
+    }
+
+    pub fn remove(&self, name: &str) {
+        self.0.lock().remove(name);
+    }
+
+    fn env_var(&self) -> Arc<dyn Fn(&str) -> Option<String> + Send + Sync> {
+        let variables = self.0.clone();
+        Arc::new(move |name| variables.lock().get(name).cloned())
+    }
+}
+
+#[derive(Default)]
+pub struct FakeGh {
+    state: Mutex<FakeGhState>,
+}
+
+#[derive(Default)]
+struct FakeGhState {
+    tokens: HashMap<String, String>,
+    hangs: bool,
+    calls: Vec<String>,
+}
+
+impl FakeGh {
+    /// Signs `gh` in to `host`.
+    pub fn set_token(&self, host: &str, token: &str) {
+        self.state
+            .lock()
+            .tokens
+            .insert(host.to_string(), token.to_string());
+    }
+
+    /// Makes every `gh auth token` call hang.
+    pub fn hang(&self) {
+        self.state.lock().hangs = true;
+    }
+
+    /// The hosts `gh auth token --hostname` ran for, in order.
+    pub fn calls(&self) -> Vec<String> {
+        self.state.lock().calls.clone()
+    }
+}
+
+impl GhCli for FakeGh {
+    fn auth_token(&self, host: &str) -> BoxFuture<'static, Result<Option<String>>> {
+        let mut state = self.state.lock();
+        state.calls.push(host.to_string());
+        if state.hangs {
+            return futures::future::pending().boxed();
+        }
+        futures::future::ready(Ok(state.tokens.get(host).cloned())).boxed()
+    }
+}
+
+/// A request the fake GitHub API received.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FakeRequest {
+    pub method: String,
+    pub url: String,
+    pub authorization: Option<String>,
+    /// The GraphQL variables, for GraphQL requests.
+    pub variables: Option<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FakeRepository {
+    pub default_branch: String,
+    /// The `(owner, name)` of the repository this one is a fork of.
+    pub parent: Option<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FakePullRequest {
+    pub number: u64,
+    pub title: String,
+    /// `OPEN`, `CLOSED` or `MERGED`.
+    pub state: &'static str,
+    pub is_draft: bool,
+    pub head_owner: String,
+    pub head_repository: String,
+    pub head_ref_name: String,
+    pub head_sha: String,
+    /// `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or `None`.
+    pub review_decision: Option<&'static str>,
+    /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN`.
+    pub mergeable: &'static str,
+    /// The check rollup state, such as `SUCCESS`, `FAILURE` or `PENDING`.
+    pub checks: Option<&'static str>,
+}
+
+impl FakePullRequest {
+    /// An open pull request from `head_owner/head_repository:head_ref_name`.
+    pub fn open(
+        number: u64,
+        head_owner: &str,
+        head_repository: &str,
+        head_ref_name: &str,
+        head_sha: &str,
+    ) -> Self {
+        Self {
+            number,
+            title: format!("Pull request {number}"),
+            state: "OPEN",
+            is_draft: false,
+            head_owner: head_owner.to_string(),
+            head_repository: head_repository.to_string(),
+            head_ref_name: head_ref_name.to_string(),
+            head_sha: head_sha.to_string(),
+            review_decision: None,
+            mergeable: "MERGEABLE",
+            checks: None,
+        }
+    }
+
+    pub fn with_state(mut self, state: &'static str) -> Self {
+        self.state = state;
+        self
+    }
+}
+
+#[derive(Default)]
+struct FakeGitHubState {
+    repositories: HashMap<(String, String, String), FakeRepository>,
+    /// Pull requests by the `(host, owner, name)` of their base repository.
+    pull_requests: HashMap<(String, String, String), Vec<FakePullRequest>>,
+    comparisons: HashMap<(String, String, String, String, String), String>,
+    rate_limits: VecDeque<u64>,
+    requests: Vec<FakeRequest>,
+}
+
+/// An in-memory GitHub API for the queries the integration sends.
+#[derive(Clone, Default)]
+pub struct FakeGitHub {
+    state: Arc<Mutex<FakeGitHubState>>,
+}
+
+fn repository_key(host: &str, owner: &str, name: &str) -> (String, String, String) {
+    (
+        host.to_lowercase(),
+        owner.to_lowercase(),
+        name.to_lowercase(),
+    )
+}
+
+impl FakeGitHub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn http_client(&self) -> Arc<dyn HttpClient> {
+        let state = self.state.clone();
+        FakeHttpClient::create(move |request| {
+            let state = state.clone();
+            async move { handle_request(&state, request).await }
+        })
+    }
+
+    pub fn add_repository(&self, host: &str, owner: &str, name: &str, repository: FakeRepository) {
+        self.state
+            .lock()
+            .repositories
+            .insert(repository_key(host, owner, name), repository);
+    }
+
+    /// Adds a pull request into `owner/name`. Later ones count as newer.
+    pub fn add_pull_request(
+        &self,
+        host: &str,
+        owner: &str,
+        name: &str,
+        pull_request: FakePullRequest,
+    ) {
+        self.state
+            .lock()
+            .pull_requests
+            .entry(repository_key(host, owner, name))
+            .or_default()
+            .push(pull_request);
+    }
+
+    /// Changes a pull request's state, such as to `MERGED`.
+    pub fn set_pull_request_state(
+        &self,
+        host: &str,
+        owner: &str,
+        name: &str,
+        number: u64,
+        state: &'static str,
+    ) {
+        if let Some(pull_request) = self
+            .state
+            .lock()
+            .pull_requests
+            .get_mut(&repository_key(host, owner, name))
+            .and_then(|pull_requests| {
+                pull_requests
+                    .iter_mut()
+                    .find(|pull_request| pull_request.number == number)
+            })
+        {
+            pull_request.state = state;
+        }
+    }
+
+    /// Sets the `status` (`identical`, `behind`, `ahead` or `diverged`) that
+    /// comparing `base...head` in `owner/name` returns. Unset comparisons are 404s.
+    pub fn set_comparison(
+        &self,
+        host: &str,
+        owner: &str,
+        name: &str,
+        base: &str,
+        head: &str,
+        status: &str,
+    ) {
+        let (host, owner, name) = repository_key(host, owner, name);
+        self.state.lock().comparisons.insert(
+            (host, owner, name, base.to_string(), head.to_string()),
+            status.to_string(),
+        );
+    }
+
+    /// Makes the next request fail with a rate limit that asks to retry after `seconds`.
+    pub fn rate_limit_next_request(&self, seconds: u64) {
+        self.state.lock().rate_limits.push_back(seconds);
+    }
+
+    pub fn requests(&self) -> Vec<FakeRequest> {
+        self.state.lock().requests.clone()
+    }
+
+    pub fn take_requests(&self) -> Vec<FakeRequest> {
+        std::mem::take(&mut self.state.lock().requests)
+    }
+}
+
+async fn handle_request(
+    state: &Arc<Mutex<FakeGitHubState>>,
+    request: Request<AsyncBody>,
+) -> Result<Response<AsyncBody>> {
+    let method = request.method().to_string();
+    let url = request.uri().to_string();
+    let authorization = request
+        .headers()
+        .get("Authorization")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let mut body = Vec::new();
+    request.into_body().read_to_end(&mut body).await?;
+    let body = serde_json::from_slice::<Value>(&body).ok();
+    let variables = body
+        .as_ref()
+        .and_then(|body| body.get("variables").cloned());
+
+    let mut state = state.lock();
+    state.requests.push(FakeRequest {
+        method: method.clone(),
+        url: url.clone(),
+        authorization,
+        variables: variables.clone(),
+    });
+
+    if let Some(seconds) = state.rate_limits.pop_front() {
+        return Ok(Response::builder()
+            .status(403)
+            .header("retry-after", seconds.to_string())
+            .header("x-ratelimit-remaining", "0")
+            .body(AsyncBody::from(
+                r#"{"message":"API rate limit exceeded"}"#.to_string(),
+            ))?);
+    }
+
+    let parsed = Url::parse(&url)?;
+    let url_host = parsed.host_str().unwrap_or_default().to_string();
+    let path = parsed.path().to_string();
+    let (host, endpoint) = if let Some(endpoint) = path.strip_prefix("/api/v3/") {
+        (url_host, endpoint.to_string())
+    } else if path == "/api/graphql" {
+        (url_host, "graphql".to_string())
+    } else {
+        let host = url_host
+            .strip_prefix("api.")
+            .unwrap_or(&url_host)
+            .to_string();
+        (host, path.trim_start_matches('/').to_string())
+    };
+
+    if endpoint == "graphql" && method == "POST" {
+        let query = body
+            .as_ref()
+            .and_then(|body| body.get("query"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if query.contains("query BranchPullRequests(") {
+            let variables = variables.unwrap_or_default();
+            let variable = |name: &str| {
+                variables
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let response = branch_pull_requests(
+                &state,
+                &host,
+                &variable("owner"),
+                &variable("name"),
+                &variable("head"),
+            );
+            return json_response(200, response);
+        }
+        return json_response(200, json!({ "errors": [{ "message": "unknown query" }] }));
+    }
+
+    if method == "GET"
+        && let Some(rest) = endpoint.strip_prefix("repos/")
+        && let [owner, name, "compare", range] = rest.splitn(4, '/').collect::<Vec<_>>()[..]
+        && let Some((base, head)) = range.split_once("...")
+    {
+        let (host, owner, name) = repository_key(&host, owner, name);
+        return match state
+            .comparisons
+            .get(&(host, owner, name, base.to_string(), head.to_string()))
+        {
+            Some(status) => json_response(200, json!({ "status": status })),
+            None => json_response(404, json!({ "message": "Not Found" })),
+        };
+    }
+
+    json_response(404, json!({ "message": "Not Found" }))
+}
+
+fn branch_pull_requests(
+    state: &FakeGitHubState,
+    host: &str,
+    owner: &str,
+    name: &str,
+    head: &str,
+) -> Value {
+    let Some(repository) = state.repositories.get(&repository_key(host, owner, name)) else {
+        return json!({
+            "data": { "repository": null },
+            "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository" }],
+        });
+    };
+    let nodes = |owner: &str, name: &str| {
+        let mut pull_requests = state
+            .pull_requests
+            .get(&repository_key(host, owner, name))
+            .cloned()
+            .unwrap_or_default();
+        pull_requests.retain(|pull_request| pull_request.head_ref_name == head);
+        pull_requests.reverse();
+        pull_requests
+            .into_iter()
+            .map(|pull_request| pull_request_node(host, owner, name, &pull_request))
+            .collect::<Vec<_>>()
+    };
+    let parent = repository
+        .parent
+        .as_ref()
+        .map(|(parent_owner, parent_name)| {
+            json!({
+                "name": parent_name,
+                "owner": { "login": parent_owner },
+                "pullRequests": { "nodes": nodes(parent_owner, parent_name) },
+            })
+        });
+    json!({
+        "data": {
+            "repository": {
+                "defaultBranchRef": { "name": repository.default_branch },
+                "pullRequests": { "nodes": nodes(owner, name) },
+                "parent": parent,
+            }
+        }
+    })
+}
+
+fn pull_request_node(host: &str, owner: &str, name: &str, pull_request: &FakePullRequest) -> Value {
+    json!({
+        "number": pull_request.number,
+        "title": pull_request.title,
+        "url": format!("https://{host}/{owner}/{name}/pull/{}", pull_request.number),
+        "state": pull_request.state,
+        "isDraft": pull_request.is_draft,
+        "headRefName": pull_request.head_ref_name,
+        "headRefOid": pull_request.head_sha,
+        "headRepository": {
+            "name": pull_request.head_repository,
+            "owner": { "login": pull_request.head_owner },
+        },
+        "reviewDecision": pull_request.review_decision,
+        "mergeable": pull_request.mergeable,
+        "commits": {
+            "nodes": [{
+                "commit": {
+                    "statusCheckRollup": pull_request.checks.map(|state| json!({ "state": state })),
+                }
+            }]
+        },
+    })
+}
+
+fn json_response(status: u16, body: Value) -> Result<Response<AsyncBody>> {
+    Ok(Response::builder()
+        .status(status)
+        .body(AsyncBody::from(body.to_string()))?)
+}

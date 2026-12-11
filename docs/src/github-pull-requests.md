@@ -1,0 +1,61 @@
+---
+title: GitHub Pull Requests
+description: See the GitHub pull request of the checked-out branch in Zed's git panel.
+---
+
+# GitHub Pull Requests
+
+Zed finds the GitHub pull request of the branch you have checked out and shows it as a badge next to the branch name at the bottom of the git panel. The badge shows:
+
+- the state: draft, open, merged or closed
+- the checks on the pull request's latest commit: pending, passing or failing
+- in its tooltip, the review decision and whether the pull request can be merged
+
+Click the badge to open the pull request on GitHub.
+
+Zed calls GitHub's API itself, from Zed on this computer. That works the same for local projects and for SSH, WSL and container projects, with nothing installed or signed in on the remote machine.
+
+## Connect GitHub
+
+Zed needs a GitHub token on this computer, not on the remote machine. It uses the first one it finds:
+
+1. A token saved in Zed for the host.
+2. For `github.com` and `*.ghe.com`: the `GH_TOKEN` environment variable, then `GITHUB_TOKEN`.
+3. For other GitHub Enterprise hosts: `GH_ENTERPRISE_TOKEN`, then `GITHUB_ENTERPRISE_TOKEN`.
+4. The token of the [GitHub CLI](https://cli.github.com): `gh auth token --hostname <host>`. Run `gh auth login` once to sign in.
+
+A token from `GH_TOKEN` or `GITHUB_TOKEN` is never sent to a host other than `github.com` and `*.ghe.com`, so a repository whose remote points somewhere else can't capture it.
+
+Without a token, Zed shows no badge.
+
+## Which pull request is shown
+
+Zed looks the pull request up in the repository the branch pushes to: the remote of the branch's upstream, or, with no upstream, the remote git pushes the branch to, else `origin`. If that repository is a fork, Zed also looks in the repository it was forked from. Only pull requests from the branch's owner count, so a branch with the same name in someone else's fork never matches.
+
+- An open or draft pull request is shown.
+- Otherwise, the newest merged or closed pull request is shown only while the branch has no commits beyond it. A branch name reused long after an old pull request closed doesn't show that pull request.
+- Nothing is looked up on the default branch or with no branch checked out.
+
+The remote must be on `github.com` or on a host Zed recognizes as GitHub: a host with `github` in its name, or one listed in the `git_hosting_providers` setting with `"provider": "github"`. See [Self-Hosted Instances](./git.md#self-hosted-instances).
+
+## Freshness
+
+Zed looks the pull request up again:
+
+- when a Zed window gains focus, at most once a minute
+- right after you push from Zed
+- every 2 minutes while the pull request is open
+
+When GitHub reports that the rate limit was reached, Zed waits until GitHub allows requests again.
+
+## Turn it off
+
+To make Zed send no GitHub requests and show no badges, add this to your settings:
+
+```json [settings]
+{
+  "git": {
+    "github_integration": false
+  }
+}
+```

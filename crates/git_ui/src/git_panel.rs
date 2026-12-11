@@ -12,6 +12,7 @@ use crate::commit_tooltip::{CommitAvatar, CommitTooltip};
 use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{Diff, ProjectDiff};
+use crate::pull_request_badge::render_pull_request_badge;
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::solo_diff_view::SoloDiffView;
 use crate::staged_diff::StagedDiff;
@@ -46,6 +47,7 @@ use git::{
     StashAll, StashApply, StashPop, StashStaged, StashTracked, ToggleCommitEditor,
     ToggleFillCommitEditor, TrashUntrackedFiles, UnstageAll, ViewFile, parse_git_remote_url,
 };
+use github::PullRequestStore;
 use gpui::{
     AbsoluteLength, Action, Anchor, AnyElement, AsyncWindowContext, ClickEvent, ClipboardItem,
     DismissEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, MouseButton,
@@ -1603,6 +1605,17 @@ impl GitPanel {
                 },
             )
             .detach();
+
+            if let Some(pull_request_store) = PullRequestStore::global(cx) {
+                cx.observe(&pull_request_store, |_, _, cx| cx.notify())
+                    .detach();
+                cx.observe_window_activation(window, move |_, window, cx| {
+                    if window.is_window_active() {
+                        pull_request_store.update(cx, |store, cx| store.window_activated(cx));
+                    }
+                })
+                .detach();
+            }
 
             let mut this = Self {
                 active_repository,
@@ -4795,7 +4808,13 @@ impl GitPanel {
 
             let action = RemoteAction::Push(branch.name().to_owned().into(), remote);
             this.update(cx, |this, cx| match remote_output {
-                Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                Ok(remote_message) => {
+                    if let Some(pull_request_store) = PullRequestStore::global(cx) {
+                        pull_request_store
+                            .update(cx, |store, cx| store.repository_pushed(&repo, cx));
+                    }
+                    this.show_remote_output(action, remote_message, cx)
+                }
                 Err(e) => {
                     log::error!("Error while pushing {:?}", e);
                     this.show_error_toast(action.name(), e, cx)
@@ -9621,6 +9640,17 @@ impl RenderOnce for PanelRepoFooter {
             })
             .unwrap_or_else(|| " (no branch)".to_owned());
         let show_separator = self.branch.is_some() || self.head_commit.is_some();
+        let pull_request = repo
+            .clone()
+            .flatten()
+            .zip(PullRequestStore::global(cx))
+            .and_then(|(repository, store)| {
+                store
+                    .read(cx)
+                    .branch_pull_request(&repository)
+                    .pull_request()
+                    .cloned()
+            });
 
         let active_repo_name = self.active_repository.clone();
 
@@ -9704,7 +9734,10 @@ impl RenderOnce for PanelRepoFooter {
                             },
                         )
                     })
-                    .child(div().child(branch_selector).min_w_0()),
+                    .child(div().child(branch_selector).min_w_0())
+                    .when_some(pull_request, |this, pull_request| {
+                        this.child(render_pull_request_badge(&pull_request))
+                    }),
             )
             .children(if let Some(git_panel) = self.git_panel {
                 git_panel.update(cx, |git_panel, cx| {

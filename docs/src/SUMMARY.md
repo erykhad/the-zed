@@ -27,6 +27,7 @@
   - [Debugger](./debugger.md)
   - [REPL](./repl.md)
 - [Git](./git.md)
+  - [GitHub Pull Requests](./github-pull-requests.md)
 - [Modelines](./modelines.md)
 
 # Remote Development

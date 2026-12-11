@@ -4911,6 +4911,7 @@ dependencies = [
  "fuzzy_nucleo",
  "git",
  "git_ui_core",
+ "github",
  "gpui",
  "indoc",
  "itertools 0.14.0",
@@ -4996,6 +4997,31 @@ dependencies = [
  "zeroize",
  "zlog",
  "ztracing",
+]
+
+[[package]]
+name = "github"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "credentials_provider",
+ "fs",
+ "futures",
+ "git",
+ "git_hosting_providers",
+ "gpui",
+ "http_client",
+ "log",
+ "parking_lot",
+ "pretty_assertions",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "util",
+ "zed_credentials_provider",
+ "zlog",
 ]
 
 [[package]]
@@ -17144,6 +17170,7 @@ dependencies = [
  "git_hosting_providers",
  "git_ui",
  "git_ui_core",
+ "github",
  "go_to_line",
  "gpui",
  "gpui_platform",
