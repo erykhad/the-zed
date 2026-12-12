@@ -13,8 +13,8 @@
 //! client signs in, resumes the queue or sends another message.
 
 use crate::{
-    AgentId, ClientId, Host, HostState, RunningAgent, ThreadKey, records::Records, respond,
-    session_id,
+    AgentId, ClientId, Host, HostState, RunningAgent, ThreadKey, ThreadStatus, records::Records,
+    respond, session_id,
 };
 use agent_client_protocol::{
     Error, ErrorCode, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, UntypedMessage,
@@ -414,6 +414,63 @@ impl Host {
             self.message_queue_changed(state, thread_key);
             prompt
         };
+        self.send_in_flight_prompt(thread_key, prompt);
+    }
+
+    /// Sends a message the Host sends for a client that doesn't wait for the
+    /// agent's answer, such as a Watch wake-up: right away if the Thread is
+    /// stopped and nothing else is on its way, and otherwise at the end of
+    /// the queue. Unlike a client's message it never resumes a paused queue
+    /// or retries a sign-in, so a queue someone paused stays paused with it.
+    /// Returns whether it went right away.
+    pub(crate) fn send_or_queue_host_message(
+        &self,
+        thread_key: &ThreadKey,
+        params: Value,
+    ) -> Result<bool, Error> {
+        let prompt = {
+            let mut state = self.state();
+            let state = &mut *state;
+            let Some(status) = state
+                .thread_status(thread_key)
+                .filter(|_| state.knows_thread(thread_key))
+            else {
+                return Err(Error::new(
+                    ErrorCode::RESOURCE_NOT_FOUND,
+                    format!("There's no Thread with session {}", thread_key.session_id),
+                ));
+            };
+            // A Thread waiting for a person, a sign-in or a usage reset isn't
+            // stopped, so the message waits for it in the queue.
+            let stopped = status.status == ThreadStatus::Stopped && state.agent_idle(thread_key);
+            let queue = state.message_queues.entry(thread_key.clone()).or_default();
+            if !stopped
+                || queue.in_flight.is_some()
+                || (!queue.paused && !queue.messages.is_empty())
+            {
+                queue.push(params);
+                self.message_queue_changed(state, thread_key);
+                return Ok(false);
+            }
+            let prompt = QueuedPrompt {
+                id: queue.next_id,
+                params,
+            };
+            queue.next_id += 1;
+            queue.in_flight = Some(InFlight {
+                queued: Some(prompt.clone()),
+                saw_work: false,
+            });
+            prompt
+        };
+        self.send_in_flight_prompt(thread_key, prompt);
+        Ok(true)
+    }
+
+    /// Sends the message marked in flight in the Thread's queue, relaunching
+    /// the agent if none runs the session. If that fails, the message goes
+    /// back to the queue, which pauses.
+    fn send_in_flight_prompt(&self, thread_key: &ThreadKey, prompt: QueuedPrompt) {
         let target = self
             .thread_session(thread_key)
             .unwrap_or_else(|| Err(Error::internal_error()));

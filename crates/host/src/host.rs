@@ -32,6 +32,7 @@ mod records;
 mod restart;
 mod thread_log;
 mod usage_limit;
+mod watch_wake_ups;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
@@ -62,6 +63,9 @@ pub use thread_log::{
     LAST_TURNS_REPLAY_CURSOR, TURN_REPLAY_CURSOR, ThreadStatus, ThreadStatusNotification,
 };
 pub use usage_limit::ClaudeUsageEndpoint;
+pub use watch_wake_ups::{
+    WATCH_WAKE_UP_METHOD, WatchEvent, WatchWakeUpOutcome, WatchWakeUpRequest, WatchWakeUpResponse,
+};
 
 use agent_client_protocol::{
     Agent, Client, ConnectTo, Dispatch, Error, ErrorCode, Handled, UntypedMessage,
@@ -137,6 +141,7 @@ struct HostState {
     version_source: Option<restart::VersionSource>,
     /// A client asked the Host to exit once no Thread is running or waiting.
     restart_requested: bool,
+    handled_watch_events: watch_wake_ups::HandledWatchEvents,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -258,10 +263,12 @@ impl Host {
         let (agents, threads) = records.load()?;
         let message_queues = records.load_message_queues()?;
         let thread_github = records.load_thread_github()?;
+        let watch_events = records.load_watch_events()?;
         let host = Self::create(executor, launcher, records);
         host.restore(agents, threads);
         host.restore_message_queues(message_queues);
         host.restore_thread_github(thread_github);
+        host.restore_watch_events(watch_events);
         Ok(host)
     }
 
@@ -642,6 +649,9 @@ impl Host {
                 })
                 .and_then(|responder| {
                     self.handle_pull_request_request(&agent_id, &request, responder)
+                })
+                .and_then(|responder| {
+                    self.handle_watch_wake_up_request(&agent_id, &request, responder)
                 })
                 .and_then(|responder| self.handle_restart_request(&request, responder));
             if let Some(responder) = unhandled {
