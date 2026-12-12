@@ -7,13 +7,20 @@ use collections::HashMap;
 use futures::channel::oneshot;
 use futures::{AsyncReadExt as _, FutureExt as _};
 use gpui::{AsyncApp, BackgroundExecutor, SharedString, Task};
-use http_client::{AsyncBody, Method, Request, StatusCode, Url, http::HeaderMap};
+use http_client::{
+    AsyncBody, HttpRequestExt as _, Method, RedirectPolicy, Request, StatusCode, Url,
+    http::HeaderMap,
+};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
 use util::ResultExt as _;
 
 use crate::GitHubDependencies;
+use crate::checks::{
+    ActionsJob, CheckLog, ChecksData, LOG_DOWNLOAD_MAX_BYTES, PULL_REQUEST_CHECKS_QUERY,
+    PullRequestChecks, log_tail, sort_checks,
+};
 use crate::pull_request::{
     ChecksStatus, Comment, CreatePullRequestError, GitHubRepository, Mergeability,
     NewPullRequest, PullRequest, PullRequestChoice, PullRequestDiscussion, PullRequestKey,
@@ -90,6 +97,8 @@ struct ClientState {
     saved_tokens: HashMap<SharedString, Option<String>>,
     gh_tokens: HashMap<SharedString, (Instant, Option<String>)>,
     tip_in_pull_request: HashMap<(PullRequestKey, SharedString), bool>,
+    /// Logs of finished jobs don't change, so each is read once.
+    job_logs: HashMap<ActionsJob, CheckLog>,
     batch: SearchBatch,
 }
 
@@ -572,6 +581,161 @@ impl Client {
         Ok(contained)
     }
 
+    /// Reads every check on a pull request's head commit, with the log tail
+    /// of each failed GitHub Actions job. `None` when GitHub has no such pull
+    /// request, or it isn't visible with this token.
+    pub async fn checks(
+        &self,
+        key: &PullRequestKey,
+        token: &str,
+    ) -> Result<Option<PullRequestChecks>> {
+        let host = &key.repository.host;
+        let mut head = None;
+        let mut checks = Vec::new();
+        let mut cursor = None;
+        loop {
+            let data: ChecksData = self
+                .graphql(
+                    host,
+                    token,
+                    PULL_REQUEST_CHECKS_QUERY,
+                    json!({
+                        "owner": key.repository.owner,
+                        "name": key.repository.name,
+                        "number": key.number,
+                        "after": cursor.take(),
+                    }),
+                )
+                .await?;
+            let Some(page) = data.into_page() else {
+                return Ok(None);
+            };
+            head.get_or_insert_with(|| {
+                (
+                    SharedString::from(page.head_ref_name.clone()),
+                    SharedString::from(page.head_ref_oid.clone()),
+                )
+            });
+            let (contexts, next_page) = page.into_contexts();
+            checks.extend(contexts.into_iter().map(|context| context.into_check(host)));
+            cursor = next_page;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        for check in &mut checks {
+            if check.state == crate::checks::CheckState::Failed
+                && let Some(job) = &check.actions_job
+            {
+                check.log = Some(self.job_log(job, token).await);
+            }
+        }
+        sort_checks(&mut checks);
+        let (head_ref_name, head_sha) = head.unwrap_or_default();
+        Ok(Some(PullRequestChecks {
+            head_ref_name,
+            head_sha,
+            checks,
+        }))
+    }
+
+    /// The end of a finished GitHub Actions job's log. GitHub answers with a
+    /// redirect to a short-lived download URL, which is read without the token.
+    async fn job_log(&self, job: &ActionsJob, token: &str) -> CheckLog {
+        if let Some(log) = self.state.lock().job_logs.get(job) {
+            return log.clone();
+        }
+        let log = match self.download_job_log(job, token).await {
+            Ok(Some((log, cut_at_start))) => CheckLog::Tail(log_tail(&log, cut_at_start)),
+            Ok(None) => CheckLog::Missing,
+            Err(error) => {
+                log::error!(
+                    "failed to read the log of job {} in {}/{}: {error:#}",
+                    job.id,
+                    job.repository.owner,
+                    job.repository.name
+                );
+                return CheckLog::Unreadable(format!("{error:#}").into());
+            }
+        };
+        self.state.lock().job_logs.insert(job.clone(), log.clone());
+        log
+    }
+
+    /// The log's last [`LOG_DOWNLOAD_MAX_BYTES`], and whether its start was
+    /// left out. `None` when GitHub has no log for the job.
+    async fn download_job_log(
+        &self,
+        job: &ActionsJob,
+        token: &str,
+    ) -> Result<Option<(Vec<u8>, bool)>> {
+        let path = format!(
+            "repos/{}/{}/actions/jobs/{}/logs",
+            job.repository.owner, job.repository.name, job.id
+        );
+        let response = self
+            .send_with_redirects(
+                &job.repository.host,
+                token,
+                Method::GET,
+                &path,
+                None,
+                Some(RedirectPolicy::NoFollow),
+            )
+            .await?;
+        let location = match response.status {
+            StatusCode::NOT_FOUND | StatusCode::GONE => return Ok(None),
+            status if status.is_redirection() => response
+                .headers
+                .get("location")
+                .and_then(|location| location.to_str().ok())
+                .context("GitHub's log redirect has no location")?
+                .to_string(),
+            status if status.is_success() => {
+                let cut_at_start = response.body.len() > LOG_DOWNLOAD_MAX_BYTES;
+                let start = response.body.len().saturating_sub(LOG_DOWNLOAD_MAX_BYTES);
+                return Ok(Some((response.body[start..].to_vec(), cut_at_start)));
+            }
+            status => bail!("GitHub returned {status} for the job's log"),
+        };
+
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(&location)
+            .body(AsyncBody::empty())?;
+        let mut response = self.dependencies.http_client.send(request).await?;
+        match response.status() {
+            StatusCode::NOT_FOUND | StatusCode::GONE => return Ok(None),
+            status if !status.is_success() => {
+                bail!("the log download returned {status}")
+            }
+            _ => {}
+        }
+        let mut log = Vec::new();
+        let mut cut_at_start = false;
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let read = response
+                .body_mut()
+                .read(&mut buffer)
+                .await
+                .context("failed to download the job's log")?;
+            if read == 0 {
+                break;
+            }
+            log.extend_from_slice(&buffer[..read]);
+            if log.len() > 2 * LOG_DOWNLOAD_MAX_BYTES {
+                log.drain(..log.len() - LOG_DOWNLOAD_MAX_BYTES);
+                cut_at_start = true;
+            }
+        }
+        if log.len() > LOG_DOWNLOAD_MAX_BYTES {
+            log.drain(..log.len() - LOG_DOWNLOAD_MAX_BYTES);
+            cut_at_start = true;
+        }
+        Ok(Some((log, cut_at_start)))
+    }
+
     /// Reads every Review Conversation, with all its comments, and every PR
     /// Comment of a pull request, page by page.
     pub async fn discussion(
@@ -934,6 +1098,19 @@ impl Client {
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<RawResponse> {
+        self.send_with_redirects(host, token, method, path, body, None)
+            .await
+    }
+
+    async fn send_with_redirects(
+        &self,
+        host: &SharedString,
+        token: &str,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        redirects: Option<RedirectPolicy>,
+    ) -> Result<RawResponse> {
         let url = if path == "graphql" {
             graphql_url(host)
         } else {
@@ -955,6 +1132,9 @@ impl Client {
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .header("Content-Type", "application/json")
+                .when_some(redirects.clone(), |request, redirects| {
+                    request.follow_redirects(redirects)
+                })
                 .body(match &body {
                     Some(body) => AsyncBody::from(body.clone()),
                     None => AsyncBody::empty(),

@@ -168,6 +168,60 @@ pub struct FakePullRequest {
     pub auto_merge_method: Option<&'static str>,
     pub viewer_can_enable_auto_merge: bool,
     pub pr_comments: Vec<FakeComment>,
+    /// The check runs and commit statuses on the head commit, in GitHub's order.
+    pub check_contexts: Vec<FakeCheck>,
+}
+
+/// A check on a pull request's head commit.
+#[derive(Clone, Debug)]
+pub enum FakeCheck {
+    /// A GitHub Actions job of a workflow run for the `pull_request` event,
+    /// in the pull request's base repository.
+    ActionsJob {
+        id: u64,
+        workflow: String,
+        name: String,
+        /// Such as `COMPLETED` or `IN_PROGRESS`.
+        status: &'static str,
+        /// Such as `SUCCESS`, `FAILURE` or `CANCELLED`.
+        conclusion: Option<&'static str>,
+    },
+    /// A check run of another GitHub App.
+    CheckRun {
+        app: String,
+        name: String,
+        status: &'static str,
+        conclusion: Option<&'static str>,
+        url: String,
+    },
+    /// A commit status.
+    Status {
+        context: String,
+        /// Such as `SUCCESS`, `FAILURE`, `ERROR` or `PENDING`.
+        state: &'static str,
+        url: Option<String>,
+    },
+}
+
+impl FakeCheck {
+    /// A completed GitHub Actions job with `conclusion`.
+    pub fn actions_job(id: u64, workflow: &str, name: &str, conclusion: &'static str) -> Self {
+        Self::ActionsJob {
+            id,
+            workflow: workflow.to_string(),
+            name: name.to_string(),
+            status: "COMPLETED",
+            conclusion: Some(conclusion),
+        }
+    }
+
+    pub fn status(context: &str, state: &'static str, url: &str) -> Self {
+        Self::Status {
+            context: context.to_string(),
+            state,
+            url: Some(url.to_string()),
+        }
+    }
 }
 
 /// What a repository allows when merging.
@@ -298,6 +352,7 @@ impl FakePullRequest {
             auto_merge_method: None,
             viewer_can_enable_auto_merge: true,
             pr_comments: Vec::new(),
+            check_contexts: Vec::new(),
         }
     }
 
@@ -330,6 +385,8 @@ struct FakeGitHubState {
     merges_forbidden: HashSet<(String, String, String)>,
     /// `owner/name:branch` of each branch deleted through the API.
     deleted_branches: Vec<String>,
+    /// GitHub Actions job logs by `(host, owner, name, job id)`.
+    job_logs: HashMap<(String, String, String, u64), String>,
 }
 
 /// An in-memory GitHub API for the queries the integration sends.
@@ -512,6 +569,16 @@ impl FakeGitHub {
     /// The branches deleted through the API, as `owner/name:branch`.
     pub fn deleted_branches(&self) -> Vec<String> {
         self.state.lock().deleted_branches.clone()
+    }
+
+    /// Sets the log of a GitHub Actions job. Jobs without one answer 404, as
+    /// GitHub does for expired logs.
+    pub fn set_job_log(&self, host: &str, owner: &str, name: &str, job_id: u64, log: &str) {
+        let (host, owner, name) = repository_key(host, owner, name);
+        self.state
+            .lock()
+            .job_logs
+            .insert((host, owner, name, job_id), log.to_string());
     }
 
     /// Makes the next request fail with a rate limit that asks to retry after `seconds`.
@@ -765,6 +832,10 @@ async fn handle_request(
             };
             return json_response(200, response);
         }
+        if query.contains("query PullRequestChecks(") {
+            let variables = variables.unwrap_or_default();
+            return json_response(200, pull_request_checks(&state, &host, &variables));
+        }
         if query.contains("query PullRequestMergeOptions(") {
             let variables = variables.unwrap_or_default();
             return json_response(200, merge_options(&state, &host, &variables));
@@ -820,6 +891,42 @@ async fn handle_request(
         && let [owner, name, "pulls"] = rest.split('/').collect::<Vec<_>>()[..]
     {
         return create_pull_request(&mut state, &host, owner, name, body.unwrap_or_default());
+    }
+
+    if method == "GET"
+        && let Some(rest) = endpoint.strip_prefix("repos/")
+        && let [owner, name, "actions", "jobs", job_id, "logs"] =
+            rest.split('/').collect::<Vec<_>>()[..]
+    {
+        let (host, owner, name) = repository_key(&host, owner, name);
+        let job_id = job_id.parse::<u64>().unwrap_or_default();
+        if !state
+            .job_logs
+            .contains_key(&(host.clone(), owner.clone(), name.clone(), job_id))
+        {
+            return json_response(404, json!({ "message": "Not Found" }));
+        }
+        return Ok(Response::builder()
+            .status(302)
+            .header(
+                "location",
+                format!("https://{FAKE_LOG_HOST}/{host}/{owner}/{name}/{job_id}?signature=fake"),
+            )
+            .body(AsyncBody::empty())?);
+    }
+
+    if method == "GET"
+        && parsed.host_str() == Some(FAKE_LOG_HOST)
+        && let [host, owner, name, job_id] = endpoint.split('/').collect::<Vec<_>>()[..]
+    {
+        let job_id = job_id.parse::<u64>().unwrap_or_default();
+        let key = (host.to_string(), owner.to_string(), name.to_string(), job_id);
+        return match state.job_logs.get(&key) {
+            Some(log) => Ok(Response::builder()
+                .status(200)
+                .body(AsyncBody::from(log.clone()))?),
+            None => json_response(404, json!({ "message": "Not Found" })),
+        };
     }
 
     if method == "GET"
@@ -1155,6 +1262,114 @@ fn handle_discussion_request(
             Some(json!({ "data": { field: { "thread": { "id": id, "isResolved": resolved } } } }))
         }
     }
+}
+
+/// Where the fake redirects job log downloads, as GitHub does to blob storage.
+pub const FAKE_LOG_HOST: &str = "logs.fake-github.test";
+
+/// How many check contexts the fake returns per page, as GitHub does for `first: 100`.
+const CHECK_CONTEXT_PAGE_SIZE: usize = 100;
+
+fn pull_request_checks(state: &FakeGitHubState, host: &str, variables: &Value) -> Value {
+    let variable = |name: &str| {
+        variables
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (owner, name) = (variable("owner"), variable("name"));
+    let number = variables
+        .get("number")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let Some(pull_request) = state
+        .pull_requests
+        .get(&repository_key(host, &owner, &name))
+        .and_then(|pull_requests| {
+            pull_requests
+                .iter()
+                .find(|pull_request| pull_request.number == number)
+        })
+    else {
+        return json!({ "data": { "repository": { "pullRequest": null } } });
+    };
+    let contexts = &pull_request.check_contexts;
+    let start = variable("after")
+        .parse::<usize>()
+        .unwrap_or(0)
+        .min(contexts.len());
+    let end = (start + CHECK_CONTEXT_PAGE_SIZE).min(contexts.len());
+    let has_next_page = end < contexts.len();
+    let nodes = contexts[start..end]
+        .iter()
+        .map(|check| match check {
+            FakeCheck::ActionsJob {
+                id,
+                workflow,
+                name: job_name,
+                status,
+                conclusion,
+            } => json!({
+                "__typename": "CheckRun",
+                "name": job_name,
+                "status": status,
+                "conclusion": conclusion,
+                "detailsUrl": format!("https://{host}/{owner}/{name}/actions/runs/1/job/{id}"),
+                "databaseId": id,
+                "checkSuite": {
+                    "app": { "slug": "github-actions" },
+                    "repository": { "name": name, "owner": { "login": owner } },
+                    "workflowRun": { "event": "pull_request", "workflow": { "name": workflow } },
+                },
+            }),
+            FakeCheck::CheckRun {
+                app,
+                name: run_name,
+                status,
+                conclusion,
+                url,
+            } => json!({
+                "__typename": "CheckRun",
+                "name": run_name,
+                "status": status,
+                "conclusion": conclusion,
+                "detailsUrl": url,
+                "databaseId": 999,
+                "checkSuite": {
+                    "app": { "slug": app },
+                    "repository": { "name": name, "owner": { "login": owner } },
+                    "workflowRun": null,
+                },
+            }),
+            FakeCheck::Status {
+                context,
+                state,
+                url,
+            } => json!({
+                "__typename": "StatusContext",
+                "context": context,
+                "state": state,
+                "targetUrl": url,
+            }),
+        })
+        .collect::<Vec<_>>();
+    let rollup = (!contexts.is_empty()).then(|| {
+        json!({
+            "contexts": {
+                "pageInfo": {
+                    "hasNextPage": has_next_page,
+                    "endCursor": has_next_page.then(|| end.to_string()),
+                },
+                "nodes": nodes,
+            }
+        })
+    });
+    json!({ "data": { "repository": { "pullRequest": {
+        "headRefName": pull_request.head_ref_name,
+        "headRefOid": pull_request.head_sha,
+        "commits": { "nodes": [{ "commit": { "statusCheckRollup": rollup } }] },
+    } } } })
 }
 
 fn json_response(status: u16, body: Value) -> Result<Response<AsyncBody>> {

@@ -60,6 +60,7 @@ pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
 mod pull_request_badge;
+mod pull_request_checks;
 pub mod pull_request_view;
 pub(crate) mod remote_output;
 pub mod repository_selector;
