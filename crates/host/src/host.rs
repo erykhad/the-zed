@@ -23,6 +23,7 @@ mod host_tests;
 mod message_queue;
 mod records;
 mod thread_log;
+mod usage_limit;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
@@ -38,6 +39,7 @@ pub use records::{
 pub use thread_log::{
     LAST_TURNS_REPLAY_CURSOR, TURN_REPLAY_CURSOR, ThreadStatus, ThreadStatusNotification,
 };
+pub use usage_limit::ClaudeUsageEndpoint;
 
 use agent_client_protocol::{
     Agent, Client, ConnectTo, Dispatch, Error, ErrorCode, Handled, UntypedMessage,
@@ -60,6 +62,7 @@ use std::{
     sync::{Arc, Weak},
 };
 use thread_log::{ReplayCursor, ThreadLog};
+use usage_limit::UsageLimit;
 
 const ZED_EXTENSION_PREFIX: &str = "_zed/";
 const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
@@ -94,6 +97,7 @@ struct HostState {
     /// client, under the client's id.
     forwarded_requests: HashMap<(u64, acp::RequestId), (ClientId, acp::RequestId)>,
     message_queues: HashMap<ThreadKey, message_queue::MessageQueue>,
+    usage_endpoint: Option<Arc<ClaudeUsageEndpoint>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,6 +125,15 @@ struct Thread {
     log: ThreadLog,
     /// The agent process the session is live in, if any.
     session: Option<LiveSession>,
+    usage_limit: UsageLimit,
+}
+
+impl Thread {
+    fn status_notification(&self, session_id: &acp::SessionId) -> ThreadStatusNotification {
+        let mut notification = ThreadStatusNotification::new(session_id.clone(), self.log.status());
+        self.usage_limit.apply_to(&mut notification);
+        notification
+    }
 }
 
 struct InitializedAgent {
@@ -471,10 +484,10 @@ impl Host {
                 if let Err(error) = connection.send_notification(update) {
                     log::debug!("couldn't send a Thread's state: {error}");
                 }
-                if let Err(error) = connection.send_notification(ThreadStatusNotification {
-                    session_id: session_id.clone(),
-                    status: ThreadStatus::Stopped,
-                }) {
+                if let Err(error) = connection.send_notification(ThreadStatusNotification::new(
+                    session_id.clone(),
+                    ThreadStatus::Stopped,
+                )) {
                     log::debug!("couldn't send a Thread's status: {error}");
                 }
             }
@@ -526,6 +539,7 @@ impl Host {
                 respond(responder, Ok(json!({})));
             }
             ("session/prompt", Some(thread_key)) => {
+                self.reset_automatic_continues(&thread_key);
                 if let Some((request, responder)) =
                     self.send_or_queue_prompt(client_id, thread_key.clone(), request, responder)
                 {
@@ -615,10 +629,7 @@ impl Host {
             send_update(update);
         }
         send_update(thread.log.current_state(session_id));
-        if let Err(error) = connection.send_notification(ThreadStatusNotification {
-            session_id: session_id.clone(),
-            status: thread.log.status(),
-        }) {
+        if let Err(error) = connection.send_notification(thread.status_notification(session_id)) {
             log::debug!("couldn't send a Thread's status: {error}");
         }
         if let Err(error) = connection.send_notification(message_queue) {
@@ -743,7 +754,7 @@ impl Host {
                 if let Some(host) = Host::upgrade(&weak_host) {
                     host.state().forwarded_requests.remove(&forwarded);
                     if let Some(thread_key) = &prompted_thread {
-                        host.client_prompt_answered(thread_key, result.is_ok());
+                        host.prompt_answered(thread_key, result.is_ok());
                     }
                     if method == "session/new"
                         && let Ok(response) = &result
@@ -781,6 +792,20 @@ impl Host {
             || notification.method().starts_with(ZED_EXTENSION_PREFIX)
         {
             return;
+        }
+        let client_agent_id = self
+            .state()
+            .clients
+            .get(&client_id)
+            .map(|client| client.agent_id.clone());
+        if notification.method() == "session/cancel"
+            && let Some(session_id) = session_id(notification.params())
+            && let Some(agent_id) = client_agent_id
+        {
+            self.cancel_usage_limit_wait(&ThreadKey {
+                agent_id,
+                session_id,
+            });
         }
         self.pause_message_queue_on_stop(client_id, &notification);
         let target = {
@@ -897,7 +922,7 @@ impl Host {
                     let mut status_change = None;
                     if notification.method() == SESSION_UPDATE_METHOD {
                         let thread = state.thread_mut(thread_key.clone());
-                        let status = thread.log.status();
+                        let status = thread.status_notification(&thread_key.session_id);
                         thread.log.record(notification.params());
                         self.0.records.append(
                             &thread_key,
@@ -908,11 +933,11 @@ impl Host {
                         if let Some(record) = &mut thread.record {
                             record.updated_at = now;
                         }
-                        if thread.log.status() != status {
-                            status_change = Some(ThreadStatusNotification {
-                                session_id: thread_key.session_id.clone(),
-                                status: thread.log.status(),
-                            });
+                        self.track_usage_limit(&mut state, &thread_key, notification.params());
+                        let thread = state.thread_mut(thread_key.clone());
+                        let new_status = thread.status_notification(&thread_key.session_id);
+                        if new_status != status {
+                            status_change = Some(new_status);
                         }
                     }
                     (state.attached_clients(&thread_key), status_change)

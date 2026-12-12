@@ -48,7 +48,9 @@ pub(crate) struct IdleSince(Instant);
 fn keeps_agent_running(status: ThreadStatus) -> bool {
     match status {
         ThreadStatus::Running => true,
-        ThreadStatus::Stopped | ThreadStatus::Unknown => false,
+        // The Host continues the Thread after the reset, which relaunches the
+        // agent, so the agent can stop meanwhile.
+        ThreadStatus::Stopped | ThreadStatus::WaitingForUsageReset | ThreadStatus::Unknown => false,
     }
 }
 

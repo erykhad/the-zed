@@ -271,20 +271,21 @@ impl Host {
             Ok(startup) => self.when_started(startup, move |host, agent| match agent {
                 Ok(agent) => host.send_client_request(client_id, &agent, request, responder),
                 Err(error) => {
-                    host.client_prompt_answered(&thread_key, false);
+                    host.prompt_answered(&thread_key, false);
                     respond(responder, Err(error));
                 }
             }),
             Err(error) => {
-                self.client_prompt_answered(&thread_key, false);
+                self.prompt_answered(&thread_key, false);
                 respond(responder, Err(error));
             }
         }
         None
     }
 
-    /// Notes the agent's answer to a client's message to the Thread.
-    pub(crate) fn client_prompt_answered(&self, thread_key: &ThreadKey, accepted: bool) {
+    /// Notes the agent's answer to a message sent ahead of the queue: a
+    /// client's, or the Host's own continue message.
+    pub(crate) fn prompt_answered(&self, thread_key: &ThreadKey, accepted: bool) {
         let send_next = {
             let mut state = self.state();
             let idle = state.agent_idle(thread_key);
@@ -299,6 +300,29 @@ impl Host {
         };
         if send_next {
             self.send_next_queued_message(thread_key);
+        }
+    }
+
+    /// Notes that the Host itself sends the Thread a message ahead of its
+    /// queue, such as the continue message after a usage limit. Like a
+    /// client's message it resumes the queue, whose messages go after it.
+    /// Call [`Host::prompt_answered`] with the agent's answer.
+    pub(crate) fn send_ahead_of_message_queue(&self, thread_key: &ThreadKey) {
+        let mut state = self.state();
+        let state = &mut *state;
+        if !state.knows_thread(thread_key) {
+            return;
+        }
+        let queue = state.message_queues.entry(thread_key.clone()).or_default();
+        if queue.in_flight.is_none() {
+            queue.in_flight = Some(InFlight {
+                queued: None,
+                saw_work: false,
+            });
+        }
+        if queue.paused {
+            queue.paused = false;
+            self.message_queue_changed(state, thread_key);
         }
     }
 
