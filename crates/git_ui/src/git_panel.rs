@@ -4885,47 +4885,23 @@ impl GitPanel {
     /// Builds the URL for creating a pull request for the current branch using
     /// the repository's git hosting provider. Used both by the
     /// `CreatePullRequest` action and the post-push toast.
+    /// Whether the active repository is on GitHub, so pull requests are
+    /// created from the Create PR dialog instead of the browser.
+    fn creates_pull_requests_in_zed(&self, cx: &App) -> bool {
+        self.active_repository
+            .as_ref()
+            .zip(PullRequestStore::global(cx))
+            .is_some_and(|(repository, store)| {
+                store.read(cx).creates_pull_requests_for(repository, cx)
+            })
+    }
+
     fn create_pull_request_url(&self, cx: &App) -> anyhow::Result<Url> {
         let repository = self
             .active_repository
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("No active repository"))?
-            .read(cx);
-        let branch = repository
-            .branch
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("No active branch"))?;
-        let source_branch = branch
-            .upstream
-            .as_ref()
-            .filter(|upstream| matches!(upstream.tracking, UpstreamTracking::Tracked(_)))
-            .and_then(|upstream| upstream.branch_name())
-            .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
-
-        let remote_url = branch
-            .upstream
-            .as_ref()
-            .and_then(|upstream| match upstream.remote_name() {
-                Some("upstream") => repository.remote_upstream_url.as_deref(),
-                Some(_) => repository.remote_origin_url.as_deref(),
-                None => None,
-            })
-            .or(repository.remote_origin_url.as_deref())
-            .or(repository.remote_upstream_url.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
-
-        let provider_registry = GitHostingProviderRegistry::global(cx);
-        let Some((provider, parsed_remote)) =
-            git::parse_git_remote_url(provider_registry, remote_url)
-        else {
-            return Err(anyhow::anyhow!("Unsupported remote URL: {remote_url}"));
-        };
-
-        let url = provider
-            .build_create_pull_request_url(&parsed_remote, source_branch)
-            .ok_or_else(|| anyhow::anyhow!("Unable to construct pull request URL"))?;
-
-        Ok(url)
+            .ok_or_else(|| anyhow::anyhow!("No active repository"))?;
+        create_pull_request_url(repository, cx)
     }
 
     fn askpass_delegate(
@@ -6113,7 +6089,16 @@ impl GitPanel {
                             fallback_url,
                         },
                         _,
-                    ) => this.action(label, move |_window, cx| {
+                    ) => this.action(label, move |window, cx| {
+                        // A GitHub repository gets the Create PR dialog.
+                        if git_panel
+                            .read_with(cx, |panel, cx| panel.creates_pull_requests_in_zed(cx))
+                            .unwrap_or(false)
+                        {
+                            window
+                                .dispatch_action(Box::new(zed_actions::git::CreatePullRequest), cx);
+                            return;
+                        }
                         // Prefer the URL built from the git hosting provider,
                         // matching the `CreatePullRequest` action, and only
                         // fall back to the link printed by the remote.
@@ -10038,6 +10023,51 @@ impl Component for PanelRepoFooter {
 
 pub(crate) fn commit_title_exceeds_limit(title: &str, max_length: usize) -> bool {
     max_length > 0 && title.chars().count() > max_length
+}
+
+/// Builds the URL of the git hosting provider's form for creating a pull
+/// request for the repository's branch. Used by the `CreatePullRequest`
+/// action for repositories that aren't on GitHub, the post-push toast, and
+/// the Create PR dialog's fallback.
+pub(crate) fn create_pull_request_url(
+    repository: &Entity<Repository>,
+    cx: &App,
+) -> anyhow::Result<Url> {
+    let repository = repository.read(cx);
+    let branch = repository
+        .branch
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("No active branch"))?;
+    let source_branch = branch
+        .upstream
+        .as_ref()
+        .filter(|upstream| matches!(upstream.tracking, UpstreamTracking::Tracked(_)))
+        .and_then(|upstream| upstream.branch_name())
+        .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
+
+    let remote_url = branch
+        .upstream
+        .as_ref()
+        .and_then(|upstream| match upstream.remote_name() {
+            Some("upstream") => repository.remote_upstream_url.as_deref(),
+            Some(_) => repository.remote_origin_url.as_deref(),
+            None => None,
+        })
+        .or(repository.remote_origin_url.as_deref())
+        .or(repository.remote_upstream_url.as_deref())
+        .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
+
+    let provider_registry = GitHostingProviderRegistry::global(cx);
+    let Some((provider, parsed_remote)) = git::parse_git_remote_url(provider_registry, remote_url)
+    else {
+        return Err(anyhow::anyhow!("Unsupported remote URL: {remote_url}"));
+    };
+
+    let url = provider
+        .build_create_pull_request_url(&parsed_remote, source_branch)
+        .ok_or_else(|| anyhow::anyhow!("Unable to construct pull request URL"))?;
+
+    Ok(url)
 }
 
 #[cfg(test)]

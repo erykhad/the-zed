@@ -24,6 +24,7 @@ test-support = [
 acp_thread.workspace = true
 agent_ui.workspace = true
 anyhow.workspace = true
+askpass.workspace = true
 chrono.workspace = true
 collections.workspace = true
 credentials_provider.workspace = true

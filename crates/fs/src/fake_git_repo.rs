@@ -76,6 +76,8 @@ pub struct FakeGitRepositoryState {
     pub remotes: HashMap<String, String>,
     /// The remote each branch pushes to (`<branch>@{push}`), keyed by branch name.
     pub push_remotes: HashMap<String, String>,
+    /// Each push, as `<remote> <branch>:<remote branch>`.
+    pub pushes: Vec<String>,
     pub simulated_index_write_error_message: Option<String>,
     pub simulated_graph_error: Option<String>,
     pub access: GitAccess,
@@ -120,6 +122,7 @@ impl FakeGitRepositoryState {
             oids: Default::default(),
             remotes: HashMap::default(),
             push_remotes: HashMap::default(),
+            pushes: Vec::new(),
             graph_commits: Vec::new(),
             commit_data: Default::default(),
             commit_history: Vec::new(),
@@ -1350,15 +1353,41 @@ impl GitRepository for FakeGitRepository {
 
     fn push(
         &self,
-        _branch: String,
-        _remote_branch: String,
-        _remote: String,
-        _options: Option<PushOptions>,
+        branch: String,
+        remote_branch: String,
+        remote: String,
+        options: Option<PushOptions>,
         _askpass: AskPassDelegate,
         _env: Arc<HashMap<String, String>>,
         _cx: AsyncApp,
     ) -> BoxFuture<'_, Result<git::repository::RemoteCommandOutput>> {
-        unimplemented!()
+        self.with_state_async(true, move |state| {
+            anyhow::ensure!(
+                state.remotes.contains_key(&remote),
+                "no such remote: {remote}"
+            );
+            state
+                .pushes
+                .push(format!("{remote} {branch}:{remote_branch}"));
+            if matches!(options, Some(PushOptions::SetUpstream)) {
+                state.branch_upstreams.insert(
+                    branch,
+                    git::repository::Upstream {
+                        ref_name: format!("refs/remotes/{remote}/{remote_branch}").into(),
+                        tracking: git::repository::UpstreamTracking::Tracked(
+                            git::repository::UpstreamTrackingStatus {
+                                ahead: 0,
+                                behind: 0,
+                            },
+                        ),
+                    },
+                );
+            }
+            Ok(git::repository::RemoteCommandOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        })
     }
 
     fn pull(
