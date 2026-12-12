@@ -1,6 +1,8 @@
 use crate::{
     RemoteArch, RemoteClientDelegate, RemoteOs, RemotePlatform,
-    command::{RemoteCommand, home_relative_path, home_stdio_launcher_command},
+    command::{
+        RemoteCommand, home_host_attach_command, home_relative_path, home_stdio_launcher_command,
+    },
     remote_client::{CommandTemplate, Interactive, RemoteConnection, RemoteConnectionOptions},
     transport::{HOME_DIR_ARGS, HOME_DIR_PROGRAM, parse_home_dir, parse_platform, parse_shell},
 };
@@ -497,6 +499,30 @@ impl RemoteConnection for SshRemoteConnection {
             self.socket.envs.clone(),
         );
         Ok((template, command.encode()?))
+    }
+
+    fn build_host_attach_command(&self) -> Result<CommandTemplate> {
+        anyhow::ensure!(
+            !self.ssh_platform.os.is_windows(),
+            "Windows remotes don't run a Host"
+        );
+        let remote_binary_path = self
+            .remote_binary_path
+            .as_ref()
+            .context("Remote binary path not set")?;
+        let exec = home_host_attach_command(
+            self.ssh_shell_kind,
+            self.ssh_home_dir.as_deref(),
+            &remote_binary_path.display(PathStyle::Unix),
+        )?;
+        Ok(ssh_command_template(
+            self.socket.ssh_command_options(),
+            None,
+            Interactive::No,
+            self.socket.connection_options.ssh_destination_args(),
+            exec,
+            self.socket.envs.clone(),
+        ))
     }
 
     fn build_forward_ports_command(

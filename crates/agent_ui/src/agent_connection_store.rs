@@ -124,6 +124,12 @@ impl AgentConnectionStore {
         }
     }
 
+    /// Whether the store let its connections go, as when its project closes
+    /// or Zed quits.
+    pub fn is_shut_down(&self) -> bool {
+        self.shutdown.is_none()
+    }
+
     pub fn project(&self) -> &Entity<Project> {
         &self.project
     }

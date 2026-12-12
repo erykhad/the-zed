@@ -10,7 +10,10 @@ use action_log::{ActionLog, DiffStats};
 use agent_client_protocol::v2::schema as acp_v2;
 #[cfg(test)]
 use agent_servers::AgentServerDelegate;
-use agent_servers::{AgentServer, GEMINI_TERMINAL_AUTH_METHOD_ID};
+use agent_servers::{
+    AgentServer, GEMINI_TERMINAL_AUTH_METHOD_ID, HostConnectionEvent, HostConnectionState,
+    HostNotice, ThreadStatus as HostThreadStatus,
+};
 use agent_settings::AgentSettings;
 use anyhow::{Context as _, Result, anyhow};
 #[cfg(feature = "audio")]
@@ -75,12 +78,14 @@ use super::config_options::ConfigOptionsView;
 use super::entry_view_state::EntryViewState;
 use crate::ModeSelector;
 use crate::agent_connection_store::{
-    AgentConnectedState, AgentConnectionEntryEvent, AgentConnectionStore,
+    AgentConnectedState, AgentConnectionEntry, AgentConnectionEntryEvent, AgentConnectionStore,
 };
 use crate::agent_diff::AgentDiff;
 use crate::completion_provider::AgentContextSelection;
 use crate::entry_view_state::{EntryViewEvent, ViewEvent};
+use crate::host_attach;
 use crate::host_threads::HostThreads;
+use remote::RemoteClientEvent;
 use crate::message_editor::{InputAttempt, MessageEditor, MessageEditorEvent};
 
 use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore};
@@ -560,6 +565,10 @@ pub struct ConversationView {
     /// Shared with the child [`ThreadView`] when one is constructed.
     pub(crate) code_span_resolver: AgentCodeSpanResolver,
     request_elicitation_form_states: HashMap<ElicitationEntryId, ElicitationFormState>,
+    /// Whether the Thread was last shown from a Host, so that it Attaches
+    /// again when the remote reconnects.
+    attached_to_host: bool,
+    _host_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -836,6 +845,20 @@ impl ConversationView {
                 Self::handle_agent_servers_updated,
             ),
         ];
+        if let Some(remote_client) = project.read(cx).remote_client() {
+            subscriptions.push(cx.subscribe_in(
+                &remote_client,
+                window,
+                |this, _remote_client, event: &RemoteClientEvent, window, cx| {
+                    if matches!(event, RemoteClientEvent::Reconnected)
+                        && this.attached_to_host
+                        && matches!(this.server_state, ServerState::LoadError { .. })
+                    {
+                        this.retry_connection(window, cx);
+                    }
+                },
+            ));
+        }
         subscriptions.push(cx.subscribe(&project, {
             let resolver = code_span_resolver.clone();
             move |_this: &mut Self, _project, event: &project::Event, cx| {
@@ -899,8 +922,136 @@ impl ConversationView {
             draft_prompt_persist_task: None,
             code_span_resolver,
             request_elicitation_form_states: HashMap::default(),
+            attached_to_host: false,
+            _host_subscription: None,
             _subscriptions: subscriptions,
             focus_handle: cx.focus_handle(),
+        }
+    }
+
+    /// What the Host reports about this view's Threads, when its agent runs
+    /// in a Host.
+    pub(crate) fn host_connection_state(&self) -> Option<Entity<HostConnectionState>> {
+        let connection = self.request_elicitation_connection()?;
+        host_attach::host_connection(&connection)?.host().cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_error_message(&self) -> Option<String> {
+        match &self.server_state {
+            ServerState::LoadError {
+                error: LoadError::Other(message),
+            } => Some(message.to_string()),
+            ServerState::LoadError { error } => Some(format!("{error:?}")),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shows_sign_in(&self) -> bool {
+        self.as_connected()
+            .is_some_and(|connected| !connected.auth_state.is_ok())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_terminal_sign_in_for_tests(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(connection) = self.request_elicitation_connection() {
+            self.terminal_sign_in_finished(&connection, window, cx);
+        }
+    }
+
+    /// Follows what the Host reports about this Thread, when its agent runs
+    /// in a Host.
+    fn observe_host(
+        &mut self,
+        connection: &Rc<dyn AgentConnection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = host_attach::host_connection(connection)
+            .and_then(|connection| connection.host().cloned());
+        self.attached_to_host = host.is_some();
+        let Some(host) = host else {
+            self._host_subscription = None;
+            return;
+        };
+        for notice in host.read(cx).notices().to_vec() {
+            self.show_host_notice(&notice, cx);
+        }
+        self.show_host_sign_in(&host, cx);
+        self._host_subscription = Some(cx.subscribe_in(
+            &host,
+            window,
+            |this, host, event, _window, cx| match event {
+                HostConnectionEvent::Notice(notice) => this.show_host_notice(notice, cx),
+                HostConnectionEvent::ThreadStatusChanged(session_id)
+                    if this.root_session_id.as_ref() == Some(session_id) =>
+                {
+                    this.show_host_sign_in(host, cx);
+                }
+                HostConnectionEvent::ThreadStatusChanged(_)
+                | HostConnectionEvent::MessageQueueChanged(_) => {}
+            },
+        ));
+    }
+
+    fn show_host_notice(&self, notice: &HostNotice, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.workspace.upgrade() {
+            host_attach::show_host_notice(notice, &self.project, &workspace, cx);
+        }
+    }
+
+    /// A message the Host sent failed because the agent needs sign-in: show
+    /// Zed's sign-in, which goes through the Host.
+    fn show_host_sign_in(&mut self, host: &Entity<HostConnectionState>, cx: &mut Context<Self>) {
+        let Some(session_id) = self.root_session_id.clone() else {
+            return;
+        };
+        if host.read(cx).status(&session_id) != Some(HostThreadStatus::NeedsSignIn) {
+            return;
+        }
+        let Some(connected) = self.as_connected_mut() else {
+            return;
+        };
+        if !matches!(connected.auth_state, AuthState::Ok) {
+            return;
+        }
+        connected.auth_state = AuthState::Unauthenticated {
+            pending_auth_method: None,
+            description: None,
+        };
+        cx.emit(StateChange);
+        cx.notify();
+    }
+
+    /// The Host keeps the Thread running while nothing is Attached, so a lost
+    /// connection only needs Attaching again.
+    fn attach_to_host_again(
+        &mut self,
+        lost: Rc<dyn AgentConnection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.connection_store.read(cx);
+        if store.is_shut_down() {
+            return;
+        }
+        let current = store
+            .entry(&self.connection_key)
+            .and_then(|entry| match entry.read(cx) {
+                AgentConnectionEntry::Connected(state) => Some(state.connection.clone()),
+                AgentConnectionEntry::Connecting { .. } | AgentConnectionEntry::Error { .. } => {
+                    None
+                }
+            });
+        if current.is_some_and(|current| Rc::ptr_eq(&current, &lost)) {
+            self.retry_connection(window, cx);
+        } else {
+            self.reset(window, cx);
         }
     }
 
@@ -1262,6 +1413,7 @@ impl ConversationView {
                         this.root_session_id = Some(root_session_id.clone());
                         let request_elicitation_subscription =
                             Self::request_elicitation_subscription(&connection, cx);
+                        this.observe_host(&connection, window, cx);
                         this.set_server_state(
                             ServerState::Connected(ConnectedServerState {
                                 connection,
@@ -2017,6 +2169,13 @@ impl ConversationView {
                     self.notify_with_sound("Agent stopped due to an error", window, cx);
                 }
             }
+            AcpThreadEvent::ConnectionLost
+                if host_attach::is_host_connection(thread.read(cx).connection())
+                    && self.root_session_id.as_ref() == Some(thread.read(cx).session_id()) =>
+            {
+                let connection = thread.read(cx).connection().clone();
+                self.attach_to_host_again(connection, window, cx);
+            }
             AcpThreadEvent::ConnectionLost => {
                 self.handle_load_error(
                     LoadError::Other(
@@ -2213,7 +2372,7 @@ impl ConversationView {
                         if let Err(err) = result {
                             this.authentication_failed(err, cx);
                         } else {
-                            this.authentication_succeeded(window, cx);
+                            this.terminal_sign_in_finished(&connection, window, cx);
                         }
                         this.auth_task.take()
                     })
@@ -2243,6 +2402,20 @@ impl ConversationView {
                 .ok();
             }
         }));
+    }
+
+    fn terminal_sign_in_finished(
+        &mut self,
+        connection: &Rc<dyn AgentConnection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The agent didn't see a terminal sign-in, so the Host sends the
+        // messages it kept only once Zed tells it.
+        if let Some(host) = host_attach::host_connection(connection) {
+            host.send_signed_in(cx).detach_and_log_err(cx);
+        }
+        self.authentication_succeeded(window, cx);
     }
 
     fn authentication_failed(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {

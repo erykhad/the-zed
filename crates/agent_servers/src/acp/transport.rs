@@ -10,8 +10,9 @@ use project::{
     Project,
     agent_server_store::{AgentInstallationLease, AgentServerCommand},
 };
-use remote::command::RemoteCommand;
-use std::{io, pin::Pin, process::Stdio};
+use collections::HashMap;
+use remote::{CommandTemplate, command::RemoteCommand};
+use std::{io, path::PathBuf, pin::Pin, process::Stdio};
 use task::{Shell, ShellBuilder};
 use util::{ResultExt as _, process::Child};
 
@@ -83,19 +84,35 @@ pub(super) fn spawn_stdio(
             None,
         ),
     };
+    let cwd = project.read_with(cx, |project, _cx| {
+        if project.is_local() {
+            root_dir.clone()
+        } else {
+            None
+        }
+    });
+    spawn_process(path, arguments, environment, cwd, command_input)
+}
 
+/// Runs `remote_server attach` on the project's remote: its stdio is a
+/// connection to the remote's Host.
+pub(super) fn spawn_host_attach(template: CommandTemplate) -> Result<StdioProcess> {
+    spawn_process(template.program, template.args, template.env, None, None)
+}
+
+fn spawn_process(
+    path: String,
+    arguments: Vec<String>,
+    environment: HashMap<String, String>,
+    cwd: Option<PathBuf>,
+    command_input: Option<Vec<u8>>,
+) -> Result<StdioProcess> {
     let builder = ShellBuilder::new(&Shell::System, cfg!(windows))
         .non_interactive()
         .literal_args();
     let mut child = builder.build_std_command(Some(path.clone()), &arguments);
     child.envs(environment);
-    if let Some(cwd) = project.read_with(cx, |project, _cx| {
-        if project.is_local() {
-            root_dir.as_ref()
-        } else {
-            None
-        }
-    }) {
+    if let Some(cwd) = cwd {
         child.current_dir(cwd);
     }
     let mut child = Child::spawn(child, Stdio::piped(), Stdio::piped(), Stdio::piped())?;

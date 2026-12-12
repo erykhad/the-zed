@@ -1006,6 +1006,13 @@ impl RemoteClient {
         connection.build_stdio_command(command)
     }
 
+    pub fn build_host_attach_command(&self) -> Result<CommandTemplate> {
+        let Some(connection) = self.remote_connection() else {
+            return Err(anyhow!("no remote connection"));
+        };
+        connection.build_host_attach_command()
+    }
+
     pub fn tcp_proxy_commands(
         &self,
         address: SocketAddr,
@@ -1522,6 +1529,11 @@ pub trait RemoteConnection: Send + Sync {
         Err(anyhow!(
             "stdio commands are not supported by this remote connection"
         ))
+    }
+    /// Runs `remote_server attach` on the remote: its stdio becomes a
+    /// connection to the remote's Host (ADR 0012).
+    fn build_host_attach_command(&self) -> Result<CommandTemplate> {
+        Err(anyhow!("this remote connection can't reach a Host"))
     }
     fn build_forward_ports_command(
         &self,

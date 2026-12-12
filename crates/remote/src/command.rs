@@ -48,10 +48,7 @@ impl RemoteCommand {
 }
 
 pub fn stdio_launcher_command(shell_kind: ShellKind, remote_binary_path: &str) -> Result<String> {
-    let helper = shell_kind
-        .try_quote(remote_binary_path)
-        .context("shell quoting")?;
-    Ok(format!("exec {helper} exec"))
+    launcher_command(shell_kind, remote_binary_path, "exec")
 }
 
 pub fn home_stdio_launcher_command(
@@ -59,13 +56,43 @@ pub fn home_stdio_launcher_command(
     home_dir: Option<&str>,
     relative_binary_path: &str,
 ) -> Result<String> {
+    home_launcher_command(shell_kind, home_dir, relative_binary_path, "exec")
+}
+
+/// Runs `remote_server attach`, which bridges its stdio to the remote's Host.
+pub fn home_host_attach_command(
+    shell_kind: ShellKind,
+    home_dir: Option<&str>,
+    relative_binary_path: &str,
+) -> Result<String> {
+    home_launcher_command(shell_kind, home_dir, relative_binary_path, "attach")
+}
+
+fn launcher_command(
+    shell_kind: ShellKind,
+    remote_binary_path: &str,
+    subcommand: &str,
+) -> Result<String> {
+    let helper = shell_kind
+        .try_quote(remote_binary_path)
+        .context("shell quoting")?;
+    Ok(format!("exec {helper} {subcommand}"))
+}
+
+fn home_launcher_command(
+    shell_kind: ShellKind,
+    home_dir: Option<&str>,
+    relative_binary_path: &str,
+    subcommand: &str,
+) -> Result<String> {
     match home_dir {
-        Some(home_dir) => stdio_launcher_command(
+        Some(home_dir) => launcher_command(
             shell_kind,
             &format!("{}/{relative_binary_path}", home_dir.trim_end_matches('/')),
+            subcommand,
         ),
         None => Ok(format!(
-            "exec {} exec",
+            "exec {} {subcommand}",
             home_relative_path(shell_kind, Some(relative_binary_path))?
         )),
     }

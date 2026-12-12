@@ -1,4 +1,5 @@
 use super::auth_status::ConnectionAuthStatus;
+use super::host::{self, HostConnectionState, HostTarget, PAGE_TURNS, ReplayPage};
 use super::{
     AcpDebugLog, AcpDebugMessage, AcpSession, ClientContext, ConfigOptions,
     ContextServerConfiguration, ForegroundWork, PendingSessionUpdates, ReadOnlyConfigOptions,
@@ -13,8 +14,13 @@ use acp_thread::{
     ReceiptSessionSubmissions, ReceiptSubmission, SubmissionDisconnected,
 };
 use action_log::ActionLog;
+use ::host::{
+    HostNoticeNotification, LAST_TURNS_REPLAY_CURSOR, MessageQueueNotification, SIGNED_IN_METHOD,
+    TURN_REPLAY_CURSOR, ThreadStatusNotification,
+};
 use agent_client_protocol::{
     Agent, Client, ConnectTo, JsonRpcRequest, JsonRpcResponse, Lines, RequestCancellationHandle,
+    UntypedMessage,
     schema::ProtocolVersion,
     v2::schema as acp,
     v2::{ConnectionTo as V2ConnectionTo, InitializeOutcome, PreparedRequest},
@@ -29,13 +35,23 @@ use futures::{
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, SharedString, Task, WeakEntity};
 use project::{
     AgentId, AgentServerStore, Project,
-    agent_server_store::{AllAgentServersSettings, ResolvedAgentServerCommand},
+    agent_server_store::{
+        AgentInstallationLease, AllAgentServersSettings, ResolvedAgentServerCommand,
+    },
 };
 use settings::{AgentConfigOptionValue, SettingsStore};
 use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc};
 use task::SpawnInTerminal;
 use util::ResultExt as _;
 use util::path_list::PathList;
+
+/// A Host's own replay cursor, such as `{"type": "_zed/turn", "turn": 38}`.
+fn host_cursor(cursor: &str, field: &str, value: usize) -> Result<acp::ReplayFrom> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "type": cursor,
+        field: value,
+    }))?)
+}
 
 fn is_connection_closed(connection: &V2ConnectionTo<Agent>) -> bool {
     connection.is_incoming_closed() || connection.termination().is_some()
@@ -207,6 +223,8 @@ pub struct AcpV2Connection {
     pending_session_updates: Rc<RefCell<PendingSessionUpdates>>,
     session_owners: Rc<RefCell<HashMap<acp::SessionId, SessionOwner>>>,
     runtime: Rc<RefCell<Option<ConnectionRuntime>>>,
+    /// Set when the agent runs in a Host and this connection Attaches to it.
+    host: Option<Entity<HostConnectionState>>,
 }
 
 struct ConnectionRuntime {
@@ -236,13 +254,74 @@ impl AcpV2Connection {
             command,
             installation_lease,
         } = command;
+        let process = transport::spawn_stdio(&project, command, cx)?;
+        Self::from_process(
+            agent_id,
+            process,
+            installation_lease,
+            agent_server_store,
+            None,
+            cx,
+        )
+        .await
+    }
+
+    /// Attaches to the agent's Threads in a Host. A Host refusing an agent
+    /// that only speaks ACP v1 fails with [`UnsupportedVersion`].
+    pub(crate) async fn attach_to_host(
+        agent_id: AgentId,
+        target: HostTarget,
+        agent_server_store: WeakEntity<AgentServerStore>,
+        cx: &mut AsyncApp,
+    ) -> Result<Self> {
+        let host = cx.new(|_| HostConnectionState::new(agent_id.clone()));
+        match target {
+            HostTarget::Process(template) => {
+                let process = transport::spawn_host_attach(template)?;
+                Self::from_process(agent_id, process, None, agent_server_store, Some(host), cx)
+                    .await
+            }
+            HostTarget::InMemory(transport) => {
+                let info = cx.update(Self::client_info);
+                let debug_log = AcpDebugLog::default();
+                Self::connect(
+                    agent_id,
+                    agent_server_store,
+                    transport,
+                    info,
+                    debug_log.clone(),
+                    None,
+                    Some(host),
+                    cx,
+                )
+                .await
+                .map_err(|error| super::initialization_error(error, &debug_log))
+            }
+        }
+    }
+
+    fn client_info(cx: &mut App) -> acp::Implementation {
+        acp::Implementation::new("zed", release_channel::AppVersion::global(cx).to_string()).title(
+            release_channel::ReleaseChannel::try_global(cx)
+                .map(|channel| channel.display_name().to_owned()),
+        )
+    }
+
+    async fn from_process(
+        agent_id: AgentId,
+        process: transport::StdioProcess,
+        installation_lease: Option<AgentInstallationLease>,
+        agent_server_store: WeakEntity<AgentServerStore>,
+        host: Option<Entity<HostConnectionState>>,
+        cx: &mut AsyncApp,
+    ) -> Result<Self> {
         let transport::StdioProcess {
             child,
             incoming,
             outgoing,
             stderr,
             debug_log,
-        } = transport::spawn_stdio(&project, command, cx)?;
+        } = process;
         let mut child = transport::OwnedChild(child);
         let status = child.exit_status(installation_lease);
         let stderr_task = cx
@@ -250,13 +329,7 @@ impl AcpV2Connection {
                 stderr.await.log_err();
             })
             .shared();
-        let info = cx.update(|cx| {
-            acp::Implementation::new("zed", release_channel::AppVersion::global(cx).to_string())
-                .title(
-                    release_channel::ReleaseChannel::try_global(cx)
-                        .map(|channel| channel.display_name().to_owned()),
-                )
-        });
+        let info = cx.update(Self::client_info);
         // Keep cleanup from killing the child before startup error arbitration can
         // distinguish a protocol rejection from a natural process exit.
         let startup_runtime = Rc::new(RefCell::new(None));
@@ -279,6 +352,7 @@ impl AcpV2Connection {
                         runtime,
                         drain: Some(drain_sender),
                     }),
+                    host,
                     &mut cx,
                 )
                 .await
@@ -320,6 +394,7 @@ impl AcpV2Connection {
         info: acp::Implementation,
         debug_log: AcpDebugLog,
         startup: Option<StdioStartup>,
+        host: Option<Entity<HostConnectionState>>,
         cx: &mut AsyncApp,
     ) -> Result<Self> {
         let (runtime, child, stderr_task, drain_sender) = match startup {
@@ -355,6 +430,45 @@ impl AcpV2Connection {
         let cleanup = runtime::disconnect_cleanup(dispatch_tx.clone());
         let connection_future =
             with_v2_client_ingress(Client.v2().name("zed-v2"), dispatch_tx.clone())
+                .on_receive_notification(
+                    {
+                        let dispatch_tx = dispatch_tx.clone();
+                        let host = host.clone();
+                        async move |notification: ThreadStatusNotification, _connection| {
+                            if let Some(host) = &host {
+                                host::dispatch_thread_status(&dispatch_tx, host, notification);
+                            }
+                            Ok(())
+                        }
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .on_receive_notification(
+                    {
+                        let dispatch_tx = dispatch_tx.clone();
+                        let host = host.clone();
+                        async move |notification: MessageQueueNotification, _connection| {
+                            if let Some(host) = &host {
+                                host::dispatch_message_queue(&dispatch_tx, host, notification);
+                            }
+                            Ok(())
+                        }
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .on_receive_notification(
+                    {
+                        let dispatch_tx = dispatch_tx.clone();
+                        let host = host.clone();
+                        async move |notification: HostNoticeNotification, _connection| {
+                            if let Some(host) = &host {
+                                host::dispatch_notice(&dispatch_tx, host, notification.notice);
+                            }
+                            Ok(())
+                        }
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
                 .on_close({
                     let cleanup = cleanup.clone();
                     async move |_connection: V2ConnectionTo<Agent>| cleanup.await
@@ -419,8 +533,15 @@ impl AcpV2Connection {
                 acp::ClientAuthCapabilities::new().terminal(acp::TerminalAuthCapabilities::new()),
             );
         }
-        let initialize_request =
+        let mut initialize_request =
             acp::InitializeRequest::new(ProtocolVersion::V2, info).capabilities(capabilities);
+        if host.is_some() {
+            // The Host serves several agents: this names the one to Attach to.
+            initialize_request = initialize_request.meta(acp::Meta::from_iter([(
+                "zed".to_owned(),
+                serde_json::json!({ "agent": id.0.as_ref() }),
+            )]));
+        }
         let initialize_response = match connection
             .send_initialize(initialize_request.clone())
             .block_task()
@@ -464,9 +585,53 @@ impl AcpV2Connection {
             pending_session_updates,
             session_owners: Rc::new(RefCell::new(HashMap::default())),
             runtime,
+            host,
         };
         cx.update(|cx| result.refresh_auth_status(cx));
         Ok(result)
+    }
+
+    /// What the Host said about this connection's Threads, when the agent
+    /// runs in a Host.
+    pub fn host(&self) -> Option<&Entity<HostConnectionState>> {
+        self.host.as_ref()
+    }
+
+    /// Opens a Host Thread replaying from `from_turn` on, into a new
+    /// `AcpThread`. Earlier pages of a long Thread load this way: the view
+    /// releases its Thread first, since a session has one Thread at a time.
+    pub fn load_session_from_turn(
+        self: Rc<Self>,
+        session_id: acp::SessionId,
+        project: Entity<Project>,
+        work_dirs: PathList,
+        title: Option<SharedString>,
+        from_turn: usize,
+        cx: &mut App,
+    ) -> Task<Result<Entity<AcpThread>>> {
+        if self.host.is_none() {
+            return Task::ready(Err(anyhow!("Only a Host replays a Thread from a turn")));
+        }
+        let replay_from = match host_cursor(TURN_REPLAY_CURSOR, "turn", from_turn) {
+            Ok(cursor) => cursor,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        self.open_session(session_id, project, work_dirs, title, Some(replay_from), cx)
+    }
+
+    /// Tells the Host that a terminal sign-in finished, so it sends the
+    /// messages it kept while the agent needed sign-in.
+    pub fn send_signed_in(&self, cx: &mut App) -> Task<Result<()>> {
+        if self.host.is_none() {
+            return Task::ready(Ok(()));
+        }
+        let request = UntypedMessage {
+            method: SIGNED_IN_METHOD.into(),
+            params: serde_json::json!({}),
+        };
+        let response = Self::scoped_request(&self.connection, &self.dispatch_tx, request);
+        cx.foreground_executor()
+            .spawn(async move { response.await.map(|_| ()) })
     }
 
     pub fn initialize_request(&self) -> &acp::InitializeRequest {
@@ -1009,9 +1174,10 @@ impl AcpV2Connection {
         project: Entity<Project>,
         work_dirs: PathList,
         title: Option<SharedString>,
-        replay_history: bool,
+        replay_from: Option<acp::ReplayFrom>,
         cx: &mut App,
     ) -> Task<Result<Entity<AcpThread>>> {
+        let replay_history = replay_from.is_some();
         if is_connection_closed(&self.connection) {
             return Task::ready(Err(anyhow!("Agent connection is closed")));
         }
@@ -1073,7 +1239,7 @@ impl AcpV2Connection {
                         log::debug!("Abandoned session initialization ended: {error:#}");
                     }
                     cx.update(|cx| {
-                        self.open_session(session_id, project, work_dirs, title, replay_history, cx)
+                        self.open_session(session_id, project, work_dirs, title, replay_from, cx)
                     })
                     .await
                 });
@@ -1083,8 +1249,8 @@ impl AcpV2Connection {
         let mut request = acp::ResumeSessionRequest::new(session_id.clone(), context.cwd.clone())
             .additional_directories(context.additional_directories.clone())
             .mcp_servers(context.mcp_servers.clone());
-        if replay_history {
-            request = request.replay_from(acp::ReplayFrom::Start(acp::ReplayFromStart::new()));
+        if let Some(replay_from) = replay_from {
+            request = request.replay_from(replay_from);
         }
         let thread =
             match self.create_session_thread(session_id.clone(), project, context, title, cx) {
@@ -1122,6 +1288,11 @@ impl AcpV2Connection {
                     let this = this.upgrade().context("Connection was released")?;
                     let thread = thread.upgrade().context("Session was released")?;
                     cx.update(|cx| {
+                        if let Some(host) = &this.host {
+                            let page = ReplayPage::from_resume_meta(response.meta.as_ref());
+                            let session_id = thread.read(cx).session_id().clone();
+                            host.update(cx, |host, _| host.set_replay(session_id, page));
+                        }
                         if let Some(replay) = replay {
                             let mut replay = replay.borrow_mut();
                             // For older agents that omit a marker, the response still
@@ -1532,7 +1703,16 @@ impl AgentConnection for AcpV2Connection {
         title: Option<SharedString>,
         cx: &mut App,
     ) -> Task<Result<Entity<AcpThread>>> {
-        self.open_session(session_id, project, work_dirs, title, true, cx)
+        // A Host replays a long Thread page by page, the newest page first.
+        let replay_from = if self.host.is_some() {
+            match host_cursor(LAST_TURNS_REPLAY_CURSOR, "count", PAGE_TURNS) {
+                Ok(cursor) => cursor,
+                Err(error) => return Task::ready(Err(error)),
+            }
+        } else {
+            acp::ReplayFrom::Start(acp::ReplayFromStart::new())
+        };
+        self.open_session(session_id, project, work_dirs, title, Some(replay_from), cx)
     }
 
     fn resume_session(
@@ -1543,7 +1723,7 @@ impl AgentConnection for AcpV2Connection {
         title: Option<SharedString>,
         cx: &mut App,
     ) -> Task<Result<Entity<AcpThread>>> {
-        self.open_session(session_id, project, work_dirs, title, false, cx)
+        self.open_session(session_id, project, work_dirs, title, None, cx)
     }
 
     fn supports_close_session(&self) -> bool {
@@ -2416,6 +2596,7 @@ mod tests {
                     client_transport,
                     acp::Implementation::new("test", "1"),
                     AcpDebugLog::default(),
+                    None,
                     None,
                     &mut cx.to_async(),
                 ),
@@ -7589,6 +7770,7 @@ done
                     acp::Implementation::new("client-test", "1"),
                     AcpDebugLog::default(),
                     None,
+                    None,
                     &mut cx.to_async(),
                 ),
                 cx,
@@ -8229,6 +8411,7 @@ done
                 acp::Implementation::new("client", "1"),
                 AcpDebugLog::default(),
                 None,
+                None,
                 &mut cx.to_async(),
             ),
             cx,
@@ -8313,6 +8496,7 @@ done
                 client_transport,
                 acp::Implementation::new("test", "1"),
                 AcpDebugLog::default(),
+                None,
                 None,
                 &mut cx.to_async(),
             ),
@@ -8446,6 +8630,7 @@ exec sleep 60
                     runtime: Rc::new(RefCell::new(None)),
                     drain: None,
                 }),
+                None,
                 &mut cx,
             )
             .await

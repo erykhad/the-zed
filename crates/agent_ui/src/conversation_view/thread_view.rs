@@ -2106,8 +2106,11 @@ impl ThreadView {
     }
 
     fn continue_after_usage_limit(&self, cx: &mut Context<Self>) -> Option<UsageLimitContinuation> {
+        // A Host continues its own Threads, so Zed doing it too would send the agent
+        // two continue messages.
         if !AgentSettings::get_global(cx).continue_after_usage_limit
             || self.thread.read(cx).connection().agent_id().as_ref() != CLAUDE_AGENT_ID
+            || crate::host_attach::is_host_connection(self.thread.read(cx).connection())
             || self.automatic_continues >= MAX_AUTOMATIC_CONTINUES
         {
             return None;
@@ -2187,6 +2190,11 @@ impl ThreadView {
             },
             _task: task,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hit_usage_limit(&self) -> bool {
+        matches!(self.thread_error, Some(ThreadError::UsageLimit { .. }))
     }
 
     pub(crate) fn is_waiting_for_usage_limit(&self) -> bool {
