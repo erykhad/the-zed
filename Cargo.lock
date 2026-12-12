@@ -11296,6 +11296,7 @@ dependencies = [
  "log",
  "parking_lot",
  "paths",
+ "rand 0.9.4",
  "release_channel",
  "rpc",
  "schemars 1.0.4",

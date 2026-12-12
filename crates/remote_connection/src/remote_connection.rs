@@ -16,7 +16,7 @@ use gpui::{
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use release_channel::ReleaseChannel;
-use remote::{ConnectionIdentifier, RemoteClient, RemoteConnectionOptions, RemotePlatform};
+use remote::{RemoteClient, RemoteConnectionOptions, RemotePlatform};
 use semver::Version;
 use settings::Settings;
 use theme_settings::ThemeSettings;
@@ -584,13 +584,7 @@ pub fn connect_with_modal(
             )));
         };
         let prompt = modal.read(cx).prompt.clone();
-        connect(
-            ConnectionIdentifier::setup(),
-            connection_options,
-            prompt,
-            window,
-            cx,
-        )
+        connect(connection_options, prompt, window, cx)
     })
 }
 
@@ -625,16 +619,8 @@ pub fn connect_reusing_pool(
         let connection = remote::connect(connection_options, delegate.clone(), cx).await?;
 
         let (_cancel_guard, cancel_rx) = oneshot::channel::<()>();
-        cx.update(|cx| {
-            RemoteClient::new(
-                ConnectionIdentifier::setup(),
-                connection,
-                cancel_rx,
-                delegate,
-                cx,
-            )
-        })
-        .await
+        cx.update(|cx| RemoteClient::new(connection, cancel_rx, delegate, cx))
+            .await
     })
 }
 
@@ -681,16 +667,8 @@ pub fn connect_without_prompts(
         };
 
         let (_cancel_guard, cancel_rx) = oneshot::channel::<()>();
-        cx.update(|cx| {
-            RemoteClient::new(
-                ConnectionIdentifier::setup(),
-                connection,
-                cancel_rx,
-                delegate,
-                cx,
-            )
-        })
-        .await
+        cx.update(|cx| RemoteClient::new(connection, cancel_rx, delegate, cx))
+            .await
     })
 }
 
@@ -780,7 +758,6 @@ impl remote::RemoteClientDelegate for BackgroundRemoteClientDelegate {
 }
 
 pub fn connect(
-    unique_identifier: ConnectionIdentifier,
     connection_options: RemoteConnectionOptions,
     ui: Entity<RemoteConnectionPrompt>,
     window: &mut Window,
@@ -810,7 +787,7 @@ pub fn connect(
             result = connection.fuse() => result,
         }?;
 
-        cx.update(|cx| remote::RemoteClient::new(unique_identifier, connection, rx, delegate, cx))
+        cx.update(|cx| remote::RemoteClient::new(connection, rx, delegate, cx))
             .await
     })
 }

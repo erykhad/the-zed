@@ -30,6 +30,7 @@ gpui.workspace = true
 log = { workspace = true, features = ["kv_unstable_std"] }
 parking_lot.workspace = true
 paths.workspace = true
+rand = { workspace = true, features = ["thread_rng"] }
 release_channel.workspace = true
 rpc = { workspace = true, features = ["gpui"] }
 schemars.workspace = true

@@ -102,10 +102,7 @@ use project::{
     trusted_worktrees::{TrustedWorktrees, TrustedWorktreesEvent},
 };
 use release_channel::ReleaseChannel;
-use remote::{
-    RemoteClientDelegate, RemoteConnection, RemoteConnectionOptions,
-    remote_client::ConnectionIdentifier,
-};
+use remote::{RemoteClientDelegate, RemoteConnection, RemoteConnectionOptions};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use session::AppSession;
@@ -10653,15 +10650,7 @@ pub fn open_remote_project_with_new_connection(
                 .await?;
 
         let session = match cx
-            .update(|cx| {
-                remote::RemoteClient::new(
-                    ConnectionIdentifier::Workspace(workspace_id.0),
-                    remote_connection,
-                    cancel_rx,
-                    delegate,
-                    cx,
-                )
-            })
+            .update(|cx| remote::RemoteClient::new(remote_connection, cancel_rx, delegate, cx))
             .await?
         {
             Some(result) => result,
