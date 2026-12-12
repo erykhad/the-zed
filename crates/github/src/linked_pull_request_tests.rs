@@ -703,3 +703,73 @@ async fn test_link_is_read_by_number_when_its_repository_is_not_open(cx: &mut Te
     assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#12 Open, discovered"]);
     assert_eq!(pull_requests_read(&fakes), vec![12]);
 }
+
+#[gpui::test]
+async fn test_created_pull_request_is_linked_at_once(cx: &mut TestAppContext) {
+    let fakes = init_thread_test(cx);
+    add_github_repository(&fakes, "octo", "app");
+    let store = start_store(&fakes, cx);
+    let fs = FakeFs::new(cx.executor());
+    add_repository(&fs, PROJECT, "app", "feature", "tip").await;
+    let project = open_project(&fs, &[PROJECT], cx).await;
+    let on_branch = create_thread(&[PROJECT], time(0), cx);
+    checkout(&fs, PROJECT, "other", "other-tip");
+    cx.run_until_parked();
+    let elsewhere = create_thread(&[PROJECT], time(1), cx);
+    checkout(&fs, PROJECT, "feature", "tip");
+    cx.run_until_parked();
+
+    let folders_without = |thread_id, cx: &mut TestAppContext| {
+        store.read_with(cx, |store, cx| {
+            store.folders_without_pull_request(thread_id, cx)
+        })
+    };
+    assert_eq!(
+        folders_without(on_branch, cx),
+        vec![Path::new(PROJECT).to_path_buf()]
+    );
+
+    let repository = project.read_with(cx, |project, cx| {
+        project
+            .git_store()
+            .read(cx)
+            .repositories()
+            .values()
+            .next()
+            .unwrap()
+            .clone()
+    });
+    let askpass = askpass::AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {});
+    let task = store.update(cx, |store, cx| {
+        store.create_pull_request(
+            &repository,
+            crate::NewPullRequest {
+                target: GitHubRepository::new("github.com", "octo", "app"),
+                head: "feature".into(),
+                base: "main".into(),
+                title: "Add the thing".into(),
+                body: String::new(),
+                draft: false,
+            },
+            askpass,
+            cx,
+        )
+    });
+    task.await.unwrap();
+
+    assert_eq!(
+        linked(&store, on_branch, cx),
+        vec!["project: octo/app#1 Open, created in Zed"]
+    );
+    assert_eq!(linked(&store, elsewhere, cx), Vec::<String>::new());
+    assert_eq!(
+        folders_without(on_branch, cx),
+        Vec::<std::path::PathBuf>::new()
+    );
+
+    cx.run_until_parked();
+    assert_eq!(
+        linked(&store, on_branch, cx),
+        vec!["project: octo/app#1 Open, created in Zed"]
+    );
+}

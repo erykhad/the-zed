@@ -1,19 +1,33 @@
+use std::path::{Path, PathBuf};
+
 use github::{ChecksStatus, LinkedPullRequest, PullRequest, PullRequestState};
 use gpui::AnyElement;
 use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*};
+use zed_actions::git::CreatePullRequestInFolder;
 
 /// The badge for a Thread row's Linked Pull Requests: the pull request itself
 /// when there is one, which opens it on GitHub, or a rollup colored by the
-/// worst check state, which lists each repository's pull request.
+/// worst check state, which lists each repository's pull request and offers
+/// Create PR for the Thread's repositories without one.
 pub(crate) fn render_linked_pull_requests(
     ix: usize,
     linked: Vec<LinkedPullRequest>,
+    folders_without_pull_request: Vec<PathBuf>,
 ) -> Option<AnyElement> {
     match linked.as_slice() {
         [] => None,
-        [linked] => Some(render_single(ix, &linked.pull_request)),
-        _ => Some(render_rollup(ix, linked)),
+        [linked] if folders_without_pull_request.is_empty() => {
+            Some(render_single(ix, &linked.pull_request))
+        }
+        _ => Some(render_rollup(ix, linked, folders_without_pull_request)),
     }
+}
+
+fn folder_name(folder: &Path) -> String {
+    folder
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn state_style(state: PullRequestState) -> (&'static str, Color) {
@@ -35,9 +49,7 @@ fn checks_style(checks: ChecksStatus) -> (IconName, Color, &'static str) {
 
 fn summary(pull_request: &PullRequest) -> String {
     let (state_label, _) = state_style(pull_request.state);
-    let checks = pull_request
-        .checks
-        .map(|checks| checks_style(checks).2);
+    let checks = pull_request.checks.map(|checks| checks_style(checks).2);
     [Some(state_label), checks]
         .into_iter()
         .flatten()
@@ -81,7 +93,11 @@ fn render_single(ix: usize, pull_request: &PullRequest) -> AnyElement {
         .into_any_element()
 }
 
-fn render_rollup(ix: usize, linked: Vec<LinkedPullRequest>) -> AnyElement {
+fn render_rollup(
+    ix: usize,
+    linked: Vec<LinkedPullRequest>,
+    folders_without_pull_request: Vec<PathBuf>,
+) -> AnyElement {
     let worst_checks = linked
         .iter()
         .filter_map(|linked| linked.pull_request.checks)
@@ -105,22 +121,23 @@ fn render_rollup(ix: usize, linked: Vec<LinkedPullRequest>) -> AnyElement {
                                 .color(color),
                         )
                         .child(
-                            Label::new(format!("{count} PRs"))
-                                .size(LabelSize::Small)
-                                .color(color),
+                            Label::new(if count == 1 {
+                                "1 PR".to_string()
+                            } else {
+                                format!("{count} PRs")
+                            })
+                            .size(LabelSize::Small)
+                            .color(color),
                         ),
                 ),
         )
         .menu(move |window, cx| {
             let linked = linked.clone();
+            let folders_without_pull_request = folders_without_pull_request.clone();
             Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                 for linked in linked {
                     let pull_request = linked.pull_request;
-                    let folder = linked
-                        .folder
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
+                    let folder = folder_name(&linked.folder);
                     let label = format!(
                         "{folder}: {}/{}#{} · {}",
                         pull_request.key.repository.owner,
@@ -130,6 +147,20 @@ fn render_rollup(ix: usize, linked: Vec<LinkedPullRequest>) -> AnyElement {
                     );
                     let url = pull_request.url;
                     menu = menu.entry(label, None, move |_, cx| cx.open_url(&url));
+                }
+                if !folders_without_pull_request.is_empty() {
+                    menu = menu.separator();
+                }
+                for folder in folders_without_pull_request {
+                    let label = format!("{}: Create PR…", folder_name(&folder));
+                    menu = menu.entry(label, None, move |window, cx| {
+                        window.dispatch_action(
+                            Box::new(CreatePullRequestInFolder {
+                                folder: folder.clone(),
+                            }),
+                            cx,
+                        );
+                    });
                 }
                 menu
             }))

@@ -323,7 +323,20 @@ pub struct OpenWorktreeInNewWindow {
 }
 
 pub mod git {
-    use gpui::actions;
+    use std::path::PathBuf;
+
+    use gpui::{Action, actions};
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Serialize};
+
+    /// Opens the Create PR dialog for the repository that contains `folder`,
+    /// such as a Thread's folder in the sidebar.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Action)]
+    #[action(namespace = git)]
+    #[serde(deny_unknown_fields)]
+    pub struct CreatePullRequestInFolder {
+        pub folder: PathBuf,
+    }
 
     actions!(
         git,
@@ -348,7 +361,8 @@ pub mod git {
             ViewStash,
             /// Opens the git worktree selector.
             Worktree,
-            /// Creates a pull request for the current branch.
+            /// Creates a pull request for the current branch: in the Create PR
+            /// dialog for GitHub repositories, else in the browser.
             CreatePullRequest
         ]
     );

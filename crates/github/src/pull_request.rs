@@ -156,3 +156,90 @@ impl BranchPullRequest {
         }
     }
 }
+
+/// A repository the Create PR dialog can open a pull request in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestTarget {
+    pub repository: GitHubRepository,
+    /// The base the dialog starts with.
+    pub default_branch: Option<SharedString>,
+    /// The head to send: the branch name in the push remote's own repository,
+    /// `owner:branch` in its fork parent.
+    pub head: SharedString,
+    /// Whether this is the fork parent of the push remote's repository.
+    pub is_fork_parent: bool,
+}
+
+/// What the Create PR dialog starts with for a repository's checked-out branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestDefaults {
+    pub branch: SharedString,
+    /// Whether Create pushes the branch first, because it has no upstream.
+    pub needs_push: bool,
+    /// The push remote's repository first, then its fork parent.
+    pub targets: Vec<PullRequestTarget>,
+    /// The body from the repository's pull request template.
+    pub template: Option<String>,
+}
+
+/// A pull request to open from the Create PR dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewPullRequest {
+    pub target: GitHubRepository,
+    /// `branch`, or `owner:branch` for a pull request into the fork parent.
+    pub head: SharedString,
+    pub base: SharedString,
+    pub title: String,
+    pub body: String,
+    pub draft: bool,
+}
+
+/// Why a pull request couldn't be created, worded for the Create PR dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CreatePullRequestError {
+    /// No token was found for the host on this computer.
+    MissingToken(SharedString),
+    /// The branch couldn't be pushed.
+    Push(String),
+    /// GitHub rejected the request, such as for a missing title, an unknown
+    /// base, or a pull request that already exists.
+    Invalid(Vec<String>),
+    /// The token may not create pull requests in the repository.
+    NoPermission(GitHubRepository),
+    /// The repository doesn't exist or isn't visible with the token.
+    NotFound(GitHubRepository),
+    Other(String),
+}
+
+impl std::fmt::Display for CreatePullRequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingToken(host) => write!(
+                formatter,
+                "No GitHub token for {host} was found on this computer. Sign in to {host} first."
+            ),
+            Self::Push(error) => write!(formatter, "Couldn't push the branch: {error}"),
+            Self::Invalid(messages) if messages.is_empty() => {
+                write!(formatter, "GitHub rejected the pull request.")
+            }
+            Self::Invalid(messages) => write!(
+                formatter,
+                "GitHub rejected the pull request: {}",
+                messages.join(" ")
+            ),
+            Self::NoPermission(repository) => write!(
+                formatter,
+                "Your token may not create pull requests in {}/{}.",
+                repository.owner, repository.name
+            ),
+            Self::NotFound(repository) => write!(
+                formatter,
+                "{}/{} wasn't found on {}, or your token can't see it.",
+                repository.owner, repository.name, repository.host
+            ),
+            Self::Other(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for CreatePullRequestError {}

@@ -12,6 +12,8 @@ mod pull_request_store;
 pub mod test_support;
 
 #[cfg(test)]
+mod create_pull_request_tests;
+#[cfg(test)]
 mod linked_pull_request_tests;
 #[cfg(test)]
 mod pull_request_store_tests;

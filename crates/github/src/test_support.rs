@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use anyhow::Result;
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use credentials_provider::test_support::FakeCredentialsProvider;
 use futures::{AsyncReadExt as _, FutureExt as _, future::BoxFuture};
 use http_client::{AsyncBody, FakeHttpClient, HttpClient, Request, Response, Url};
@@ -128,6 +128,8 @@ pub struct FakeRequest {
     pub authorization: Option<String>,
     /// The GraphQL variables, for GraphQL requests.
     pub variables: Option<Value>,
+    /// The JSON body, for REST requests that send one.
+    pub body: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -203,6 +205,8 @@ struct FakeGitHubState {
     comparisons: HashMap<(String, String, String, String, String), String>,
     rate_limits: VecDeque<u64>,
     requests: Vec<FakeRequest>,
+    /// Repositories where creating a pull request is forbidden.
+    read_only: HashSet<(String, String, String)>,
 }
 
 /// An in-memory GitHub API for the queries the integration sends.
@@ -324,6 +328,15 @@ impl FakeGitHub {
         );
     }
 
+    /// Makes creating pull requests in `owner/name` fail as it does for a
+    /// token without write access.
+    pub fn make_read_only(&self, host: &str, owner: &str, name: &str) {
+        self.state
+            .lock()
+            .read_only
+            .insert(repository_key(host, owner, name));
+    }
+
     /// Makes the next request fail with a rate limit that asks to retry after `seconds`.
     pub fn rate_limit_next_request(&self, seconds: u64) {
         self.state.lock().rate_limits.push_back(seconds);
@@ -362,6 +375,7 @@ async fn handle_request(
         url: url.clone(),
         authorization,
         variables: variables.clone(),
+        body: body.clone().filter(|_| variables.is_none()),
     });
 
     if let Some(seconds) = state.rate_limits.pop_front() {
@@ -426,11 +440,36 @@ async fn handle_request(
                 .get("number")
                 .and_then(Value::as_u64)
                 .unwrap_or_default();
+            let response = pull_request_by_number(
+                &state,
+                &host,
+                &variable("owner"),
+                &variable("name"),
+                number,
+            );
+            return json_response(200, response);
+        }
+        if query.contains("query RepositoryWithParent(") {
+            let variables = variables.unwrap_or_default();
+            let variable = |name: &str| {
+                variables
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
             let response =
-                pull_request_by_number(&state, &host, &variable("owner"), &variable("name"), number);
+                repository_with_parent(&state, &host, &variable("owner"), &variable("name"));
             return json_response(200, response);
         }
         return json_response(200, json!({ "errors": [{ "message": "unknown query" }] }));
+    }
+
+    if method == "POST"
+        && let Some(rest) = endpoint.strip_prefix("repos/")
+        && let [owner, name, "pulls"] = rest.split('/').collect::<Vec<_>>()[..]
+    {
+        return create_pull_request(&mut state, &host, owner, name, body.unwrap_or_default());
     }
 
     if method == "GET"
@@ -556,4 +595,121 @@ fn json_response(status: u16, body: Value) -> Result<Response<AsyncBody>> {
     Ok(Response::builder()
         .status(status)
         .body(AsyncBody::from(body.to_string()))?)
+}
+
+fn repository_with_parent(state: &FakeGitHubState, host: &str, owner: &str, name: &str) -> Value {
+    let Some(repository) = state.repositories.get(&repository_key(host, owner, name)) else {
+        return json!({
+            "data": { "repository": null },
+            "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository" }],
+        });
+    };
+    let parent = repository
+        .parent
+        .as_ref()
+        .map(|(parent_owner, parent_name)| {
+            let default_branch = state
+                .repositories
+                .get(&repository_key(host, parent_owner, parent_name))
+                .map(|parent| json!({ "name": parent.default_branch }));
+            json!({
+                "name": parent_name,
+                "owner": { "login": parent_owner },
+                "defaultBranchRef": default_branch,
+            })
+        });
+    json!({
+        "data": {
+            "repository": {
+                "defaultBranchRef": { "name": repository.default_branch },
+                "parent": parent,
+            }
+        }
+    })
+}
+
+/// `POST repos/{owner}/{name}/pulls`, with GitHub's validation errors for a
+/// missing title and for a head that already has an open pull request.
+fn create_pull_request(
+    state: &mut FakeGitHubState,
+    host: &str,
+    owner: &str,
+    name: &str,
+    body: Value,
+) -> Result<Response<AsyncBody>> {
+    let key = repository_key(host, owner, name);
+    if !state.repositories.contains_key(&key) {
+        return json_response(404, json!({ "message": "Not Found" }));
+    }
+    if state.read_only.contains(&key) {
+        return json_response(
+            403,
+            json!({ "message": "Resource not accessible by personal access token" }),
+        );
+    }
+    let field = |name: &str| {
+        body.get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (title, head) = (field("title"), field("head"));
+    if title.is_empty() {
+        return json_response(
+            422,
+            json!({
+                "message": "Validation Failed",
+                "errors": [{ "resource": "PullRequest", "field": "title", "code": "missing_field" }],
+            }),
+        );
+    }
+    let (head_owner, head_ref_name) = match head.split_once(':') {
+        Some((head_owner, head_ref_name)) => (head_owner.to_string(), head_ref_name.to_string()),
+        None => (owner.to_string(), head.clone()),
+    };
+    let pull_requests = state.pull_requests.entry(key).or_default();
+    if pull_requests.iter().any(|pull_request| {
+        pull_request.state == "OPEN"
+            && pull_request.head_ref_name == head_ref_name
+            && pull_request.head_owner.eq_ignore_ascii_case(&head_owner)
+    }) {
+        return json_response(
+            422,
+            json!({
+                "message": "Validation Failed",
+                "errors": [{
+                    "resource": "PullRequest",
+                    "code": "custom",
+                    "message": format!("A pull request already exists for {head_owner}:{head_ref_name}."),
+                }],
+            }),
+        );
+    }
+    let number = pull_requests
+        .iter()
+        .map(|pull_request| pull_request.number)
+        .max()
+        .unwrap_or_default()
+        + 1;
+    let draft = body.get("draft").and_then(Value::as_bool).unwrap_or(false);
+    let head_sha = format!("{head_ref_name}-tip");
+    pull_requests.push(FakePullRequest {
+        title: title.clone(),
+        is_draft: draft,
+        ..FakePullRequest::open(number, &head_owner, name, &head_ref_name, &head_sha)
+    });
+    json_response(
+        201,
+        json!({
+            "number": number,
+            "title": title,
+            "html_url": format!("https://{host}/{owner}/{name}/pull/{number}"),
+            "draft": draft,
+            "head": {
+                "ref": head_ref_name,
+                "sha": head_sha,
+                "repo": { "name": name, "owner": { "login": head_owner } },
+            },
+        }),
+    )
 }

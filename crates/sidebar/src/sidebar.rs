@@ -6275,11 +6275,11 @@ impl Sidebar {
         };
 
         let pull_request_badge = github::PullRequestStore::global(cx).and_then(|store| {
+            let store = store.read(cx);
             pull_request_badge::render_linked_pull_requests(
                 ix,
-                store
-                    .read(cx)
-                    .linked_pull_requests(thread.metadata.thread_id, cx),
+                store.linked_pull_requests(thread.metadata.thread_id, cx),
+                store.folders_without_pull_request(thread.metadata.thread_id, cx),
             )
         });
 

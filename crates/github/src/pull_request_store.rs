@@ -5,27 +5,30 @@ use std::time::{Duration, Instant};
 use crate::client::Client;
 use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder};
 use crate::pull_request::{
-    BranchPullRequest, GitHubRepository, LinkSource, LinkedPullRequest, PullRequest,
-    PullRequestKey,
+    BranchPullRequest, CreatePullRequestError, GitHubRepository, LinkSource, LinkedPullRequest,
+    NewPullRequest, PullRequest, PullRequestDefaults, PullRequestKey, PullRequestTarget,
 };
 use crate::{GitHubDependencies, GitHubSettings};
 use agent_ui::ThreadId;
 use agent_ui::thread_metadata_store::{ThreadMetadata, ThreadMetadataStore};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+use askpass::AskPassDelegate;
 use collections::{HashMap, HashSet};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use git::repository::{PushOptions, UpstreamTracking};
 use git::{GitHostingProvider as _, GitHostingProviderRegistry};
 use git_hosting_providers::Github;
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, SharedString, Subscription,
     Task, TaskExt as _, WeakEntity,
 };
-use project::Project;
 use project::git_store::{
     GitStore, GitStoreEvent, Repository, RepositoryEvent, RepositorySnapshot,
 };
+use project::{Project, ProjectPath};
 use settings::{Settings as _, SettingsStore};
+use util::rel_path::RelPath;
 
 const FOCUS_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const OPEN_PULL_REQUEST_REFRESH_INTERVAL: Duration = Duration::from_secs(2 * 60);
@@ -227,7 +230,9 @@ impl PullRequestStore {
                 let git_store = project.git_store().clone();
                 let project = cx.entity().downgrade();
                 store
-                    .update(cx, |store, cx| store.track_git_store(project, git_store, cx))
+                    .update(cx, |store, cx| {
+                        store.track_git_store(project, git_store, cx)
+                    })
                     .ok();
             }
         })
@@ -458,6 +463,257 @@ impl PullRequestStore {
         Some(target.repository.host.clone())
     }
 
+    /// Whether the Create PR dialog can open pull requests for the
+    /// repository: the integration is on and its `origin` or `upstream`
+    /// remote is on GitHub.
+    pub fn creates_pull_requests_for(&self, repository: &Entity<Repository>, cx: &App) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let snapshot = repository.read(cx);
+        let registry = GitHostingProviderRegistry::try_global(cx);
+        [&snapshot.remote_origin_url, &snapshot.remote_upstream_url]
+            .into_iter()
+            .flatten()
+            .any(|url| github_repository(url, registry.clone()).is_some())
+    }
+
+    /// What the Create PR dialog starts with for the repository's checked-out
+    /// branch: the push remote's GitHub repository and its fork parent, each
+    /// with its default branch, and the pull request template.
+    pub fn pull_request_defaults(
+        &mut self,
+        repository: &Entity<Repository>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<PullRequestDefaults>> {
+        let client = self.client.clone();
+        let project = self.project_for_repository(repository);
+        let repository = repository.clone();
+        cx.spawn(async move |_, cx| {
+            let (branch, needs_push, work_directory) = repository.read_with(cx, |snapshot, _| {
+                (
+                    local_branch(snapshot),
+                    branch_needs_push(snapshot),
+                    snapshot.work_directory_abs_path.clone(),
+                )
+            });
+            let branch = branch.context("No branch is checked out.")?;
+            let remote_urls = read_remote_urls(&repository, &branch, cx).await;
+            let (remote_name, head) =
+                push_destination(&repository, &branch, &remote_urls.by_name, cx)
+                    .await
+                    .context("The branch has no remote to push to.")?;
+            let registry = cx.update(|cx| GitHostingProviderRegistry::try_global(cx));
+            let own = remote_urls
+                .by_name
+                .get(&remote_name)
+                .and_then(|url| github_repository(url, registry))
+                .with_context(|| format!("The remote {remote_name} isn't on GitHub."))?;
+            let token = client
+                .token(&own.host, cx)
+                .await
+                .ok_or_else(|| CreatePullRequestError::MissingToken(own.host.clone()))?;
+            let repository_info = client
+                .repository_with_parent(&own, &token)
+                .await?
+                .ok_or_else(|| CreatePullRequestError::NotFound(own.clone()))?;
+
+            let mut targets = vec![PullRequestTarget {
+                repository: own.clone(),
+                default_branch: repository_info.default_branch,
+                head: head.clone(),
+                is_fork_parent: false,
+            }];
+            if let Some((parent, default_branch)) = repository_info.parent {
+                targets.push(PullRequestTarget {
+                    repository: parent,
+                    default_branch,
+                    head: format!("{}:{head}", own.owner).into(),
+                    is_fork_parent: true,
+                });
+            }
+            let template = match project {
+                Some(project) => load_template(&project, &work_directory, cx).await,
+                None => None,
+            };
+            Ok(PullRequestDefaults {
+                branch: branch.name,
+                needs_push,
+                targets,
+                template,
+            })
+        })
+    }
+
+    /// Opens a pull request for the repository's checked-out branch, pushing
+    /// the branch first when it has no upstream. The Threads whose Thread
+    /// Branch it is get it as their Linked Pull Request right away.
+    pub fn create_pull_request(
+        &mut self,
+        repository: &Entity<Repository>,
+        request: NewPullRequest,
+        askpass: AskPassDelegate,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<PullRequest, CreatePullRequestError>> {
+        let client = self.client.clone();
+        let repository = repository.clone();
+        cx.spawn(async move |this, cx| {
+            let (branch, needs_push) = repository.read_with(cx, |snapshot, _| {
+                (local_branch(snapshot), branch_needs_push(snapshot))
+            });
+            let branch = branch
+                .ok_or_else(|| CreatePullRequestError::Other("No branch is checked out.".into()))?;
+            if needs_push {
+                let remote_urls = read_remote_urls(&repository, &branch, cx).await;
+                let (remote_name, remote_branch) =
+                    push_destination(&repository, &branch, &remote_urls.by_name, cx)
+                        .await
+                        .ok_or_else(|| {
+                            CreatePullRequestError::Push(
+                                "The branch has no remote to push to.".into(),
+                            )
+                        })?;
+                let push = repository.update(cx, |repository, cx| {
+                    repository.push(
+                        branch.name.clone(),
+                        remote_branch,
+                        remote_name.into(),
+                        Some(PushOptions::SetUpstream),
+                        askpass,
+                        cx,
+                    )
+                });
+                match push.await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => {
+                        return Err(CreatePullRequestError::Push(format!("{error:#}")));
+                    }
+                    Err(_) => {
+                        return Err(CreatePullRequestError::Push(
+                            "The push was canceled.".into(),
+                        ));
+                    }
+                }
+            }
+
+            let token = client
+                .token(&request.target.host, cx)
+                .await
+                .ok_or_else(|| CreatePullRequestError::MissingToken(request.target.host.clone()))?;
+            let pull_request = client.create_pull_request(&request, &token).await?;
+            this.update(cx, |this, cx| {
+                this.pull_request_created(&repository, &branch.name, pull_request.clone(), cx)
+            })
+            .ok();
+            Ok(pull_request)
+        })
+    }
+
+    /// Links a pull request created from Zed to the Thread folders on its
+    /// branch, except those with a link set by hand, and shows it at once.
+    fn pull_request_created(
+        &mut self,
+        repository: &Entity<Repository>,
+        branch: &SharedString,
+        pull_request: PullRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let key = LookupKey {
+            repository_id: repository.entity_id(),
+            branch: branch.clone(),
+        };
+        let folders_on_branch = self
+            .threads
+            .iter()
+            .filter(|(_, thread)| !thread.metadata.archived)
+            .flat_map(|(thread_id, thread)| {
+                thread
+                    .folders
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, folder)| {
+                        folder
+                            .link
+                            .as_ref()
+                            .is_none_or(|link| link.source != LinkSource::SetByHand)
+                            && self.folder_lookup(&thread.metadata, folder, cx)
+                                == FolderLookup::Branch(key.clone())
+                    })
+                    .map(|(index, _)| (*thread_id, index))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        for (thread_id, index) in folders_on_branch {
+            let Some(folder) = self
+                .threads
+                .get_mut(&thread_id)
+                .and_then(|thread| thread.folders.get_mut(index))
+            else {
+                continue;
+            };
+            folder.link = Some(Link {
+                key: pull_request.key.clone(),
+                source: LinkSource::CreatedInZed,
+            });
+            self.db_writes
+                .unbounded_send(DbWrite::SaveFolder(thread_id, folder.clone()))
+                .log_err();
+        }
+        if let Some(lookup) = self.branch_lookups.get_mut(&key) {
+            lookup
+                .links
+                .insert(pull_request.key.clone(), pull_request.clone());
+            lookup.checked_links.insert(pull_request.key.clone());
+            lookup.status = BranchPullRequest::PullRequest(pull_request);
+        }
+        // A lookup that started before the pull request existed would hide it again.
+        self.start_refresh(key, RefreshReason::Pushed, cx);
+        cx.notify();
+    }
+
+    /// The Thread's repository folders whose Thread Branch GitHub has no pull
+    /// request for, in the Thread's folder order, so Create PR can be offered.
+    pub fn folders_without_pull_request(&self, thread_id: ThreadId, cx: &App) -> Vec<PathBuf> {
+        let Some(thread) = self.threads.get(&thread_id) else {
+            return Vec::new();
+        };
+        if !self.enabled || thread.metadata.archived {
+            return Vec::new();
+        }
+        thread
+            .folders
+            .iter()
+            .filter(|folder| folder.link.is_none())
+            .filter(
+                |folder| match self.folder_lookup(&thread.metadata, folder, cx) {
+                    FolderLookup::Branch(key) => self
+                        .branch_lookups
+                        .get(&key)
+                        .is_some_and(|lookup| lookup.status == BranchPullRequest::NoPullRequest),
+                    FolderLookup::Link(_) | FolderLookup::None => false,
+                },
+            )
+            .map(|folder| folder.path.clone())
+            .collect()
+    }
+
+    /// The open repository that contains `path`, preferring the innermost one.
+    pub fn repository_for_path(&self, path: &Path) -> Option<Entity<Repository>> {
+        self.repositories
+            .values()
+            .filter(|tracked| path.starts_with(&tracked.work_directory))
+            .max_by_key(|tracked| tracked.work_directory.components().count())
+            .and_then(|tracked| tracked.repository.upgrade())
+    }
+
+    fn project_for_repository(&self, repository: &Entity<Repository>) -> Option<Entity<Project>> {
+        let tracked = self.repositories.get(&repository.entity_id())?;
+        self.git_stores
+            .get(&tracked.git_store_id)?
+            .project
+            .upgrade()
+    }
+
     /// Saves `token` for `host` in the keychain, where it takes precedence
     /// over environment variables and `gh`, and looks up again every pull
     /// request on that host. Fails when the keychain can't be written, such
@@ -650,7 +906,8 @@ impl PullRequestStore {
         let count_before = self.branch_lookups.len() + self.link_lookups.len();
         self.branch_lookups
             .retain(|key, _| wanted_branches.contains(key));
-        self.link_lookups.retain(|key, _| wanted_links.contains(key));
+        self.link_lookups
+            .retain(|key, _| wanted_links.contains(key));
         let mut changed = self.branch_lookups.len() + self.link_lookups.len() != count_before;
 
         for key in wanted_branches {
@@ -823,7 +1080,11 @@ impl PullRequestStore {
         cx: &App,
     ) -> Option<SharedString> {
         let repository_id = self.repository_for_folder(metadata, folder, cx)?;
-        let repository = self.repositories.get(&repository_id)?.repository.upgrade()?;
+        let repository = self
+            .repositories
+            .get(&repository_id)?
+            .repository
+            .upgrade()?;
         let branch = repository.read(cx).branch.as_ref()?;
         Some(SharedString::from(branch.name().to_string()))
     }
@@ -942,10 +1203,7 @@ impl PullRequestStore {
             };
             let mut folders = Vec::with_capacity(checked_out.len());
             for (path, branch) in checked_out {
-                let position = thread
-                    .folders
-                    .iter()
-                    .position(|folder| folder.path == path);
+                let position = thread.folders.iter().position(|folder| folder.path == path);
                 let mut folder = match position {
                     Some(position) => thread.folders.remove(position),
                     None => {
@@ -1064,9 +1322,7 @@ impl PullRequestStore {
                     .into_iter()
                     .chain(lookup.links.values())
                     .any(|pull_request| !pull_request.state.is_open()),
-                all_links_read: links
-                    .keys()
-                    .all(|link| lookup.checked_links.contains(link)),
+                all_links_read: links.keys().all(|link| lookup.checked_links.contains(link)),
                 links,
             })
         })?
@@ -1337,9 +1593,14 @@ impl PullRequestStore {
                         Err(_) => return,
                     };
                 let pull_request = if enabled {
-                    match check_links(&client, [(key.clone(), true)].into_iter().collect(), None, cx)
-                        .await
-                        .remove(&key)
+                    match check_links(
+                        &client,
+                        [(key.clone(), true)].into_iter().collect(),
+                        None,
+                        cx,
+                    )
+                    .await
+                    .remove(&key)
                     {
                         Some(LinkCheck::Found { pull_request, .. }) => Some(Some(pull_request)),
                         Some(LinkCheck::Missing) => Some(None),
@@ -1472,6 +1733,57 @@ fn local_branch(snapshot: &RepositorySnapshot) -> Option<LocalBranch> {
     })
 }
 
+/// Whether the checked-out branch has no upstream to push to yet.
+fn branch_needs_push(snapshot: &RepositorySnapshot) -> bool {
+    snapshot.branch.as_ref().is_some_and(|branch| {
+        branch
+            .upstream
+            .as_ref()
+            .is_none_or(|upstream| matches!(upstream.tracking, UpstreamTracking::Gone))
+    })
+}
+
+const TEMPLATE_FILE_NAME: &str = "pull_request_template.md";
+
+/// Reads the first `pull_request_template.md` in `.github/`, the root, then
+/// `docs/`, matching names case-insensitively, as GitHub does. Folders of
+/// several templates are ignored, since GitHub only offers them by URL.
+async fn load_template(
+    project: &Entity<Project>,
+    work_directory: &Path,
+    cx: &mut AsyncApp,
+) -> Option<String> {
+    let open = project.update(cx, |project, cx| {
+        let (worktree, root) = project.find_worktree(work_directory, cx)?;
+        let snapshot = worktree.read(cx).snapshot();
+        let named = |parent: &RelPath, name: &str, directory: bool| {
+            snapshot
+                .child_entries(parent)
+                .find(|entry| {
+                    entry.is_dir() == directory
+                        && entry
+                            .path
+                            .file_name()
+                            .is_some_and(|file_name| file_name.eq_ignore_ascii_case(name))
+                })
+                .map(|entry| entry.path.clone())
+        };
+        let path = [Some(".github"), None, Some("docs")]
+            .into_iter()
+            .find_map(|directory| {
+                let directory = match directory {
+                    Some(name) => named(&root, name, true)?,
+                    None => root.clone(),
+                };
+                named(&directory, TEMPLATE_FILE_NAME, false)
+            })?;
+        let worktree_id = snapshot.id();
+        Some(project.open_buffer(ProjectPath { worktree_id, path }, cx))
+    })?;
+    let buffer = open.await.log_err()?;
+    Some(buffer.read_with(cx, |buffer, _| buffer.text()))
+}
+
 async fn read_remote_urls(
     repository: &Entity<Repository>,
     branch: &LocalBranch,
@@ -1510,20 +1822,9 @@ async fn resolve_target(
     remote_urls: &HashMap<String, String>,
     cx: &mut AsyncApp,
 ) -> Resolution {
-    let upstream = branch.upstream_ref.as_ref().and_then(|upstream_ref| {
-        split_remote_ref(upstream_ref, remote_urls.keys().map(String::as_str))
-    });
-    let (remote_name, head) = match upstream {
-        Some((remote_name, head)) => (
-            remote_name.to_string(),
-            SharedString::from(head.to_string()),
-        ),
-        None => {
-            let Some(remote_name) = push_remote(repository, branch, remote_urls, cx).await else {
-                return Resolution::NotApplicable;
-            };
-            (remote_name, branch.name.clone())
-        }
+    let Some((remote_name, head)) = push_destination(repository, branch, remote_urls, cx).await
+    else {
+        return Resolution::NotApplicable;
     };
 
     let default_branch = branch.remote_default_branch.as_ref().map(|default_branch| {
@@ -1551,6 +1852,29 @@ async fn resolve_target(
             tip: branch.tip.clone(),
         }),
         None => Resolution::NotApplicable,
+    }
+}
+
+/// The remote a branch pushes to and the branch's name there: its remote
+/// upstream, else the push remote with the local name.
+async fn push_destination(
+    repository: &Entity<Repository>,
+    branch: &LocalBranch,
+    remote_urls: &HashMap<String, String>,
+    cx: &mut AsyncApp,
+) -> Option<(String, SharedString)> {
+    let upstream = branch.upstream_ref.as_ref().and_then(|upstream_ref| {
+        split_remote_ref(upstream_ref, remote_urls.keys().map(String::as_str))
+    });
+    match upstream {
+        Some((remote_name, head)) => Some((
+            remote_name.to_string(),
+            SharedString::from(head.to_string()),
+        )),
+        None => {
+            let remote_name = push_remote(repository, branch, remote_urls, cx).await?;
+            Some((remote_name, branch.name.clone()))
+        }
     }
 }
 

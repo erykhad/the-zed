@@ -13,8 +13,8 @@ use util::ResultExt as _;
 
 use crate::GitHubDependencies;
 use crate::pull_request::{
-    ChecksStatus, GitHubRepository, Mergeability, PullRequest, PullRequestKey, PullRequestState,
-    ReviewDecision,
+    ChecksStatus, CreatePullRequestError, GitHubRepository, Mergeability, NewPullRequest,
+    PullRequest, PullRequestKey, PullRequestState, ReviewDecision,
 };
 
 const GH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -321,6 +321,90 @@ impl Client {
         Ok(contained)
     }
 
+    /// Reads the repository's default branch and its fork parent, if any.
+    /// `None` when GitHub has no such repository, or it isn't visible with this token.
+    pub async fn repository_with_parent(
+        &self,
+        repository: &GitHubRepository,
+        token: &str,
+    ) -> Result<Option<RepositoryWithParent>> {
+        let data: RepositoryWithParentData = self
+            .graphql(
+                &repository.host,
+                token,
+                REPOSITORY_WITH_PARENT_QUERY,
+                json!({ "owner": repository.owner, "name": repository.name }),
+            )
+            .await?;
+        Ok(data.repository.map(|node| RepositoryWithParent {
+            default_branch: node.default_branch_ref.map(|branch| branch.name.into()),
+            parent: node.parent.map(|parent| {
+                (
+                    GitHubRepository::new(repository.host.clone(), parent.owner.login, parent.name),
+                    parent.default_branch_ref.map(|branch| branch.name.into()),
+                )
+            }),
+        }))
+    }
+
+    /// Opens a pull request in `request.target`.
+    pub async fn create_pull_request(
+        &self,
+        request: &NewPullRequest,
+        token: &str,
+    ) -> Result<PullRequest, CreatePullRequestError> {
+        let target = &request.target;
+        let body = serde_json::to_vec(&json!({
+            "title": request.title,
+            "body": request.body,
+            "head": request.head,
+            "base": request.base,
+            "draft": request.draft,
+        }))
+        .map_err(|error| CreatePullRequestError::Other(error.to_string()))?;
+        let path = format!("repos/{}/{}/pulls", target.owner, target.name);
+        let response = self
+            .send(&target.host, token, Method::POST, &path, Some(body))
+            .await
+            .map_err(|error| CreatePullRequestError::Other(format!("{error:#}")))?;
+        if response.status.is_success() {
+            let node: RestPullRequest = serde_json::from_slice(&response.body).map_err(|error| {
+                CreatePullRequestError::Other(format!(
+                    "GitHub created the pull request, but its response couldn't be read: {error}"
+                ))
+            })?;
+            return Ok(node.into_pull_request(target));
+        }
+        let error = serde_json::from_slice::<RestError>(&response.body).ok();
+        Err(match response.status {
+            StatusCode::UNPROCESSABLE_ENTITY => {
+                let mut messages = error
+                    .as_ref()
+                    .map(|error| {
+                        error
+                            .errors
+                            .iter()
+                            .filter_map(RestErrorDetail::message)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if messages.is_empty() {
+                    messages.extend(error.map(|error| error.message));
+                }
+                CreatePullRequestError::Invalid(messages)
+            }
+            StatusCode::FORBIDDEN => CreatePullRequestError::NoPermission(target.clone()),
+            StatusCode::NOT_FOUND => CreatePullRequestError::NotFound(target.clone()),
+            status => CreatePullRequestError::Other(format!(
+                "GitHub returned {status}: {}",
+                error.map_or_else(
+                    || String::from_utf8_lossy(&response.body).into_owned(),
+                    |error| error.message
+                )
+            )),
+        })
+    }
+
     async fn graphql<T: for<'de> Deserialize<'de>>(
         &self,
         host: &SharedString,
@@ -532,6 +616,127 @@ query PullRequestByNumber($owner: String!, $name: String!, $number: Int!) {
   }
 }
 ";
+
+pub(crate) struct RepositoryWithParent {
+    pub default_branch: Option<SharedString>,
+    /// The repository this one is a fork of, with its default branch.
+    pub parent: Option<(GitHubRepository, Option<SharedString>)>,
+}
+
+const REPOSITORY_WITH_PARENT_QUERY: &str = "
+query RepositoryWithParent($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    parent {
+      name
+      owner { login }
+      defaultBranchRef { name }
+    }
+  }
+}
+";
+
+#[derive(Deserialize)]
+struct RepositoryWithParentData {
+    repository: Option<RepositoryWithParentNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RepositoryWithParentNode {
+    default_branch_ref: Option<RefNode>,
+    parent: Option<ParentRepositoryNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ParentRepositoryNode {
+    name: String,
+    owner: OwnerNode,
+    default_branch_ref: Option<RefNode>,
+}
+
+/// A pull request as GitHub's REST API returns it.
+#[derive(Deserialize)]
+struct RestPullRequest {
+    number: u64,
+    title: String,
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
+    head: RestBranch,
+}
+
+#[derive(Deserialize)]
+struct RestBranch {
+    #[serde(rename = "ref")]
+    ref_name: String,
+    sha: String,
+    repo: Option<RestRepository>,
+}
+
+#[derive(Deserialize)]
+struct RestRepository {
+    name: String,
+    owner: OwnerNode,
+}
+
+impl RestPullRequest {
+    fn into_pull_request(self, repository: &GitHubRepository) -> PullRequest {
+        PullRequest {
+            key: PullRequestKey {
+                repository: repository.clone(),
+                number: self.number,
+            },
+            title: self.title.into(),
+            url: self.html_url.into(),
+            state: if self.draft {
+                PullRequestState::Draft
+            } else {
+                PullRequestState::Open
+            },
+            checks: None,
+            review_decision: None,
+            mergeability: Mergeability::Unknown,
+            head_ref_name: self.head.ref_name.into(),
+            head_sha: self.head.sha.into(),
+            head_repository: self.head.repo.map(|head| {
+                GitHubRepository::new(repository.host.clone(), head.owner.login, head.name)
+            }),
+            closed_at: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RestError {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    errors: Vec<RestErrorDetail>,
+}
+
+/// One validation error. GitHub sends either a message, or a field and a code.
+#[derive(Deserialize)]
+struct RestErrorDetail {
+    message: Option<String>,
+    field: Option<String>,
+    code: Option<String>,
+}
+
+impl RestErrorDetail {
+    fn message(&self) -> Option<String> {
+        if let Some(message) = &self.message {
+            return Some(message.clone());
+        }
+        match (self.field.as_deref(), self.code.as_deref()) {
+            (Some(field), Some("invalid")) => Some(format!("The {field} is invalid.")),
+            (Some(field), Some("missing_field")) => Some(format!("The {field} is missing.")),
+            (Some(field), Some(code)) => Some(format!("The {field} is {code}.")),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct PullRequestByNumberData {

@@ -71,6 +71,22 @@ Zed remembers each Thread's pull request, its **Linked Pull Request**, and reads
 
 The Thread's pull request is read by number even while the Thread's project isn't open, so its badge stays until the project is open again.
 
+## Create a pull request
+
+Run `git: Create Pull Request` from the command palette, or click **Create Pull Request** on the toast after a push. For a repository whose remote is on GitHub, Zed opens the Create PR dialog for the checked-out branch:
+
+- **Repository**: in a project with several repositories, the one to create the pull request in. It starts with the active repository.
+- **Target Repository**: the repository the branch pushes to. If GitHub reports that repository as a fork, the repository it was forked from is offered too, marked "fork parent". Zed never targets the parent unless you pick it.
+- **Base**: the branch to merge into. It starts with the target repository's default branch.
+- **Title** and **Description**. The description starts with the repository's pull request template: the first `pull_request_template.md` in `.github/`, then the root, then `docs/`, with any capitalization. A folder of several templates, such as `.github/PULL_REQUEST_TEMPLATE/`, is ignored.
+- **Draft**, to create a draft pull request.
+
+**Create** pushes the branch first when it has no upstream, then creates the pull request. If GitHub rejects it, for example because the title is missing or a pull request for the branch already exists, or because the token may not create pull requests in that repository, the dialog shows why. Creating a pull request needs a token with write access to pull requests, such as a fine-grained token with the "Pull requests: Read and write" permission. **Open in Browser** opens GitHub's own form with the same choices instead.
+
+A pull request created in Zed becomes the Linked Pull Request of every Thread whose branch it is, so their badges show it right away. When a Thread with several repositories has a pull request in one of them, its badge becomes a rollup that also lists the repositories whose branch has no pull request on GitHub yet, each with **Create PR…**.
+
+For a repository on another host, such as GitLab, `git: Create Pull Request` opens that host's form in the browser.
+
 ## Freshness
 
 Zed looks the pull requests of the checked-out branch and of each Thread up again:
