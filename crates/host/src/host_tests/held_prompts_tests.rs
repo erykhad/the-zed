@@ -1,13 +1,7 @@
-use crate::host_tests::{
-    AGENT_ID, FakeAgent, FakeClient, TestLauncher, agent_text, running, thread_status, update,
-    update_raw, user_message,
-};
-use crate::{Host, PROMPT_EXPIRY, SIGNED_IN_METHOD};
-use agent_client_protocol::{Error, RequestCancellationHandle, UntypedMessage};
-use parking_lot::Mutex;
-use scheduler::{BackgroundExecutor, Task, TestScheduler};
-use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use super::*;
+use crate::records::Records;
+use agent_client_protocol::RequestCancellationHandle;
+use std::time::Duration;
 
 #[test]
 fn a_permission_request_raised_while_detached_is_answered_by_the_next_client() {
@@ -239,7 +233,7 @@ fn elicitations_are_held_and_the_first_answer_wins() {
             clients.push((client, responder));
         }
         assert_eq!(list_status(&clients[0].0).await, "waiting_for_you");
-        let (_, responder_b) = clients.pop().expect("client b");
+        let (_client_b, responder_b) = clients.pop().expect("client b");
         let (client_a, responder_a) = clients.pop().expect("client a");
 
         responder_a
@@ -318,7 +312,7 @@ fn stop_cancels_held_prompts_and_withdraws_them_everywhere() {
             permission_params(&session_id),
         );
         let (request_a, responder_a) = client_a.next_request().await;
-        client_b.next_request().await;
+        let _permission_b = client_b.next_request().await;
         let question = AgentRequest::send(
             &agent,
             &executor,
@@ -326,7 +320,7 @@ fn stop_cancels_held_prompts_and_withdraws_them_everywhere() {
             question_params(&session_id),
         );
         let (_, question_responder_a) = client_a.next_request().await;
-        client_b.next_request().await;
+        let _question_b = client_b.next_request().await;
         client_a.take_notifications();
 
         client_b.notify("session/cancel", json!({"sessionId": session_id}));
@@ -490,7 +484,8 @@ fn subagent_traffic_reaches_the_root_threads_clients_and_its_replay() {
         client_a.initialize(AGENT_ID).await.expect("initialize");
         let session_id = client_a.new_session(&agent).await;
 
-        let announcement = json!({"sessionUpdate": "subagent_update", "sessionId": "child", "title": "Explore"});
+        let announcement =
+            json!({"sessionUpdate": "subagent_update", "sessionId": "child", "title": "Explore"});
         agent.send_update(&session_id, user_message("user-1", "Explore"));
         agent.send_raw_update(&session_id, announcement.clone());
         agent.send_update("child", agent_text("Looking"));
@@ -603,6 +598,61 @@ fn a_page_of_history_announces_the_subagents_whose_traffic_it_replays() {
                 update(&session_id, user_message("user-2", "More")),
                 update("child", agent_text("Still looking")),
                 update("grandchild", agent_text("Deeper")),
+            ]
+        );
+    });
+}
+
+#[test]
+fn subagent_traffic_is_restored_with_its_root_thread_after_a_restart() {
+    let database = tempfile::tempdir().expect("temporary folder");
+    let database = database.path().join("host.db");
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let records = Records::open_for_tests(&database)
+            .await
+            .expect("open records");
+        let host =
+            Host::with_records(executor.clone(), launcher.clone(), records).expect("load records");
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        let announcement = json!({"sessionUpdate": "subagent_update", "sessionId": "child"});
+        agent.send_update(&session_id, user_message("user-0", "Explore"));
+        agent.send_raw_update(&session_id, announcement.clone());
+        agent.send_update("child", user_message("child-0", "Look around"));
+        agent.send_update("child", agent_text("Looking"));
+        scheduler.run();
+        drop(client);
+        drop(agent);
+        drop(host);
+        scheduler.run();
+
+        let records = Records::open_for_tests(&database)
+            .await
+            .expect("open records");
+        let host = Host::with_records(executor.clone(), TestLauncher::new(), records)
+            .expect("load records");
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let response = client
+            .resume(&session_id, json!({"type": "start"}))
+            .await
+            .expect("resume");
+        assert_eq!(
+            response["_meta"]["zed"]["replay"],
+            json!({"fromTurn": 0, "turnCount": 1}),
+            "a subagent's message doesn't start a turn of its root Thread"
+        );
+        assert_eq!(
+            client.take_notifications()[..4],
+            [
+                update(&session_id, user_message("user-0", "Explore")),
+                update_raw(&session_id, announcement),
+                update("child", user_message("child-0", "Look around")),
+                update("child", agent_text("Looking")),
             ]
         );
     });

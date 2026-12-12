@@ -94,12 +94,16 @@ impl PromptKind {
                     .and_then(Value::as_array)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                let reject = ["reject_once", "reject_always"].into_iter().find_map(|kind| {
-                    options
-                        .iter()
-                        .find(|option| option.get("kind").and_then(Value::as_str) == Some(kind))?
-                        .get("optionId")
-                });
+                let reject = ["reject_once", "reject_always"]
+                    .into_iter()
+                    .find_map(|kind| {
+                        options
+                            .iter()
+                            .find(|option| {
+                                option.get("kind").and_then(Value::as_str) == Some(kind)
+                            })?
+                            .get("optionId")
+                    });
                 match reject {
                     Some(option_id) => {
                         json!({"outcome": {"outcome": "selected", "optionId": option_id}})
@@ -143,7 +147,11 @@ impl HeldPrompt {
 
     /// Cancels the prompt on a client that is still connected.
     pub(crate) fn withdraw_from(&mut self, client_id: ClientId) {
-        for asked in self.asked.iter().filter(|asked| asked.client_id == client_id) {
+        for asked in self
+            .asked
+            .iter()
+            .filter(|asked| asked.client_id == client_id)
+        {
             if let Err(error) = asked.cancellation.cancel() {
                 log::debug!("couldn't withdraw a prompt: {error}");
             }
@@ -238,7 +246,14 @@ impl HostState {
         for (client_id, connection) in attached {
             let ask_id = self.next_prompt_id;
             self.next_prompt_id += 1;
-            ask(host, &thread_key, &mut prompt, ask_id, client_id, &connection);
+            ask(
+                host,
+                &thread_key,
+                &mut prompt,
+                ask_id,
+                client_id,
+                &connection,
+            );
         }
         let before = self.thread_status(&thread_key);
         self.thread_mut(thread_key.clone()).prompts.push(prompt);
@@ -278,11 +293,12 @@ impl HostState {
         ask_id: u64,
         result: Result<Value, Error>,
     ) {
-        let Some(prompt) = self
-            .threads
-            .get_mut(thread_key)
-            .and_then(|thread| thread.prompts.iter_mut().find(|prompt| prompt.id == prompt_id))
-        else {
+        let Some(prompt) = self.threads.get_mut(thread_key).and_then(|thread| {
+            thread
+                .prompts
+                .iter_mut()
+                .find(|prompt| prompt.id == prompt_id)
+        }) else {
             return;
         };
         // An answer to a withdrawn ask is ignored.
@@ -399,27 +415,56 @@ impl AwaitingSignIn {
     }
 }
 
-impl Host {
-    /// Stop answers the stopped session's held prompts with cancelled, as
-    /// ACP requires after a cancel. Stopping a Thread also stops its
-    /// subagents.
-    pub(crate) fn cancel_held_prompts(&self, stopped: &ThreadKey) {
-        let mut state = self.state();
-        let root = state.root_of(stopped);
-        let Some(thread) = state.threads.get(&root) else {
+impl HostState {
+    /// Answers a Thread's held prompts with cancelled, as ACP requires after
+    /// a cancel: all of them, or only those of one of its subagents.
+    pub(crate) fn cancel_held_prompts(
+        &mut self,
+        thread_key: &ThreadKey,
+        only_session: Option<&acp::SessionId>,
+    ) {
+        let Some(thread) = self.threads.get(thread_key) else {
             return;
         };
         let prompt_ids = thread
             .prompts
             .iter()
             .filter(|prompt| {
-                root == *stopped || prompt.session_id().as_ref() == Some(&stopped.session_id)
+                only_session.is_none_or(|only| prompt.session_id().as_ref() == Some(only))
             })
             .map(|prompt| prompt.id)
             .collect::<Vec<_>>();
         for prompt_id in prompt_ids {
-            state.end_prompt(&root, prompt_id, PromptEnd::Cancelled);
+            self.end_prompt(thread_key, prompt_id, PromptEnd::Cancelled);
         }
+    }
+}
+
+impl Host {
+    /// The Thread a client's `session/cancel` stops.
+    pub(crate) fn stopped_thread(
+        &self,
+        client_id: ClientId,
+        notification: &UntypedMessage,
+    ) -> Option<ThreadKey> {
+        if notification.method() != "session/cancel" {
+            return None;
+        }
+        let session_id = session_id(notification.params())?;
+        let agent_id = self.state().clients.get(&client_id)?.agent_id.clone();
+        Some(ThreadKey {
+            agent_id,
+            session_id,
+        })
+    }
+
+    /// Stop answers the stopped session's held prompts. Stopping a Thread
+    /// also stops its subagents.
+    pub(crate) fn cancel_held_prompts(&self, stopped: &ThreadKey) {
+        let mut state = self.state();
+        let root = state.root_of(stopped);
+        let only_session = (root != *stopped).then(|| stopped.session_id.clone());
+        state.cancel_held_prompts(&root, only_session.as_ref());
     }
 
     /// Keeps a message the agent refused because it needs sign-in.
@@ -440,7 +485,37 @@ impl Host {
         state.send_status_if_changed(&root, before);
     }
 
-    /// Sends every message kept for sign-in to the signed-in agent.
+    /// Puts back messages taken to be sent that couldn't be, ahead of any
+    /// kept since.
+    pub(crate) fn keep_for_sign_in(&self, thread_key: &ThreadKey, mut messages: Vec<Value>) {
+        let mut state = self.state();
+        let before = state.thread_status(thread_key);
+        let sign_in = &mut state.thread_mut(thread_key.clone()).sign_in;
+        messages.append(&mut sign_in.messages);
+        sign_in.messages = messages;
+        state.send_status_if_changed(thread_key, before);
+    }
+
+    /// Takes the messages a Thread keeps for sign-in, with the Thread that
+    /// keeps them.
+    pub(crate) fn take_messages_kept_for_sign_in(
+        &self,
+        thread_key: &ThreadKey,
+    ) -> Option<(ThreadKey, Vec<Value>)> {
+        let mut state = self.state();
+        let root = state.root_of(thread_key);
+        let before = state.thread_status(&root);
+        let thread = state.threads.get_mut(&root)?;
+        if !thread.sign_in.is_needed() {
+            return None;
+        }
+        let messages = std::mem::take(&mut thread.sign_in.messages);
+        state.send_status_if_changed(&root, before);
+        Some((root, messages))
+    }
+
+    /// Sends every message kept for sign-in to the signed-in agent,
+    /// relaunching it for a Thread no process runs.
     pub(crate) fn signed_in(&self, agent_id: &AgentId) {
         let waiting = self
             .state()
@@ -452,24 +527,34 @@ impl Host {
             .map(|(thread_key, _)| thread_key.clone())
             .collect::<Vec<_>>();
         for thread_key in waiting {
-            self.send_messages_kept_for_sign_in(&thread_key);
+            let Some(target) = self.thread_session(&thread_key) else {
+                continue;
+            };
+            let Some((thread_key, kept)) = self.take_messages_kept_for_sign_in(&thread_key) else {
+                continue;
+            };
+            match target {
+                Ok(startup) => self.when_started(startup, move |host, agent| match agent {
+                    Ok(agent) => host.send_kept_messages(&agent, &thread_key, kept),
+                    Err(error) => {
+                        log::warn!("couldn't send messages kept for sign-in: {error}");
+                        host.keep_for_sign_in(&thread_key, kept);
+                    }
+                }),
+                Err(error) => {
+                    log::warn!("couldn't send messages kept for sign-in: {error}");
+                    self.keep_for_sign_in(&thread_key, kept);
+                }
+            }
         }
     }
 
-    pub(crate) fn send_messages_kept_for_sign_in(&self, thread_key: &ThreadKey) {
-        let (agent, messages) = {
-            let mut state = self.state();
-            let Some(agent) = running_agent(&state, &thread_key.agent_id) else {
-                return;
-            };
-            let before = state.thread_status(thread_key);
-            let Some(thread) = state.threads.get_mut(thread_key) else {
-                return;
-            };
-            let messages = std::mem::take(&mut thread.sign_in.messages);
-            state.send_status_if_changed(thread_key, before);
-            (agent, messages)
-        };
+    pub(crate) fn send_kept_messages(
+        &self,
+        agent: &Arc<RunningAgent>,
+        thread_key: &ThreadKey,
+        messages: Vec<Value>,
+    ) {
         for prompt in messages {
             let weak_host = Arc::downgrade(&self.0);
             let agent_id = thread_key.agent_id.clone();
@@ -480,10 +565,11 @@ impl Host {
                     params: prompt.clone(),
                 })
                 .on_receiving_result(async move |result| {
-                    if let Err(error) = result
-                        && let Some(host) = Host::upgrade(&weak_host)
-                    {
-                        host.message_failed(&agent_id, prompt, &error);
+                    if let Err(error) = result {
+                        log::warn!("a message kept for sign-in failed again: {error}");
+                        if let Some(host) = Host::upgrade(&weak_host) {
+                            host.message_failed(&agent_id, prompt, &error);
+                        }
                     }
                     Ok(())
                 });
@@ -492,17 +578,4 @@ impl Host {
             }
         }
     }
-}
-
-fn running_agent(state: &HostState, agent_id: &AgentId) -> Option<Arc<RunningAgent>> {
-    Some(
-        state
-            .agents
-            .get(agent_id)?
-            .startup
-            .peek()?
-            .as_ref()
-            .ok()?
-            .clone(),
-    )
 }

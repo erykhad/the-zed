@@ -167,6 +167,20 @@ impl ThreadLog {
         }
     }
 
+    /// Every subagent session announced in this Thread, its subagents'
+    /// own subagents included.
+    pub(crate) fn subagents(&self) -> Vec<acp::SessionId> {
+        let mut subagents = Vec::new();
+        for index in &self.subagent_updates {
+            if let Some(subagent) = self.history.get(*index).and_then(announced_subagent)
+                && !subagents.contains(&subagent)
+            {
+                subagents.push(subagent);
+            }
+        }
+        subagents
+    }
+
     pub(crate) fn turn_count(&self) -> usize {
         self.turn_starts.len()
     }
@@ -187,7 +201,11 @@ impl ThreadLog {
             .copied()
             .unwrap_or(self.history.len());
         let history = &self.history[start..];
-        (from_turn, self.subagent_announcements(start, history), history)
+        (
+            from_turn,
+            self.subagent_announcements(start, history),
+            history,
+        )
     }
 
     /// A client drops a subagent's traffic unless the subagent was announced
@@ -281,6 +299,17 @@ impl ThreadLog {
             None | Some("idle") => ThreadStatus::Stopped,
             Some(_) => ThreadStatus::Running,
         }
+    }
+
+    /// Marks the Thread idle when no agent runs its session any more, such
+    /// as after a Host restart or an agent exit mid-turn. Returns whether
+    /// that changed its state.
+    pub(crate) fn stop(&mut self) -> bool {
+        if self.status() == ThreadStatus::Stopped {
+            return false;
+        }
+        self.state = Some(json!({"sessionUpdate": "state_update", "state": "idle"}));
+        true
     }
 
     pub(crate) fn session_info(&self, field: &str) -> Option<&Value> {
