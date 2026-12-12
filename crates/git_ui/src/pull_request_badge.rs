@@ -1,34 +1,63 @@
 use github::{ChecksStatus, Mergeability, PullRequest, PullRequestState, ReviewDecision};
 use gpui::{Action as _, AnyElement};
-use ui::{ButtonLike, Tooltip, prelude::*};
+use ui::{ButtonLike, ContextMenu, Tooltip, prelude::*, right_click_menu};
 
-/// The badge for the checked-out branch's pull request. Clicking it opens the
-/// pull request on GitHub.
-pub(crate) fn render_pull_request_badge(pull_request: &PullRequest) -> AnyElement {
-    let (state_label, state_color) = match pull_request.state {
+pub(crate) fn state_style(state: PullRequestState) -> (&'static str, Color) {
+    match state {
         PullRequestState::Draft => ("Draft", Color::Muted),
         PullRequestState::Open => ("Open", Color::Success),
         PullRequestState::Merged => ("Merged", Color::Accent),
         PullRequestState::Closed => ("Closed", Color::Error),
-    };
-    let checks = pull_request.checks.map(|checks| match checks {
+    }
+}
+
+pub(crate) fn checks_style(checks: ChecksStatus) -> (IconName, Color, &'static str) {
+    match checks {
         ChecksStatus::Pending => (IconName::Circle, Color::Warning, "Checks pending"),
         ChecksStatus::Passing => (IconName::Check, Color::Success, "Checks passing"),
         ChecksStatus::Failing => (IconName::XCircle, Color::Error, "Checks failing"),
-    });
-    let review = pull_request.review_decision.map(|decision| match decision {
+    }
+}
+
+pub(crate) fn review_label(decision: ReviewDecision) -> &'static str {
+    match decision {
         ReviewDecision::Approved => "Approved",
         ReviewDecision::ChangesRequested => "Changes requested",
         ReviewDecision::ReviewRequired => "Review required",
-    });
-    let mergeability = match pull_request.mergeability {
+    }
+}
+
+pub(crate) fn mergeability_label(pull_request: &PullRequest) -> Option<&'static str> {
+    match pull_request.mergeability {
         Mergeability::Mergeable if pull_request.state.is_open() => Some("Mergeable"),
         Mergeability::Conflicting => Some("Has conflicts"),
         _ => None,
-    };
+    }
+}
+
+pub(crate) fn unresolved_label(count: usize) -> String {
+    match count {
+        1 => "1 unresolved Review Conversation".to_string(),
+        count => format!("{count} unresolved Review Conversations"),
+    }
+}
+
+fn open_pull_request_tab(pull_request: &PullRequest, window: &mut Window, cx: &mut App) {
+    window.dispatch_action(pull_request.key.open_action().boxed_clone(), cx);
+}
+
+/// The badge for the checked-out branch's pull request. Clicking it opens the
+/// pull request's tab; its right-click menu also opens it on GitHub.
+pub(crate) fn render_pull_request_badge(pull_request: &PullRequest) -> AnyElement {
+    let (state_label, state_color) = state_style(pull_request.state);
+    let checks = pull_request.checks.map(checks_style);
     let details = [Some(state_label)]
         .into_iter()
-        .chain([checks.map(|(_, _, label)| label), review, mergeability])
+        .chain([
+            checks.map(|(_, _, label)| label),
+            pull_request.review_decision.map(review_label),
+            mergeability_label(pull_request),
+        ])
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
@@ -37,8 +66,7 @@ pub(crate) fn render_pull_request_badge(pull_request: &PullRequest) -> AnyElemen
         "#{} {}",
         pull_request.key.number, pull_request.title
     ));
-    let url = pull_request.url.clone();
-    ButtonLike::new("pull-request-badge")
+    let badge = ButtonLike::new("pull-request-badge")
         .size(ButtonSize::None)
         .child(
             h_flex()
@@ -58,7 +86,105 @@ pub(crate) fn render_pull_request_badge(pull_request: &PullRequest) -> AnyElemen
                 }),
         )
         .tooltip(move |_, cx| Tooltip::with_meta(title.clone(), None, details.clone(), cx))
-        .on_click(move |_, _, cx| cx.open_url(&url))
+        .on_click({
+            let pull_request = pull_request.clone();
+            move |_, window, cx| open_pull_request_tab(&pull_request, window, cx)
+        });
+    let pull_request = pull_request.clone();
+    right_click_menu("pull-request-badge-menu")
+        .trigger(move |_, _, _| badge)
+        .menu(move |window, cx| {
+            let pull_request = pull_request.clone();
+            ContextMenu::build(window, cx, move |menu, _, _| {
+                let url = pull_request.url.clone();
+                menu.entry("Open PR", None, move |window, cx| {
+                    open_pull_request_tab(&pull_request, window, cx)
+                })
+                .entry("Open on GitHub", None, move |_, cx| cx.open_url(&url))
+            })
+        })
+        .into_any_element()
+}
+
+/// The PR section at the top of the git panel, for the checked-out branch's
+/// pull request: what it is, its state, checks and unresolved Review
+/// Conversations. Clicking it opens the pull request's tab.
+pub(crate) fn render_pull_request_section(pull_request: &PullRequest, cx: &App) -> AnyElement {
+    let (state_label, state_color) = state_style(pull_request.state);
+    let checks = pull_request.checks.map(checks_style);
+    let unresolved = pull_request.unresolved_review_conversations;
+    let title = SharedString::from(format!(
+        "#{} {}",
+        pull_request.key.number, pull_request.title
+    ));
+    let repository = SharedString::from(format!(
+        "{}/{}#{}",
+        pull_request.key.repository.owner,
+        pull_request.key.repository.name,
+        pull_request.key.number
+    ));
+    let pull_request = pull_request.clone();
+    v_flex()
+        .id("pull-request-section")
+        .w_full()
+        .px_2()
+        .py_1()
+        .gap_0p5()
+        .border_b_1()
+        .border_color(cx.theme().colors().border_variant)
+        .cursor_pointer()
+        .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+        .tooltip(Tooltip::text(format!("Open {repository}")))
+        .on_click(move |_, window, cx| open_pull_request_tab(&pull_request, window, cx))
+        .child(
+            h_flex()
+                .gap_1()
+                .min_w_0()
+                .child(
+                    Icon::new(IconName::PullRequest)
+                        .size(IconSize::Small)
+                        .color(state_color),
+                )
+                .child(Label::new(title).size(LabelSize::Small).truncate()),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    Label::new(state_label)
+                        .size(LabelSize::XSmall)
+                        .color(state_color),
+                )
+                .when_some(checks, |this, (icon, color, label)| {
+                    this.child(
+                        h_flex()
+                            .gap_0p5()
+                            .child(Icon::new(icon).size(IconSize::XSmall).color(color))
+                            .child(
+                                Label::new(label)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .gap_0p5()
+                        .child(Icon::new(IconName::Chat).size(IconSize::XSmall).color(
+                            if unresolved > 0 {
+                                Color::Warning
+                            } else {
+                                Color::Muted
+                            },
+                        ))
+                        .child(
+                            Label::new(format!("{unresolved} unresolved"))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        ),
+                ),
+        )
         .into_any_element()
 }
 

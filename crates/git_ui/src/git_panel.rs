@@ -12,7 +12,9 @@ use crate::commit_tooltip::{CommitAvatar, CommitTooltip};
 use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{Diff, ProjectDiff};
-use crate::pull_request_badge::{render_missing_token_line, render_pull_request_badge};
+use crate::pull_request_badge::{
+    render_missing_token_line, render_pull_request_badge, render_pull_request_section,
+};
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::solo_diff_view::SoloDiffView;
 use crate::staged_diff::StagedDiff;
@@ -6498,6 +6500,20 @@ impl GitPanel {
         )
     }
 
+    fn render_pull_request_section(&self, cx: &App) -> Option<AnyElement> {
+        let repository = self.active_repository.as_ref()?;
+        let store = PullRequestStore::global(cx)?;
+        match store.read(cx).branch_pull_request(repository) {
+            BranchPullRequest::PullRequest(pull_request) => {
+                Some(render_pull_request_section(&pull_request, cx))
+            }
+            BranchPullRequest::MissingToken { .. }
+            | BranchPullRequest::NotApplicable
+            | BranchPullRequest::Loading
+            | BranchPullRequest::NoPullRequest => None,
+        }
+    }
+
     fn render_changes_header(
         &self,
         _window: &mut Window,
@@ -9317,6 +9333,7 @@ impl Render for GitPanel {
                 v_flex()
                     .size_full()
                     .child(self.render_tab_bar(cx))
+                    .children(self.render_pull_request_section(cx))
                     .map(|this| match self.active_tab {
                         GitPanelTab::Changes => this
                             .children(self.render_changes_header(window, cx))
