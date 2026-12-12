@@ -45,6 +45,7 @@ mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
 mod conflict_view;
+mod create_pull_request_modal;
 mod diff_multibuffer;
 pub mod git_graph;
 pub mod git_panel;
@@ -188,11 +189,19 @@ pub fn init(cx: &mut App) {
         }
         workspace.register_action(
             |workspace, _: &zed_actions::git::CreatePullRequest, window, cx| {
+                if create_pull_request_modal::toggle_for_active_repository(workspace, window, cx) {
+                    return;
+                }
                 if let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) {
                     panel.update(cx, |panel, cx| {
                         panel.create_pull_request(window, cx);
                     });
                 }
+            },
+        );
+        workspace.register_action(
+            |workspace, action: &zed_actions::git::CreatePullRequestInFolder, window, cx| {
+                create_pull_request_modal::toggle_for_folder(workspace, &action.folder, window, cx);
             },
         );
         workspace.register_action(|workspace, _: &git::Fetch, window, cx| {
