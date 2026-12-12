@@ -217,6 +217,10 @@ pub struct ThreadPullRequest {
     pub unresolved_review_conversations: usize,
     /// Whether this Thread watches the pull request for new Review Conversations.
     pub watching: bool,
+    /// Whether this Thread's Watch also wakes the agent when checks fail. `false` while the
+    /// Thread doesn't watch the pull request.
+    #[serde(default)]
+    pub wakes_on_failed_checks: bool,
     /// The Thread's folder the pull request belongs to.
     pub folder: PathBuf,
 }
@@ -373,6 +377,189 @@ pub struct AgentMessageResponse {
     pub text: String,
 }
 
+/// `_zed/resolve_review_conversation`: resolves or unresolves a Review Conversation, as the
+/// PR tab's Resolve and Unresolve buttons do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/resolve_review_conversation", response = PullRequestActionResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveReviewConversationRequest {
+    pub session_id: acp::SessionId,
+    pub pull_request: PullRequestRef,
+    pub review_conversation_id: String,
+    pub resolved: bool,
+}
+
+/// `_zed/reply_to_review_conversation`: replies to a Review Conversation, as the PR tab's
+/// Reply does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/reply_to_review_conversation", response = PullRequestActionResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyToReviewConversationRequest {
+    pub session_id: acp::SessionId,
+    pub pull_request: PullRequestRef,
+    pub review_conversation_id: String,
+    /// GitHub-flavored Markdown. Leading and trailing whitespace is dropped.
+    pub body: String,
+}
+
+/// `_zed/set_watch`: turns the Thread's Watch of the pull request on or off, as the Thread
+/// badge's Watch PR toggle does. Turning it on moves a Watch another Thread holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/set_watch", response = SetWatchResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct SetWatchRequest {
+    pub session_id: acp::SessionId,
+    pub pull_request: PullRequestRef,
+    pub watching: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct SetWatchResponse {
+    /// What Zed shows in a toast, when the Watch moved from another Thread.
+    pub notice: Option<String>,
+}
+
+/// `_zed/set_wake_on_failed_checks`: turns the Watch's option to also wake the agent on
+/// failed checks on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/set_wake_on_failed_checks", response = PullRequestActionResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct SetWakeOnFailedChecksRequest {
+    pub session_id: acp::SessionId,
+    pub pull_request: PullRequestRef,
+    pub wake: bool,
+}
+
+/// `_zed/merge_options`: how the pull request can be merged now, read from GitHub, as the
+/// merge dialog shows it when it opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/merge_options", response = MergeOptionsResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeOptionsRequest {
+    pub session_id: acp::SessionId,
+    pub pull_request: PullRequestRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeOptionsResponse {
+    /// The head commit Zed shows. Pass it back to merge only this commit.
+    pub head_sha: String,
+    /// The methods the repository allows, in GitHub's order.
+    pub allowed_methods: Vec<MergeMethod>,
+    /// The method last used in Zed for the repository while it's still allowed, else the first
+    /// allowed one.
+    pub default_method: Option<MergeMethod>,
+    /// Why merging isn't possible now. `None` when it is.
+    pub blocker: Option<MergeBlocker>,
+    pub auto_merge: AutoMergeState,
+    /// Local commits the pull request doesn't have. Merging then needs the user's confirmation.
+    pub unpushed_commits: Option<UnpushedCommits>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeBlocker {
+    pub reason: MergeBlockReason,
+    /// Written for the user, as the merge dialog shows it.
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeBlockReason {
+    Merged,
+    Closed,
+    Draft,
+    Conflicts,
+    /// The base branch requires the branch to be up to date first.
+    Behind,
+    /// Required checks haven't finished. The only reason auto-merge waits out.
+    PendingChecks,
+    FailingChecks,
+    ChangesRequested,
+    ReviewRequired,
+    /// Another rule of the base branch, such as required signatures.
+    Rules,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AutoMergeState {
+    Unavailable,
+    /// Only pending checks block the merge, and the token may turn auto-merge on.
+    Available,
+    /// GitHub merges the pull request once its checks pass.
+    Enabled {
+        method: Option<MergeMethod>,
+        #[serde(rename = "canDisable")]
+        can_disable: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnpushedCommits {
+    pub branch: String,
+    /// `None` when the branch has no upstream to count against.
+    pub count: Option<u32>,
+    /// Such as "2 commits not pushed", as Zed's Merge button says it.
+    pub label: String,
+}
+
+/// `_zed/merge_pull_request`: merges the pull request, as the merge dialog's Merge button does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/merge_pull_request", response = PullRequestActionResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePullRequestRequest {
+    pub session_id: acp::SessionId,
+    pub pull_request: PullRequestRef,
+    pub method: MergeMethod,
+    /// The head commit the user saw. GitHub refuses the merge if the pull request moved on.
+    pub head_sha: String,
+    /// The user agreed to merge without the local commits the pull request doesn't have.
+    #[serde(default)]
+    pub confirm_unpushed_commits: bool,
+}
+
+/// `_zed/enable_auto_merge`: turns on auto-merge, as the merge dialog's Enable Auto-Merge
+/// button does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/enable_auto_merge", response = PullRequestActionResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct EnableAutoMergeRequest {
+    pub session_id: acp::SessionId,
+    pub pull_request: PullRequestRef,
+    pub method: MergeMethod,
+    pub head_sha: String,
+    #[serde(default)]
+    pub confirm_unpushed_commits: bool,
+}
+
+/// `_zed/disable_auto_merge`: turns auto-merge off, as the merge dialog's Disable Auto-Merge
+/// button does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_zed/disable_auto_merge", response = PullRequestActionResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct DisableAutoMergeRequest {
+    pub session_id: acp::SessionId,
+    pub pull_request: PullRequestRef,
+}
+
+/// The answer to a pull request action that has nothing to report: it succeeded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestActionResponse {}
+
 /// A device's request, handed to the foreground, where the Host's entities live.
 pub(crate) enum DeviceRequest {
     ListSessions(
@@ -414,6 +601,32 @@ pub(crate) enum DeviceRequest {
         v1::Responder<AgentMessageResponse>,
     ),
     FixChecksMessage(FixChecksMessageRequest, v1::Responder<AgentMessageResponse>),
+    ResolveReviewConversation(
+        ResolveReviewConversationRequest,
+        v1::Responder<PullRequestActionResponse>,
+    ),
+    ReplyToReviewConversation(
+        ReplyToReviewConversationRequest,
+        v1::Responder<PullRequestActionResponse>,
+    ),
+    SetWatch(SetWatchRequest, v1::Responder<SetWatchResponse>),
+    SetWakeOnFailedChecks(
+        SetWakeOnFailedChecksRequest,
+        v1::Responder<PullRequestActionResponse>,
+    ),
+    MergeOptions(MergeOptionsRequest, v1::Responder<MergeOptionsResponse>),
+    MergePullRequest(
+        MergePullRequestRequest,
+        v1::Responder<PullRequestActionResponse>,
+    ),
+    EnableAutoMerge(
+        EnableAutoMergeRequest,
+        v1::Responder<PullRequestActionResponse>,
+    ),
+    DisableAutoMerge(
+        DisableAutoMergeRequest,
+        v1::Responder<PullRequestActionResponse>,
+    ),
 }
 
 impl DeviceRequest {
@@ -436,6 +649,14 @@ impl DeviceRequest {
             Self::PullRequestChecks(_, responder) => responder.respond_with_error(error),
             Self::DiscussionMessage(_, responder) => responder.respond_with_error(error),
             Self::FixChecksMessage(_, responder) => responder.respond_with_error(error),
+            Self::ResolveReviewConversation(_, responder) => responder.respond_with_error(error),
+            Self::ReplyToReviewConversation(_, responder) => responder.respond_with_error(error),
+            Self::SetWatch(_, responder) => responder.respond_with_error(error),
+            Self::SetWakeOnFailedChecks(_, responder) => responder.respond_with_error(error),
+            Self::MergeOptions(_, responder) => responder.respond_with_error(error),
+            Self::MergePullRequest(_, responder) => responder.respond_with_error(error),
+            Self::EnableAutoMerge(_, responder) => responder.respond_with_error(error),
+            Self::DisableAutoMerge(_, responder) => responder.respond_with_error(error),
         };
         if let Err(error) = result {
             log::debug!("Couldn't reject a Paired Device request: {error:?}");
@@ -634,6 +855,104 @@ pub(crate) async fn serve(
                     forward(
                         &requests,
                         DeviceRequest::FixChecksMessage(request, responder),
+                    );
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: ResolveReviewConversationRequest, responder, _connection| {
+                    forward(
+                        &requests,
+                        DeviceRequest::ResolveReviewConversation(request, responder),
+                    );
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: ReplyToReviewConversationRequest, responder, _connection| {
+                    forward(
+                        &requests,
+                        DeviceRequest::ReplyToReviewConversation(request, responder),
+                    );
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: SetWatchRequest, responder, _connection| {
+                    forward(&requests, DeviceRequest::SetWatch(request, responder));
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: SetWakeOnFailedChecksRequest, responder, _connection| {
+                    forward(
+                        &requests,
+                        DeviceRequest::SetWakeOnFailedChecks(request, responder),
+                    );
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: MergeOptionsRequest, responder, _connection| {
+                    forward(&requests, DeviceRequest::MergeOptions(request, responder));
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: MergePullRequestRequest, responder, _connection| {
+                    forward(
+                        &requests,
+                        DeviceRequest::MergePullRequest(request, responder),
+                    );
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: EnableAutoMergeRequest, responder, _connection| {
+                    forward(
+                        &requests,
+                        DeviceRequest::EnableAutoMerge(request, responder),
+                    );
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let requests = requests.clone();
+                async move |request: DisableAutoMergeRequest, responder, _connection| {
+                    forward(
+                        &requests,
+                        DeviceRequest::DisableAutoMerge(request, responder),
                     );
                     Ok(())
                 }

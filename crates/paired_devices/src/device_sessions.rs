@@ -277,6 +277,84 @@ impl DeviceSessions {
                     }
                 }
             }
+            DeviceRequest::ResolveReviewConversation(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => pull_requests::resolve_review_conversation(
+                        thread_id, request, responder, cx,
+                    ),
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
+            DeviceRequest::ReplyToReviewConversation(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => pull_requests::reply_to_review_conversation(
+                        thread_id, request, responder, cx,
+                    ),
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
+            DeviceRequest::SetWatch(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => pull_requests::set_watch(thread_id, request, responder, cx),
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
+            DeviceRequest::SetWakeOnFailedChecks(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => {
+                        pull_requests::set_wake_on_failed_checks(thread_id, request, responder, cx)
+                    }
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
+            DeviceRequest::MergeOptions(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => {
+                        pull_requests::merge_options(thread_id, request, responder, cx)
+                    }
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
+            DeviceRequest::MergePullRequest(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => {
+                        pull_requests::merge_pull_request(thread_id, request, responder, cx)
+                    }
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
+            DeviceRequest::EnableAutoMerge(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => {
+                        pull_requests::enable_auto_merge(thread_id, request, responder, cx)
+                    }
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
+            DeviceRequest::DisableAutoMerge(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => {
+                        pull_requests::disable_auto_merge(thread_id, request, responder, cx)
+                    }
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
         }
     }
 

@@ -75,6 +75,8 @@ If a Thread has [GitHub pull requests](../github-pull-requests.md), the phone sh
 
 **Send to agent** and **Fix with Agent** on the phone put the same message Zed would prepare into the phone's message box, so you can read it, change it and send it. A Thread offers only its own pull requests.
 
+The phone can also act on a Thread's pull requests: resolve, unresolve and reply to Review Conversations, merge or turn auto-merge on and off, and turn the Thread's [Watch](../github-pull-requests.md#watch-a-pull-request) and its [failed-checks option](../github-pull-requests.md#wake-on-failed-checks) on or off. Each action runs the same checks as in Zed and fails with the same message. Merging with local commits the pull request doesn't have asks you to confirm first, as in Zed. Turning the Watch on moves it from another Thread with the same notice, and changes made on the phone show in Zed right away, and the other way round.
+
 Zed makes every GitHub request with the token on this computer; the phone never talks to GitHub and needs no token of its own.
 
 ## Zed keeps running while a device is paired

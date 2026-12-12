@@ -11,7 +11,7 @@ use util::path;
 use crate::pull_request_store_tests::{add_github_repository, describe, init_test, start_store};
 use crate::test_support::{FakeGitHubDependencies, FakeMergeSettings, FakePullRequest};
 use crate::{
-    AutoMerge, GitHubRepository, MergeBlocker, MergeError, MergeMethod, MergeOptions,
+    AutoMerge, GitHubRepository, MergeAction, MergeBlocker, MergeError, MergeMethod, MergeOptions,
     PullRequestKey, PullRequestStore, UnpushedCommits,
 };
 
@@ -486,5 +486,159 @@ async fn test_delete_remote_branch_after_merging(cx: &mut TestAppContext) {
             .await
             .unwrap()
             .deletes_branch_on_merge
+    );
+}
+
+async fn run_merge_action(
+    store: &Entity<PullRequestStore>,
+    action: MergeAction,
+    unpushed_confirmed: bool,
+    cx: &mut TestAppContext,
+) -> Result<(), MergeError> {
+    let task = store.update(cx, |store, cx| {
+        store.run_merge_action(&key(), action, unpushed_confirmed, cx)
+    });
+    let result = task.await;
+    cx.run_until_parked();
+    result
+}
+
+fn merges(fakes: &FakeGitHubDependencies) -> usize {
+    fakes
+        .github
+        .requests()
+        .iter()
+        .filter(|request| request.method == "PUT")
+        .count()
+}
+
+#[gpui::test]
+async fn test_merge_actions_run_only_as_the_merge_dialog_allows(cx: &mut TestAppContext) {
+    let fakes = setup(cx);
+    fakes.github.set_merge_settings(
+        "github.com",
+        "octo",
+        "app",
+        FakeMergeSettings {
+            rebase_merge_allowed: false,
+            ..FakeMergeSettings::default()
+        },
+    );
+    let store = start_store(&fakes, cx);
+    let (_fs, _project) = open_project("local", Some(2), cx).await;
+    let merge_action = |method| MergeAction::Merge {
+        method,
+        expected_head_sha: "tip".into(),
+    };
+
+    let not_allowed = run_merge_action(&store, merge_action(MergeMethod::Rebase), true, cx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        not_allowed,
+        MergeError::MethodNotAllowed(MergeMethod::Rebase)
+    );
+    assert_eq!(
+        not_allowed.to_string(),
+        "The repository doesn't allow \"Rebase and merge\"."
+    );
+
+    let unconfirmed = run_merge_action(&store, merge_action(MergeMethod::Squash), false, cx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unconfirmed,
+        MergeError::UnpushedCommits(UnpushedCommits {
+            branch: "feature".into(),
+            count: Some(2),
+        })
+    );
+    assert_eq!(
+        unconfirmed.to_string(),
+        "2 commits not pushed on feature. The pull request doesn't have them. \
+         Confirm merging without them."
+    );
+
+    fakes
+        .github
+        .update_pull_request("github.com", "octo", "app", 12, |pull_request| {
+            pull_request.review_decision = Some("REVIEW_REQUIRED");
+            pull_request.merge_state_status = "BLOCKED";
+        });
+    let blocked = run_merge_action(&store, merge_action(MergeMethod::Squash), true, cx)
+        .await
+        .unwrap_err();
+    assert_eq!(blocked, MergeError::Blocked(MergeBlocker::ReviewRequired));
+    assert_eq!(blocked.to_string(), "An approving review is required.");
+    assert_eq!(
+        run_merge_action(&store, MergeAction::DisableAutoMerge, false, cx).await,
+        Err(MergeError::AutoMergeOff)
+    );
+    assert_eq!(merges(&fakes), 0, "nothing was merged");
+
+    fakes
+        .github
+        .update_pull_request("github.com", "octo", "app", 12, |pull_request| {
+            pull_request.review_decision = None;
+            pull_request.merge_state_status = "CLEAN";
+        });
+    run_merge_action(&store, merge_action(MergeMethod::Squash), true, cx)
+        .await
+        .unwrap();
+    assert_eq!(merges(&fakes), 1);
+}
+
+#[gpui::test]
+async fn test_auto_merge_actions_run_only_as_the_merge_dialog_allows(cx: &mut TestAppContext) {
+    let fakes = setup(cx);
+    let store = start_store(&fakes, cx);
+    let (_fs, _project) = open_project("local", Some(1), cx).await;
+    let enable = MergeAction::EnableAutoMerge {
+        method: MergeMethod::Squash,
+        expected_head_sha: "tip".into(),
+    };
+
+    let unavailable = run_merge_action(&store, enable.clone(), true, cx)
+        .await
+        .unwrap_err();
+    assert_eq!(unavailable, MergeError::AutoMergeUnavailable);
+    assert_eq!(
+        unavailable.to_string(),
+        "Auto-merge isn't available: GitHub offers it only while required checks are pending."
+    );
+
+    fakes
+        .github
+        .update_pull_request("github.com", "octo", "app", 12, |pull_request| {
+            pull_request.checks = Some("PENDING");
+            pull_request.review_decision = Some("APPROVED");
+            pull_request.merge_state_status = "BLOCKED";
+        });
+    assert!(matches!(
+        run_merge_action(&store, enable.clone(), false, cx).await,
+        Err(MergeError::UnpushedCommits(_))
+    ));
+    run_merge_action(&store, enable.clone(), true, cx)
+        .await
+        .unwrap();
+    assert!(matches!(
+        merge_options(&store, cx).await.unwrap().auto_merge,
+        AutoMerge::Enabled { .. }
+    ));
+
+    run_merge_action(&store, MergeAction::DisableAutoMerge, false, cx)
+        .await
+        .unwrap();
+    assert_eq!(
+        merge_options(&store, cx).await.unwrap().auto_merge,
+        AutoMerge::Available
+    );
+    let off = run_merge_action(&store, MergeAction::DisableAutoMerge, false, cx)
+        .await
+        .unwrap_err();
+    assert_eq!(off, MergeError::AutoMergeOff);
+    assert_eq!(
+        off.to_string(),
+        "Auto-merge isn't on for this pull request."
     );
 }

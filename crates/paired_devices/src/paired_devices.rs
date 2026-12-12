@@ -26,15 +26,19 @@ use std::sync::Arc;
 use workspace::Workspace;
 
 pub use acp_endpoint::{
-    AgentMessageResponse, AgentsRequest, AgentsResponse, AvailableAgent, ChangedFile,
-    ChangedFilesRequest, ChangedFilesResponse, CheckLog, CheckState, ChecksRollup,
-    DiscussionMessageRequest, FixChecksMessageRequest, KnownProject, MessageQueueNotification,
-    PermissionWithdrawnNotification, ProjectsRequest, ProjectsResponse, PullRequestCheck,
-    PullRequestChecksRequest, PullRequestChecksResponse, PullRequestComment,
+    AgentMessageResponse, AgentsRequest, AgentsResponse, AutoMergeState, AvailableAgent,
+    ChangedFile, ChangedFilesRequest, ChangedFilesResponse, CheckLog, CheckState, ChecksRollup,
+    DisableAutoMergeRequest, DiscussionMessageRequest, EnableAutoMergeRequest,
+    FixChecksMessageRequest, KnownProject, MergeBlockReason, MergeBlocker, MergeMethod,
+    MergeOptionsRequest, MergeOptionsResponse, MergePullRequestRequest, MessageQueueNotification,
+    PermissionWithdrawnNotification, ProjectsRequest, ProjectsResponse, PullRequestActionResponse,
+    PullRequestCheck, PullRequestChecksRequest, PullRequestChecksResponse, PullRequestComment,
     PullRequestDiscussionRequest, PullRequestDiscussionResponse, PullRequestRef, PullRequestState,
     PullRequestsRequest, PullRequestsResponse, QueuedMessage, RemoteHost, RemoteKind,
-    ReviewConversation, ThreadPullRequest, ThreadPullRequestsNotification,
-    ThreadStatusNotification, UnavailableProject, UnavailableReason,
+    ReplyToReviewConversationRequest, ResolveReviewConversationRequest, ReviewConversation,
+    SetWakeOnFailedChecksRequest, SetWatchRequest, SetWatchResponse, ThreadPullRequest,
+    ThreadPullRequestsNotification, ThreadStatusNotification, UnavailableProject,
+    UnavailableReason, UnpushedCommits,
 };
 pub use host::{
     ConnectionRejected, DeviceId, Event, Host, ListenerState, PairedDevice, TailscaleSetup,

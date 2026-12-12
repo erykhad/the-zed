@@ -110,6 +110,67 @@ pub struct MergeOptions {
     pub deletes_branch_on_merge: bool,
 }
 
+/// What the merge dialog does to a pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeAction {
+    /// Merges now, only if the head is still `expected_head_sha`: the head the user looked at.
+    Merge {
+        method: MergeMethod,
+        expected_head_sha: SharedString,
+    },
+    EnableAutoMerge {
+        method: MergeMethod,
+        expected_head_sha: SharedString,
+    },
+    DisableAutoMerge,
+}
+
+impl MergeOptions {
+    /// Refuses what the merge dialog doesn't offer. Merging and enabling auto-merge with
+    /// `unpushed` commits need the user's confirmation.
+    pub fn check(
+        &self,
+        action: &MergeAction,
+        unpushed: Option<&UnpushedCommits>,
+        unpushed_confirmed: bool,
+    ) -> Result<(), MergeError> {
+        let method = match action {
+            MergeAction::Merge { method, .. } => {
+                if let Some(blocker) = self.blocker {
+                    return Err(MergeError::Blocked(blocker));
+                }
+                method
+            }
+            MergeAction::EnableAutoMerge { method, .. } => {
+                if self.auto_merge != AutoMerge::Available {
+                    return Err(MergeError::AutoMergeUnavailable);
+                }
+                method
+            }
+            MergeAction::DisableAutoMerge => {
+                return match self.auto_merge {
+                    AutoMerge::Enabled {
+                        can_disable: true, ..
+                    } => Ok(()),
+                    AutoMerge::Enabled {
+                        can_disable: false, ..
+                    } => Err(MergeError::NoPermission),
+                    AutoMerge::Unavailable | AutoMerge::Available => Err(MergeError::AutoMergeOff),
+                };
+            }
+        };
+        if !self.allowed_methods.contains(method) {
+            return Err(MergeError::MethodNotAllowed(*method));
+        }
+        match unpushed {
+            Some(unpushed) if !unpushed_confirmed => {
+                Err(MergeError::UnpushedCommits(unpushed.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Local commits on a branch that the pull request doesn't have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnpushedCommits {
@@ -139,6 +200,13 @@ pub enum MergeError {
     NoPermission,
     NotFound,
     Other(String),
+    /// The repository doesn't allow the method.
+    MethodNotAllowed(MergeMethod),
+    Blocked(MergeBlocker),
+    /// The user didn't confirm merging without these commits.
+    UnpushedCommits(UnpushedCommits),
+    AutoMergeUnavailable,
+    AutoMergeOff,
 }
 
 impl std::fmt::Display for MergeError {
@@ -171,6 +239,24 @@ impl std::fmt::Display for MergeError {
                 "GitHub didn't find it, or your token can't see the repository."
             ),
             Self::Other(error) => write!(formatter, "{error}"),
+            Self::MethodNotAllowed(method) => write!(
+                formatter,
+                "The repository doesn't allow \"{}\".",
+                method.label()
+            ),
+            Self::Blocked(blocker) => write!(formatter, "{}", blocker.description()),
+            Self::UnpushedCommits(unpushed) => write!(
+                formatter,
+                "{} on {}. The pull request doesn't have them. Confirm merging without them.",
+                unpushed.label(),
+                unpushed.branch
+            ),
+            Self::AutoMergeUnavailable => write!(
+                formatter,
+                "Auto-merge isn't available: GitHub offers it only while required checks are \
+                 pending."
+            ),
+            Self::AutoMergeOff => write!(formatter, "Auto-merge isn't on for this pull request."),
         }
     }
 }

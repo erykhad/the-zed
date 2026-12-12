@@ -3,19 +3,23 @@
 
 use agent_client_protocol::{Error as RpcError, ErrorCode, JsonRpcResponse, v1};
 use agent_ui::{ThreadId, thread_metadata_store::ThreadMetadataStore};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use collections::HashMap;
-use github::{GitHubRepository, PullRequestKey, PullRequestStore};
-use gpui::{App, Entity, Task};
+use github::{GitHubRepository, MergeAction, PullRequestKey, PullRequestStore};
+use gpui::{App, AppContext as _, Entity, Task};
 use util::ResultExt as _;
 
 use crate::{
     acp_endpoint::{
-        AgentMessageResponse, CheckLog, CheckState, ChecksRollup, DiscussionMessageRequest,
-        FixChecksMessageRequest, PullRequestCheck, PullRequestChecksRequest,
-        PullRequestChecksResponse, PullRequestComment, PullRequestDiscussionRequest,
-        PullRequestDiscussionResponse, PullRequestRef, PullRequestState, ReviewConversation,
-        ThreadPullRequest, ThreadPullRequestsNotification,
+        AgentMessageResponse, AutoMergeState, CheckLog, CheckState, ChecksRollup,
+        DisableAutoMergeRequest, DiscussionMessageRequest, EnableAutoMergeRequest,
+        FixChecksMessageRequest, MergeBlockReason, MergeBlocker, MergeMethod, MergeOptionsRequest,
+        MergeOptionsResponse, MergePullRequestRequest, PullRequestActionResponse, PullRequestCheck,
+        PullRequestChecksRequest, PullRequestChecksResponse, PullRequestComment,
+        PullRequestDiscussionRequest, PullRequestDiscussionResponse, PullRequestRef,
+        PullRequestState, ReplyToReviewConversationRequest, ResolveReviewConversationRequest,
+        ReviewConversation, SetWakeOnFailedChecksRequest, SetWatchRequest, SetWatchResponse,
+        ThreadPullRequest, ThreadPullRequestsNotification, UnpushedCommits,
     },
     threads::session_id,
 };
@@ -39,6 +43,9 @@ pub(crate) fn listed_pull_requests(cx: &App) -> HashMap<ThreadId, Vec<ThreadPull
                 .into_iter()
                 .map(|linked| {
                     let pull_request = linked.pull_request;
+                    let watch = store.watch_status(&pull_request.key).filter(|watch| {
+                        watch.thread_id == metadata.thread_id && watch.stop_reason.is_none()
+                    });
                     let repository = &pull_request.key.repository;
                     ThreadPullRequest {
                         host: repository.host.to_string(),
@@ -60,9 +67,9 @@ pub(crate) fn listed_pull_requests(cx: &App) -> HashMap<ThreadId, Vec<ThreadPull
                         }),
                         unresolved_review_conversations: pull_request
                             .unresolved_review_conversations,
-                        watching: store.watch_status(&pull_request.key).is_some_and(|watch| {
-                            watch.thread_id == metadata.thread_id && watch.stop_reason.is_none()
-                        }),
+                        watching: watch.is_some(),
+                        wakes_on_failed_checks: watch
+                            .is_some_and(|watch| watch.wakes_on_failed_checks),
                         folder: linked.folder,
                     }
                 })
@@ -217,6 +224,241 @@ pub(crate) fn fix_checks_message(
     respond_later(message, responder, cx, |text| AgentMessageResponse { text });
 }
 
+pub(crate) fn resolve_review_conversation(
+    thread_id: ThreadId,
+    request: ResolveReviewConversationRequest,
+    responder: v1::Responder<PullRequestActionResponse>,
+    cx: &mut App,
+) {
+    let edit = linked_store(thread_id, &request.pull_request, cx).map(|(store, key)| {
+        store.update(cx, |store, cx| {
+            store.set_review_conversation_resolved(
+                &key,
+                request.review_conversation_id.into(),
+                request.resolved,
+                cx,
+            )
+        })
+    });
+    respond_later(edit, responder, cx, |()| PullRequestActionResponse {});
+}
+
+pub(crate) fn reply_to_review_conversation(
+    thread_id: ThreadId,
+    request: ReplyToReviewConversationRequest,
+    responder: v1::Responder<PullRequestActionResponse>,
+    cx: &mut App,
+) {
+    let edit = linked_store(thread_id, &request.pull_request, cx).map(|(store, key)| {
+        store.update(cx, |store, cx| {
+            store.reply_to_review_conversation(
+                &key,
+                request.review_conversation_id.into(),
+                request.body,
+                cx,
+            )
+        })
+    });
+    respond_later(edit, responder, cx, |()| PullRequestActionResponse {});
+}
+
+/// Turns the Thread's Watch on, moving it from another Thread, or turns it off, as the Thread
+/// badge's Watch PR toggle does. A Watch another Thread holds stays on.
+pub(crate) fn set_watch(
+    thread_id: ThreadId,
+    request: SetWatchRequest,
+    responder: v1::Responder<SetWatchResponse>,
+    cx: &mut App,
+) {
+    let started = linked_store(thread_id, &request.pull_request, cx).map(|(store, key)| {
+        store.update(cx, |store, cx| {
+            if request.watching {
+                let started = store.watch_pull_request(thread_id, &key, cx);
+                cx.background_spawn(async move { anyhow::Ok(started.await?.notice()) })
+            } else {
+                if store
+                    .watch_status(&key)
+                    .is_some_and(|watch| watch.thread_id == thread_id)
+                {
+                    store.stop_watching(&key, cx);
+                }
+                Task::ready(Ok(None))
+            }
+        })
+    });
+    respond_later(started, responder, cx, |notice| SetWatchResponse { notice });
+}
+
+pub(crate) fn set_wake_on_failed_checks(
+    thread_id: ThreadId,
+    request: SetWakeOnFailedChecksRequest,
+    responder: v1::Responder<PullRequestActionResponse>,
+    cx: &mut App,
+) {
+    let changed = linked_store(thread_id, &request.pull_request, cx).map(|(store, key)| {
+        store.update(cx, |store, cx| {
+            store.set_wake_on_failed_checks(&key, request.wake, cx)
+        })
+    });
+    respond_later(changed, responder, cx, |()| PullRequestActionResponse {});
+}
+
+pub(crate) fn merge_options(
+    thread_id: ThreadId,
+    request: MergeOptionsRequest,
+    responder: v1::Responder<MergeOptionsResponse>,
+    cx: &mut App,
+) {
+    let read = linked_store(thread_id, &request.pull_request, cx).map(|(store, key)| {
+        store.update(cx, |store, cx| {
+            // The head and unpushed commits as Zed shows them, as when the merge dialog opens.
+            let head_sha = store
+                .pull_request(&key)
+                .map(|pull_request| pull_request.head_sha.to_string());
+            let unpushed = store.unpushed_commits(&key);
+            let options = store.merge_options(&key, cx);
+            cx.background_spawn(async move {
+                let options = options.await?;
+                let head_sha = head_sha.context("Zed hasn't read the pull request yet.")?;
+                anyhow::Ok((options, head_sha, unpushed))
+            })
+        })
+    });
+    respond_later(read, responder, cx, |(options, head_sha, unpushed)| {
+        MergeOptionsResponse {
+            head_sha,
+            allowed_methods: options
+                .allowed_methods
+                .into_iter()
+                .map(merge_method)
+                .collect(),
+            default_method: options.default_method.map(merge_method),
+            blocker: options.blocker.map(|blocker| MergeBlocker {
+                reason: match blocker {
+                    github::MergeBlocker::NotOpen(github::PullRequestState::Merged) => {
+                        MergeBlockReason::Merged
+                    }
+                    github::MergeBlocker::NotOpen(_) => MergeBlockReason::Closed,
+                    github::MergeBlocker::Draft => MergeBlockReason::Draft,
+                    github::MergeBlocker::Conflicts => MergeBlockReason::Conflicts,
+                    github::MergeBlocker::Behind => MergeBlockReason::Behind,
+                    github::MergeBlocker::PendingChecks => MergeBlockReason::PendingChecks,
+                    github::MergeBlocker::FailingChecks => MergeBlockReason::FailingChecks,
+                    github::MergeBlocker::ChangesRequested => MergeBlockReason::ChangesRequested,
+                    github::MergeBlocker::ReviewRequired => MergeBlockReason::ReviewRequired,
+                    github::MergeBlocker::Rules => MergeBlockReason::Rules,
+                },
+                description: blocker.description().to_string(),
+            }),
+            auto_merge: match options.auto_merge {
+                github::AutoMerge::Unavailable => AutoMergeState::Unavailable,
+                github::AutoMerge::Available => AutoMergeState::Available,
+                github::AutoMerge::Enabled {
+                    method,
+                    can_disable,
+                } => AutoMergeState::Enabled {
+                    method: method.map(merge_method),
+                    can_disable,
+                },
+            },
+            unpushed_commits: unpushed.map(|unpushed| UnpushedCommits {
+                label: unpushed.label(),
+                branch: unpushed.branch.to_string(),
+                count: unpushed.count,
+            }),
+        }
+    });
+}
+
+pub(crate) fn merge_pull_request(
+    thread_id: ThreadId,
+    request: MergePullRequestRequest,
+    responder: v1::Responder<PullRequestActionResponse>,
+    cx: &mut App,
+) {
+    let action = MergeAction::Merge {
+        method: github_merge_method(request.method),
+        expected_head_sha: request.head_sha.into(),
+    };
+    run_merge_action(
+        thread_id,
+        &request.pull_request,
+        action,
+        request.confirm_unpushed_commits,
+        responder,
+        cx,
+    );
+}
+
+pub(crate) fn enable_auto_merge(
+    thread_id: ThreadId,
+    request: EnableAutoMergeRequest,
+    responder: v1::Responder<PullRequestActionResponse>,
+    cx: &mut App,
+) {
+    let action = MergeAction::EnableAutoMerge {
+        method: github_merge_method(request.method),
+        expected_head_sha: request.head_sha.into(),
+    };
+    run_merge_action(
+        thread_id,
+        &request.pull_request,
+        action,
+        request.confirm_unpushed_commits,
+        responder,
+        cx,
+    );
+}
+
+pub(crate) fn disable_auto_merge(
+    thread_id: ThreadId,
+    request: DisableAutoMergeRequest,
+    responder: v1::Responder<PullRequestActionResponse>,
+    cx: &mut App,
+) {
+    run_merge_action(
+        thread_id,
+        &request.pull_request,
+        MergeAction::DisableAutoMerge,
+        false,
+        responder,
+        cx,
+    );
+}
+
+/// Runs the action with the merge dialog's checks, against the merge options read now.
+fn run_merge_action(
+    thread_id: ThreadId,
+    pull_request: &PullRequestRef,
+    action: MergeAction,
+    unpushed_confirmed: bool,
+    responder: v1::Responder<PullRequestActionResponse>,
+    cx: &mut App,
+) {
+    let run = linked_store(thread_id, pull_request, cx).map(|(store, key)| {
+        store.update(cx, |store, cx| {
+            store.run_merge_action(&key, action, unpushed_confirmed, cx)
+        })
+    });
+    respond_later(run, responder, cx, |()| PullRequestActionResponse {});
+}
+
+fn merge_method(method: github::MergeMethod) -> MergeMethod {
+    match method {
+        github::MergeMethod::Merge => MergeMethod::Merge,
+        github::MergeMethod::Squash => MergeMethod::Squash,
+        github::MergeMethod::Rebase => MergeMethod::Rebase,
+    }
+}
+
+fn github_merge_method(method: MergeMethod) -> github::MergeMethod {
+    match method {
+        MergeMethod::Merge => github::MergeMethod::Merge,
+        MergeMethod::Squash => github::MergeMethod::Squash,
+        MergeMethod::Rebase => github::MergeMethod::Rebase,
+    }
+}
+
 fn comment(comment: github::Comment) -> PullRequestComment {
     PullRequestComment {
         id: comment.id.to_string(),
@@ -261,8 +503,8 @@ fn linked_store(
 
 /// Answers once the store's task finishes. Its errors are written for the user, as Zed shows
 /// them.
-fn respond_later<T: 'static, Response: JsonRpcResponse>(
-    task: Result<Task<Result<T>>, RpcError>,
+fn respond_later<T: 'static, E: std::fmt::Display + 'static, Response: JsonRpcResponse>(
+    task: Result<Task<Result<T, E>>, RpcError>,
     responder: v1::Responder<Response>,
     cx: &mut App,
     to_response: impl FnOnce(T) -> Response + 'static,

@@ -2,7 +2,7 @@ use gpui::{AppContext as _, Context, Task};
 use util::ResultExt as _;
 
 use super::{PullRequestStore, RefreshReason};
-use crate::merge::{MergeError, MergeMethod, MergeOptions, UnpushedCommits};
+use crate::merge::{MergeAction, MergeError, MergeMethod, MergeOptions, UnpushedCommits};
 use crate::persistence::GitHubDb;
 use crate::pull_request::PullRequestKey;
 
@@ -44,6 +44,39 @@ impl PullRequestStore {
                 head_branch: loaded.head_branch,
                 deletes_branch_on_merge: loaded.deletes_branch_on_merge,
             })
+        })
+    }
+
+    /// Reads the merge options again and runs the action only when the merge dialog would
+    /// allow it, so a request from elsewhere gets the dialog's checks.
+    pub fn run_merge_action(
+        &mut self,
+        key: &PullRequestKey,
+        action: MergeAction,
+        unpushed_confirmed: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), MergeError>> {
+        let options = self.merge_options(key, cx);
+        cx.spawn(async move |this, cx| {
+            let options = options.await?;
+            let run = this
+                .update(cx, |this, cx| {
+                    let unpushed = this.unpushed_commits(&options.key);
+                    options.check(&action, unpushed.as_ref(), unpushed_confirmed)?;
+                    Ok(match &action {
+                        MergeAction::Merge {
+                            method,
+                            expected_head_sha,
+                        } => this.merge_pull_request(&options.key, *method, expected_head_sha, cx),
+                        MergeAction::EnableAutoMerge {
+                            method,
+                            expected_head_sha,
+                        } => this.enable_auto_merge(&options, *method, expected_head_sha, cx),
+                        MergeAction::DisableAutoMerge => this.disable_auto_merge(&options, cx),
+                    })
+                })
+                .map_err(|error| MergeError::Other(error.to_string()))??;
+            run.await
         })
     }
 

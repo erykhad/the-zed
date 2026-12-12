@@ -1,5 +1,5 @@
 use github::{
-    AutoMerge, MergeError, MergeMethod, MergeOptions, PullRequest, PullRequestKey,
+    AutoMerge, MergeAction, MergeError, MergeMethod, MergeOptions, PullRequest, PullRequestKey,
     PullRequestState, PullRequestStore, UnpushedCommits,
 };
 use gpui::{AnyElement, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Task};
@@ -68,6 +68,20 @@ pub(crate) fn render_merge_area(pull_request: &PullRequest, cx: &App) -> Option<
             ))
             .into_any_element(),
     )
+}
+
+fn merge_action(method: MergeMethod, expected_head_sha: SharedString) -> MergeAction {
+    MergeAction::Merge {
+        method,
+        expected_head_sha,
+    }
+}
+
+fn enable_auto_merge_action(method: MergeMethod, expected_head_sha: SharedString) -> MergeAction {
+    MergeAction::EnableAutoMerge {
+        method,
+        expected_head_sha,
+    }
 }
 
 enum Stage {
@@ -191,13 +205,27 @@ impl MergePullRequestModal {
         cx.notify();
     }
 
+    /// The action with the chosen method, when the dialog's options allow it. Paired Devices
+    /// get the same check.
+    fn allowed_action(
+        &self,
+        action: impl FnOnce(MergeMethod, SharedString) -> MergeAction,
+    ) -> Option<(MergeOptions, MergeMethod)> {
+        let (options, method) = (self.options.clone()?, self.method?);
+        options
+            .check(
+                &action(method, self.expected_head_sha.clone()),
+                self.unpushed.as_ref(),
+                self.unpushed_confirmed,
+            )
+            .ok()?;
+        Some((options, method))
+    }
+
     fn merge(&mut self, cx: &mut Context<Self>) {
-        let Some(method) = self.method else {
+        let Some((_, method)) = self.allowed_action(merge_action) else {
             return;
         };
-        if self.unpushed.is_some() && !self.unpushed_confirmed {
-            return;
-        }
         let key = self.key.clone();
         let expected_head_sha = self.expected_head_sha.clone();
         self.run(
@@ -212,12 +240,9 @@ impl MergePullRequestModal {
     }
 
     fn enable_auto_merge(&mut self, cx: &mut Context<Self>) {
-        let (Some(options), Some(method)) = (self.options.clone(), self.method) else {
+        let Some((options, method)) = self.allowed_action(enable_auto_merge_action) else {
             return;
         };
-        if self.unpushed.is_some() && !self.unpushed_confirmed {
-            return;
-        }
         let expected_head_sha = self.expected_head_sha.clone();
         self.run(
             move |store, cx| store.enable_auto_merge(&options, method, &expected_head_sha, cx),
@@ -383,13 +408,14 @@ impl MergePullRequestModal {
     fn render_footer(&self, cx: &mut Context<Self>) -> ModalFooter {
         let is_pending = self.pending.is_some();
         let options = self.options.as_ref();
-        let confirmed = self.unpushed.is_none() || self.unpushed_confirmed;
+        let can_merge = self.allowed_action(merge_action).is_some();
+        let can_enable_auto_merge = self.allowed_action(enable_auto_merge_action).is_some();
         let end_slot = match (&self.stage, options) {
             (Stage::Ready, Some(options)) => {
                 let auto_merge = match options.auto_merge {
                     AutoMerge::Available => Some(
                         Button::new("enable-auto-merge", "Enable Auto-Merge")
-                            .disabled(is_pending || self.method.is_none() || !confirmed)
+                            .disabled(is_pending || !can_enable_auto_merge)
                             .on_click(cx.listener(|this, _, _, cx| this.enable_auto_merge(cx))),
                     ),
                     AutoMerge::Enabled {
@@ -407,12 +433,7 @@ impl MergePullRequestModal {
                     .child(
                         Button::new("merge-pull-request", "Merge")
                             .style(ButtonStyle::Filled)
-                            .disabled(
-                                is_pending
-                                    || self.method.is_none()
-                                    || options.blocker.is_some()
-                                    || !confirmed,
-                            )
+                            .disabled(is_pending || !can_merge)
                             .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
                     )
                     .into_any_element()
