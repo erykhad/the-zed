@@ -14,9 +14,7 @@ use workspace::{
 };
 
 /// The connection, when its agent runs in a Host.
-pub(crate) fn host_connection(
-    connection: &Rc<dyn AgentConnection>,
-) -> Option<Rc<AcpV2Connection>> {
+pub(crate) fn host_connection(connection: &Rc<dyn AgentConnection>) -> Option<Rc<AcpV2Connection>> {
     connection
         .clone()
         .downcast::<AcpV2Connection>()

@@ -8,17 +8,17 @@ use super::{
     is_disconnect_error, is_resource_not_found, map_acp_error, mcp_configurations_for_project,
     runtime, transport, with_v2_client_ingress, work_dirs_from_session_info,
 };
+use ::host::{
+    EDIT_QUEUED_MESSAGE_METHOD, HostNoticeNotification, LAST_TURNS_REPLAY_CURSOR,
+    MessageQueueNotification, REMOVE_QUEUED_MESSAGE_METHOD, SIGNED_IN_METHOD, TURN_REPLAY_CURSOR,
+    ThreadStatusNotification,
+};
 use acp_thread::{
     AcpThread, AgentConnection, AgentSessionConfigOptions, AgentSessionInfo, AgentSessionList,
     AgentSessionListRequest, AgentSessionListResponse, ElicitationStore, ProtocolErrorInfo,
     ReceiptSessionSubmissions, ReceiptSubmission, RemoteQueueChange, SubmissionDisconnected,
 };
 use action_log::ActionLog;
-use ::host::{
-    EDIT_QUEUED_MESSAGE_METHOD, HostNoticeNotification, LAST_TURNS_REPLAY_CURSOR,
-    MessageQueueNotification, REMOVE_QUEUED_MESSAGE_METHOD, SIGNED_IN_METHOD, TURN_REPLAY_CURSOR,
-    ThreadStatusNotification,
-};
 use agent_client_protocol::{
     Agent, Client, ConnectTo, JsonRpcRequest, JsonRpcResponse, Lines, RequestCancellationHandle,
     UntypedMessage,
@@ -1530,14 +1530,13 @@ impl AgentConnection for AcpV2Connection {
         }
         // A message sent while its Thread is busy waits in the Host's queue.
         let request = match change {
-            RemoteQueueChange::Add { content, .. } => {
-                serde_json::to_value(acp::PromptRequest::new(session_id.clone(), content)).map(
-                    |params| UntypedMessage {
-                        method: "session/prompt".into(),
-                        params,
-                    },
-                )
-            }
+            RemoteQueueChange::Add { content, .. } => serde_json::to_value(
+                acp::PromptRequest::new(session_id.clone(), content),
+            )
+            .map(|params| UntypedMessage {
+                method: "session/prompt".into(),
+                params,
+            }),
             RemoteQueueChange::Edit { id, content } => Ok(UntypedMessage {
                 method: EDIT_QUEUED_MESSAGE_METHOD.into(),
                 params: serde_json::json!({ "sessionId": session_id, "id": id, "content": content }),

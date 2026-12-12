@@ -666,7 +666,12 @@ impl RemoteConnection for WslRemoteConnection {
             args.push(String::from("--user"));
             args.push(user.clone());
         }
-        args.extend([String::from("--cd"), String::from("~"), String::from("--"), shell]);
+        args.extend([
+            String::from("--cd"),
+            String::from("~"),
+            String::from("--"),
+            shell,
+        ]);
         args.extend(shell_args);
         Ok(CommandTemplate {
             program: String::from("wsl.exe"),

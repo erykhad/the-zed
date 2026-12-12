@@ -85,8 +85,8 @@ use crate::completion_provider::AgentContextSelection;
 use crate::entry_view_state::{EntryViewEvent, ViewEvent};
 use crate::host_attach;
 use crate::host_threads::HostThreads;
-use remote::RemoteClientEvent;
 use crate::message_editor::{InputAttempt, MessageEditor, MessageEditorEvent};
+use remote::RemoteClientEvent;
 
 use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore};
 use crate::{

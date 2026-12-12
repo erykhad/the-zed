@@ -10,17 +10,17 @@ mod v2;
 
 use debug_log::AcpDebugLog;
 pub use debug_log::{AcpDebugMessage, AcpDebugMessageContent, AcpDebugMessageDirection};
-use session_updates::{InboundSessionNotification, InboundSessionUpdate, PendingSessionUpdates};
-pub use terminal_updates::{DecodedTerminalNotification, DecodedTerminalUpdate};
-#[cfg(any(test, feature = "test-support"))]
-pub use v1::test_support;
-pub use v1::{AcpConnection, AcpSessionList, GEMINI_TERMINAL_AUTH_METHOD_ID};
 pub use host::{
     HostConnectionEvent, HostConnectionState, HostConnector, HostNotice, HostThread,
     MessageQueueNotification, PAGE_TURNS, QueuedMessage, ReplayPage, ThreadStatus,
     ThreadStatusNotification,
 };
 pub(crate) use host::{HostTarget, host_target};
+use session_updates::{InboundSessionNotification, InboundSessionUpdate, PendingSessionUpdates};
+pub use terminal_updates::{DecodedTerminalNotification, DecodedTerminalUpdate};
+#[cfg(any(test, feature = "test-support"))]
+pub use v1::test_support;
+pub use v1::{AcpConnection, AcpSessionList, GEMINI_TERMINAL_AUTH_METHOD_ID};
 pub use v2::AcpV2Connection;
 
 use acp_thread::{

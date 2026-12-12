@@ -261,8 +261,7 @@ impl AgentServer for CustomAgentServer {
                             let agent = store.get_external_agent(&agent_id).with_context(|| {
                                 format!("Custom agent server `{}` is not registered", agent_id)
                             })?;
-                            if let Some(new_version_available_tx) = delegate.new_version_available
-                            {
+                            if let Some(new_version_available_tx) = delegate.new_version_available {
                                 agent.set_new_version_available_tx(new_version_available_tx);
                             }
                             if let Some(loading_status_tx) = delegate.loading_status {

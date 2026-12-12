@@ -245,7 +245,10 @@ fn workspace_of(cx: &mut VisualTestContext) -> Entity<workspace::Workspace> {
     })
 }
 
-fn conversation(panel: &Entity<AgentPanel>, cx: &mut VisualTestContext) -> Entity<ConversationView> {
+fn conversation(
+    panel: &Entity<AgentPanel>,
+    cx: &mut VisualTestContext,
+) -> Entity<ConversationView> {
     panel.read_with(cx, |panel, _| {
         panel
             .active_thread_view_for_tests()
@@ -338,7 +341,9 @@ async fn start_running_thread_with(
 
     let view = panel.read_with(cx, |panel, cx| panel.active_thread_view(cx).unwrap());
     let message_editor = view.read_with(cx, |view, _| view.message_editor.clone());
-    message_editor.update_in(cx, |editor, window, cx| editor.set_text("Hello", window, cx));
+    message_editor.update_in(cx, |editor, window, cx| {
+        editor.set_text("Hello", window, cx)
+    });
     view.update_in(cx, |view, window, cx| view.send(window, cx));
     agent
         .answer("session/prompt", json!({ "messageId": "message-1" }))
@@ -563,7 +568,9 @@ async fn test_zed_never_continues_a_host_thread_after_a_usage_limit(cx: &mut Tes
         acp::ErrorStopReason::new().error(limit),
     )));
     window_cx.run_until_parked();
-    let view = panel.read_with(&window_cx, |panel, cx| panel.active_thread_view(cx).unwrap());
+    let view = panel.read_with(&window_cx, |panel, cx| {
+        panel.active_thread_view(cx).unwrap()
+    });
     view.read_with(&window_cx, |view, _| {
         assert!(view.hit_usage_limit());
         assert!(!view.is_waiting_for_usage_limit());
@@ -624,7 +631,9 @@ async fn test_terminal_sign_in_resumes_a_host_thread_that_needs_it(cx: &mut Test
     window_cx.run_until_parked();
 
     // The agent refuses the next message until someone signs in.
-    let view = panel.read_with(&window_cx, |panel, cx| panel.active_thread_view(cx).unwrap());
+    let view = panel.read_with(&window_cx, |panel, cx| {
+        panel.active_thread_view(cx).unwrap()
+    });
     let message_editor = view.read_with(&window_cx, |view, _| view.message_editor.clone());
     message_editor.update_in(&mut window_cx, |editor, window, cx| {
         editor.set_text("Again", window, cx)
@@ -644,7 +653,10 @@ async fn test_terminal_sign_in_resumes_a_host_thread_that_needs_it(cx: &mut Test
     });
     let (request, _responder) = agent.next_request().await;
     assert_eq!(request.method(), "session/prompt");
-    assert_eq!(request.params["prompt"], json!([{"type": "text", "text": "Again"}]));
+    assert_eq!(
+        request.params["prompt"],
+        json!([{"type": "text", "text": "Again"}])
+    );
 }
 
 #[gpui::test]
@@ -700,9 +712,8 @@ async fn test_unknown_host_extensions_are_ignored(cx: &mut TestAppContext) {
         "_zed/message_queue",
         json!({"sessionId": SESSION_ID, "messages": [], "paused": false, "priority": 3}),
     );
-    let unknown_request = host.send_request(
-        UntypedMessage::new("_zed/ask_something_new", json!({})).expect("message"),
-    );
+    let unknown_request = host
+        .send_request(UntypedMessage::new("_zed/ask_something_new", json!({})).expect("message"));
     notify(
         "session/update",
         json!({
@@ -729,14 +740,13 @@ async fn test_unknown_host_extensions_are_ignored(cx: &mut TestAppContext) {
 
 /// A Host that answers `initialize` and `session/new`, and lets the test
 /// send it anything else.
-async fn newer_host(
-    transport: Channel,
-    connection: oneshot::Sender<v2::ConnectionTo<Client>>,
-) {
+async fn newer_host(transport: Channel, connection: oneshot::Sender<v2::ConnectionTo<Client>>) {
     let result = Agent
         .v2()
         .on_receive_request(
-            async move |_: acp::InitializeRequest, responder: Responder<acp::InitializeResponse>, _| {
+            async move |_: acp::InitializeRequest,
+                        responder: Responder<acp::InitializeResponse>,
+                        _| {
                 responder.respond(
                     acp::InitializeResponse::new(
                         ProtocolVersion::V2,
@@ -754,7 +764,9 @@ async fn newer_host(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_: acp::NewSessionRequest, responder: Responder<acp::NewSessionResponse>, _| {
+            async move |_: acp::NewSessionRequest,
+                        responder: Responder<acp::NewSessionResponse>,
+                        _| {
                 responder.respond(acp::NewSessionResponse::new(SESSION_ID))
             },
             agent_client_protocol::on_receive_request!(),
@@ -874,7 +886,9 @@ async fn test_messages_sent_while_busy_wait_in_the_hosts_queue(cx: &mut TestAppC
     let panel = add_agent_panel(&workspace_of(&mut window_cx), &mut window_cx);
     start_running_thread(&panel, &agent, &mut window_cx).await;
 
-    let view = panel.read_with(&window_cx, |panel, cx| panel.active_thread_view(cx).unwrap());
+    let view = panel.read_with(&window_cx, |panel, cx| {
+        panel.active_thread_view(cx).unwrap()
+    });
     let message_editor = view.read_with(&window_cx, |view, _| view.message_editor.clone());
     for text in ["Next", "Later"] {
         message_editor.update_in(&mut window_cx, |editor, window, cx| {
@@ -897,7 +911,10 @@ async fn test_messages_sent_while_busy_wait_in_the_hosts_queue(cx: &mut TestAppC
     agent.send_update(idle(acp::StopReason::EndTurn));
     let (request, responder) = agent.next_request().await;
     assert_eq!(request.method(), "session/prompt");
-    assert_eq!(request.params["prompt"], json!([{"type": "text", "text": "Next"}]));
+    assert_eq!(
+        request.params["prompt"],
+        json!([{"type": "text", "text": "Next"}])
+    );
     responder
         .respond(json!({ "messageId": "message-2" }))
         .expect("answer");

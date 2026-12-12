@@ -1,6 +1,7 @@
 use super::debug_log::{AcpDebugLog, AcpDebugMessageDirection};
 use super::runtime::ProcessStatus;
 use anyhow::{Context as _, Result, anyhow};
+use collections::HashMap;
 use futures::{
     AsyncBufReadExt as _, AsyncWriteExt as _, FutureExt as _, Sink, StreamExt as _,
     future::BoxFuture, io::BufReader, stream::BoxStream,
@@ -10,7 +11,6 @@ use project::{
     Project,
     agent_server_store::{AgentInstallationLease, AgentServerCommand},
 };
-use collections::HashMap;
 use remote::{CommandTemplate, command::RemoteCommand};
 use std::{io, path::PathBuf, pin::Pin, process::Stdio};
 use task::{Shell, ShellBuilder};
@@ -120,11 +120,7 @@ fn spawn_process(
     let stdout = child.stdout.take().context("Failed to take stdout")?;
     let stdin = child.stdin.take().context("Failed to take stdin")?;
     let stderr = child.stderr.take().context("Failed to take stderr")?;
-    log::debug!(
-        "Spawning agent server: {:?}, {:?}",
-        path,
-        arguments
-    );
+    log::debug!("Spawning agent server: {:?}, {:?}", path, arguments);
     log::trace!("Spawned (pid: {})", child.id());
 
     let debug_log = AcpDebugLog::default();

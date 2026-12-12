@@ -216,7 +216,12 @@ impl MessageQueue {
 
     pub fn clear(&mut self) {
         if !self.entries.is_empty() || self.can_fast_track {
-            for id in self.entries.iter().map(|entry| entry.id).collect::<Vec<_>>() {
+            for id in self
+                .entries
+                .iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+            {
                 self.note_removed(id);
             }
             self.entries.clear();
@@ -422,7 +427,9 @@ impl MessageQueue {
         if let Some(remote) = &mut self.remote
             && let Some(remote_id) = remote.ids.remove(&id)
         {
-            remote.changes.push(RemoteQueueChange::Remove { id: remote_id });
+            remote
+                .changes
+                .push(RemoteQueueChange::Remove { id: remote_id });
         }
     }
 
