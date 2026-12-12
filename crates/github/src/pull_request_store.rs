@@ -1,10 +1,14 @@
+mod archive_offer;
 mod merge_actions;
+
+pub use archive_offer::{ArchiveOffer, ArchiveWarning};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::client::{Client, SearchTicket};
+use crate::merge::UnpushedCommits;
 use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder};
 use crate::pull_request::{
     BranchPullRequest, CreatePullRequestError, GitHubRepository, LinkSource, LinkedPullRequest,
@@ -95,6 +99,9 @@ pub struct PullRequestStore {
     /// Until then Zed counts as focused.
     active_windows: Option<HashSet<WindowId>>,
     paired_device_connected: bool,
+    /// Per Thread, the finished pull requests of the archive offer the
+    /// developer declined.
+    declined_archive_offers: HashMap<ThreadId, Vec<PullRequestKey>>,
     _db_writer: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -220,6 +227,27 @@ impl LocalBranch {
                 tip,
             }),
             _ => None,
+        })
+    }
+
+    /// Commits on the branch that its pull request, with head `head_sha`,
+    /// may not have: commits not pushed to the upstream, or any commits when
+    /// there is no upstream. `None` when the tip is the head or unknown, and
+    /// when the upstream is gone, so there is nothing to count against.
+    fn unpushed_commits(&self, head_sha: Option<&SharedString>) -> Option<UnpushedCommits> {
+        let tip = self.tip.as_ref()?;
+        if Some(tip) == head_sha {
+            return None;
+        }
+        let count = match self.ahead {
+            Some(0) => return None,
+            Some(ahead) => Some(ahead),
+            None if self.upstream_ref.is_some() => return None,
+            None => None,
+        };
+        Some(UnpushedCommits {
+            branch: self.name.clone(),
+            count,
         })
     }
 }
@@ -400,6 +428,7 @@ impl PullRequestStore {
             last_focus_refresh: None,
             active_windows: None,
             paired_device_connected: false,
+            declined_archive_offers: HashMap::default(),
             _db_writer: db_writer,
             _subscriptions: subscriptions,
         }

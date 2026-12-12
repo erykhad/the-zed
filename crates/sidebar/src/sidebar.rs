@@ -1,3 +1,4 @@
+pub mod archive_offer;
 mod pull_request_badge;
 mod thread_switcher;
 
@@ -6284,9 +6285,18 @@ impl Sidebar {
             )
         });
 
+        let archive_offer =
+            self.render_archive_offer(ix, thread.metadata.thread_id, thread.status, cx);
+        let end_slot = (archive_offer.is_some() || pull_request_badge.is_some()).then(|| {
+            h_flex()
+                .gap_1()
+                .children(archive_offer)
+                .children(pull_request_badge)
+        });
+
         let thread_item = ThreadItem::new(id, title.clone())
             .base_bg(sidebar_bg)
-            .when_some(pull_request_badge, |this, badge| this.end_slot(badge))
+            .when_some(end_slot, |this, end_slot| this.end_slot(end_slot))
             .icon(icon)
             .when(is_draft, |this| {
                 this.icon_color(Color::Custom(cx.theme().colors().icon_muted.opacity(0.2)))

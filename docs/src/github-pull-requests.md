@@ -66,6 +66,16 @@ Errors from GitHub, such as a token that may not merge in the repository or a pu
 
 Zed merges one pull request at a time. When a Thread has pull requests in several repositories, merge each in the order you choose.
 
+## Archive a finished Thread
+
+When every pull request of a Thread has merged or closed, Zed offers to archive the Thread. Zed never archives a Thread on its own.
+
+- The offer shows as an archive button on the Thread's row in the sidebar and as a notice in the Thread view, while the agent isn't working.
+- Only pull requests that merged or closed after the Thread was created count. A Thread started on a branch whose pull request had already merged gets no offer.
+- When one of the Thread's repositories has commits that aren't pushed, or has no pull request, the offer names it, for example "lib: no pull request, 2 commits not pushed". You can archive anyway.
+- **Archive Thread** uses the same archive as the sidebar's Archive button, so the Thread's worktrees are saved and can be restored from the archive with it. In a remote project this works while the connection is live.
+- **Not Now** hides the offer until another of the Thread's pull requests finishes. Zed remembers this until it restarts.
+
 ## Connect GitHub
 
 Zed needs a GitHub token on this computer, not on the remote machine. It uses the first one it finds:

@@ -167,22 +167,7 @@ impl PullRequestStore {
                     .is_some_and(|pull_request| pull_request.key == *key)
                     || lookup.links.contains_key(key)
             })
-            .filter_map(|lookup| {
-                let tip = lookup.branch.tip.as_ref()?;
-                if *tip == head_sha {
-                    return None;
-                }
-                let count = match lookup.branch.ahead {
-                    Some(0) => return None,
-                    Some(ahead) => Some(ahead),
-                    None if lookup.branch.upstream_ref.is_some() => return None,
-                    None => None,
-                };
-                Some(UnpushedCommits {
-                    branch: lookup.branch.name.clone(),
-                    count,
-                })
-            })
+            .filter_map(|lookup| lookup.branch.unpushed_commits(Some(&head_sha)))
             .max_by_key(|unpushed| unpushed.count)
     }
 
