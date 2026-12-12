@@ -12,7 +12,8 @@ use futures::{
 use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
 use gpui_tokio::Tokio;
 use host::{
-    AgentLauncher, AgentProcess, ClaudeUsageEndpoint, ExitRules, Host, HostNotice, LaunchDescription,
+    AgentLauncher, AgentProcess, ClaudeUsageEndpoint, ExitRules, Host, HostNotice, HostVersion,
+    LaunchDescription,
 };
 use http_client::{HttpClient, read_no_proxy_from_env};
 use net::async_net::{UnixListener, UnixStream};
@@ -31,6 +32,8 @@ use settings::{
 };
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
     fs::File,
     io::Write as _,
     path::{Path, PathBuf},
@@ -75,7 +78,7 @@ pub(crate) fn execute_host() -> Result<()> {
     let paths = HostPaths::new();
     init_logging_host(&paths.log_file)?;
     ensure_user_only_folder(&paths.folder)?;
-    let Some(_lock) = lock_host(&paths.lock_file)? else {
+    let Some(_lock) = wait_for_lock(&paths.lock_file, &paths.socket, HOST_START_TIMEOUT)? else {
         log::info!("another Host is running");
         return Ok(());
     };
@@ -118,6 +121,9 @@ pub(crate) fn execute_host() -> Result<()> {
 
     let no_browser = !crate::is_wsl_interop();
     let records_file = paths.records_file;
+    let socket = paths.socket;
+    let executable = std::env::current_exe().context("finding this binary")?;
+    let server_folder = server_folder();
     app.run(move |cx| {
         settings::init(cx);
         let app_commit_sha = option_env!("ZED_COMMIT_SHA").map(|s| AppCommitSha::new(s.to_owned()));
@@ -168,6 +174,9 @@ pub(crate) fn execute_host() -> Result<()> {
                 }
             };
             host.set_usage_endpoint(usage_endpoint);
+            host.set_version_source(move || {
+                host_version(&executable, &server_folder, RELEASE_CHANNEL.dev_name())
+            });
             if logind_kills_host {
                 host.add_notice(HostNotice::LogindKillsHost);
             }
@@ -183,6 +192,13 @@ pub(crate) fn execute_host() -> Result<()> {
                 async move |cx| {
                     let reason = host.wait_for_exit(ExitRules::default()).await;
                     log::info!("exiting: {reason:?}");
+                    // No other Host can listen here before this one exits and
+                    // releases the lock. Without the socket, an `attach` from a
+                    // client this Host drops starts the next Host instead of
+                    // reaching this one as it exits.
+                    if let Err(error) = std::fs::remove_file(&socket) {
+                        log::warn!("couldn't remove the socket {socket:?}: {error}");
+                    }
                     cx.update(|cx| cx.quit());
                 }
             })
@@ -255,6 +271,22 @@ fn init_logging_host(log_file: &Path) -> Result<()> {
         })
         .init();
     Ok(())
+}
+
+/// Takes the lock, or returns `None` when another Host is running. A Host that holds the lock
+/// without accepting connections is exiting, after "restart when idle" say, so this waits for
+/// it up to `timeout` rather than leave the `attach` that started this Host nothing to reach.
+fn wait_for_lock(lock_file: &Path, socket: &Path, timeout: Duration) -> Result<Option<File>> {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(lock) = lock_host(lock_file)? {
+            return Ok(Some(lock));
+        }
+        if smol::block_on(UnixStream::connect(socket)).is_ok() || started.elapsed() > timeout {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Returns `None` while another Host holds the lock. The operating system releases it when the
@@ -527,8 +559,7 @@ fn connect_or_start_host(paths: &HostPaths) -> Result<UnixStream> {
     if let Ok(stream) = smol::block_on(UnixStream::connect(&paths.socket)) {
         return Ok(stream);
     }
-    let server_folder = paths::home_dir().join(paths::remote_server_dir_relative().as_std_path());
-    let binary = match newest_server_binary(&server_folder, RELEASE_CHANNEL.dev_name()) {
+    let binary = match newest_server_binary(&server_folder(), RELEASE_CHANNEL.dev_name()) {
         Some(binary) => binary,
         None => std::env::current_exe().context("finding this binary")?,
     };
@@ -552,27 +583,24 @@ fn connect_or_start_host(paths: &HostPaths) -> Result<UnixStream> {
     }
 }
 
+/// Where Zed installs `remote_server` binaries.
+fn server_folder() -> PathBuf {
+    paths::home_dir().join(paths::remote_server_dir_relative().as_std_path())
+}
+
 /// The newest `zed-remote-server-<channel>-<version>` in `folder`. Dev builds are all named
 /// `build`.
 fn newest_server_binary(folder: &Path, channel: &str) -> Option<PathBuf> {
-    let prefix = format!("zed-remote-server-{channel}-");
+    newest_server(folder, channel).map(|(_, path)| path)
+}
+
+/// The newest server binary for `channel` in `folder`, with its version (`None` for a dev build).
+fn newest_server(folder: &Path, channel: &str) -> Option<(Option<semver::Version>, PathBuf)> {
     std::fs::read_dir(folder)
         .ok()?
         .filter_map(|entry| {
             let entry = entry.ok()?;
-            let file_name = entry.file_name();
-            let file_name = file_name.to_str()?;
-            let version = file_name.strip_prefix(&prefix)?;
-            let version = if cfg!(windows) {
-                version.strip_suffix(".exe")?
-            } else {
-                version
-            };
-            let version = if version == "build" {
-                None
-            } else {
-                Some(semver::Version::parse(version).ok()?)
-            };
+            let version = server_binary_version(entry.file_name().to_str()?, channel)?;
             entry
                 .file_type()
                 .ok()?
@@ -580,7 +608,42 @@ fn newest_server_binary(folder: &Path, channel: &str) -> Option<PathBuf> {
                 .then(|| (version, entry.path()))
         })
         .max_by(|(left, _), (right, _)| left.cmp(right))
-        .map(|(_, path)| path)
+}
+
+/// The version in a `zed-remote-server-<channel>-<version>` file name: `None` for other files,
+/// `Some(None)` for a dev build.
+fn server_binary_version(file_name: &str, channel: &str) -> Option<Option<semver::Version>> {
+    let version = file_name.strip_prefix(&format!("zed-remote-server-{channel}-"))?;
+    let version = if cfg!(windows) {
+        version.strip_suffix(".exe")?
+    } else {
+        version
+    };
+    if version == "build" {
+        Some(None)
+    } else {
+        Some(Some(semver::Version::parse(version).ok()?))
+    }
+}
+
+/// The Host's version, and the newest one installed in `server_folder` for its channel when
+/// that's newer: the binary a restarted Host would run. Versions come from the binaries' names,
+/// so they compare the way `attach` picks the newest.
+fn host_version(executable: &Path, server_folder: &Path, channel: &str) -> HostVersion {
+    let own_version = executable
+        .file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|file_name| server_binary_version(file_name, channel))
+        .flatten();
+    let newer_installed_version = newest_server(server_folder, channel)
+        .and_then(|(version, _)| version)
+        .filter(|newest| own_version.as_ref().is_some_and(|own| newest > own));
+    HostVersion {
+        version: own_version
+            .map(|version| version.to_string())
+            .unwrap_or_else(|| env!("ZED_PKG_VERSION").to_string()),
+        newer_installed_version: newer_installed_version.map(|version| version.to_string()),
+    }
 }
 
 #[cfg(windows)]
@@ -690,7 +753,7 @@ impl HostAgentLauncher {
             ));
             while let Some(LaunchRequest { agent_id, response }) = incoming.next().await {
                 let command = resolve_agent_command(&store, &agent_id, no_browser, cx);
-                let mcp_servers = cx.update(|cx| mcp_servers(cx));
+                let context_servers = cx.update(|cx| context_servers(cx));
                 let leases = leases.clone();
                 cx.spawn(async move |_| {
                     let result = command.await.map(|resolved| {
@@ -698,7 +761,7 @@ impl HostAgentLauncher {
                             Some(lease) => leases.borrow_mut().insert(agent_id, lease),
                             None => leases.borrow_mut().remove(&agent_id),
                         };
-                        launch_description(resolved.command, mcp_servers)
+                        launch_description(resolved.command, context_servers)
                     });
                     response.send(result).ok();
                 })
@@ -798,19 +861,40 @@ fn launch_env(
 
 fn launch_description(
     command: AgentServerCommand,
-    mcp_servers: Vec<acp::McpServer>,
+    context_servers: Vec<(Arc<str>, ContextServerSettingsContent)>,
 ) -> LaunchDescription {
+    let env = command
+        .env
+        .unwrap_or_default()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    // The agent inherits the Host's environment under its own.
+    let search_path = env
+        .iter()
+        .find(|(name, _)| {
+            if cfg!(windows) {
+                name.eq_ignore_ascii_case("PATH")
+            } else {
+                name.as_str() == "PATH"
+            }
+        })
+        .map(|(_, value)| OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"));
+    let mcp_servers = context_servers
+        .into_iter()
+        .filter_map(|(name, settings)| mcp_server(&name, settings, search_path.as_deref()))
+        .collect();
     LaunchDescription {
         command: command.path,
         args: command.args,
-        env: command.env.unwrap_or_default().into_iter().collect(),
+        env,
         mcp_servers,
     }
 }
 
-/// The MCP servers this computer's server settings configure, built the way Zed builds them for
-/// agents it launches. The Host gives each agent the ones its transports allow.
-fn mcp_servers(cx: &App) -> Vec<acp::McpServer> {
+/// The MCP servers this computer's server settings configure, sorted by name. The Host gives each
+/// agent the ones its transports allow.
+fn context_servers(cx: &App) -> Vec<(Arc<str>, ContextServerSettingsContent)> {
     let store = cx.global::<SettingsStore>();
     let mut content = store
         .get_content_for_file(SettingsFile::Default)
@@ -820,26 +904,39 @@ fn mcp_servers(cx: &App) -> Vec<acp::McpServer> {
     let mut configured = content.project.context_servers.into_iter().collect::<Vec<_>>();
     configured.sort_by(|(left, _), (right, _)| left.cmp(right));
     configured
-        .into_iter()
-        .filter_map(|(name, settings)| mcp_server(&name, settings))
-        .collect()
 }
 
-fn mcp_server(name: &str, settings: ContextServerSettingsContent) -> Option<acp::McpServer> {
+/// Builds an MCP server the way Zed does for agents it launches. A stdio command that isn't an
+/// absolute path, such as `npx`, is looked up on the agent's `search_path`.
+fn mcp_server(
+    name: &str,
+    settings: ContextServerSettingsContent,
+    search_path: Option<&OsStr>,
+) -> Option<acp::McpServer> {
     match settings {
         ContextServerSettingsContent::Stdio {
             enabled: true,
             command,
             ..
         } => {
-            if !command.path.is_absolute() {
-                log::warn!("leaving out MCP server `{name}`: its command must be an absolute path");
-                return None;
-            }
+            let path = if command.path.is_absolute() {
+                command.path
+            } else {
+                match which::which_in(&command.path, search_path, paths::home_dir()) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        log::warn!(
+                            "leaving out MCP server `{name}`: couldn't find {:?} on the agent's PATH: {error}",
+                            command.path
+                        );
+                        return None;
+                    }
+                }
+            };
             let mut env = command.env.unwrap_or_default().into_iter().collect::<Vec<_>>();
             env.sort();
             Some(acp::McpServer::Stdio(
-                acp::McpServerStdio::new(name, command.path)
+                acp::McpServerStdio::new(name, path)
                     .args(command.args)
                     .env(
                         env.into_iter()
@@ -1022,6 +1119,17 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let server_binary = std::env::temp_dir().join("remote-mcp-server");
+        let agent_path = tempfile::tempdir().expect("create the agent's PATH folder");
+        let tool = agent_path
+            .path()
+            .join(format!("mcp-tool{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&tool, "").expect("write a tool on the agent's PATH");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+                .expect("make the tool executable");
+        }
         cx.update(|cx| {
             let mut store = SettingsStore::test(cx);
             store
@@ -1039,7 +1147,11 @@ mod tests {
             store
                 .set_server_settings(
                     &serde_json::json!({
-                        "agent_servers": {"shared": {"type": "custom", "command": "remote-agent"}},
+                        "agent_servers": {"shared": {
+                            "type": "custom",
+                            "command": "remote-agent",
+                            "env": {"PATH": agent_path.path()},
+                        }},
                         "context_servers": {
                             "remote-stdio": {
                                 "command": server_binary,
@@ -1051,7 +1163,8 @@ mod tests {
                                 "headers": {"Authorization": "Bearer token"},
                             },
                             "disabled": {"enabled": false, "url": "https://disabled.example.com"},
-                            "relative": {"command": "npx", "args": ["server"]},
+                            "on-path": {"command": "mcp-tool", "args": ["serve"]},
+                            "not-installed": {"command": "not-installed-tool"},
                             "from-extension": {"source": "extension", "settings": {}},
                         },
                     })
@@ -1079,6 +1192,9 @@ mod tests {
         assert_eq!(
             launch.mcp_servers,
             vec![
+                acp::McpServer::Stdio(
+                    acp::McpServerStdio::new("on-path", tool).args(vec!["serve".to_owned()]),
+                ),
                 acp::McpServer::Http(
                     acp::McpServerHttp::new("remote-http", "https://remote.example.com/mcp")
                         .headers(vec![acp::HttpHeader::new("Authorization", "Bearer token")]),
@@ -1151,6 +1267,91 @@ mod tests {
         std::fs::write(&binary, "").expect("write binary");
 
         assert_eq!(newest_server_binary(folder.path(), "dev"), Some(binary));
+    }
+
+    #[test]
+    fn host_reports_a_newer_installed_server_for_its_channel() {
+        let folder = tempfile::tempdir().expect("create server folder");
+        let suffix = if cfg!(windows) { ".exe" } else { "" };
+        let binary = |name: &str| folder.path().join(format!("{name}{suffix}"));
+        for name in [
+            "zed-remote-server-stable-0.215.0",
+            "zed-remote-server-stable-0.216.1",
+            "zed-remote-server-preview-0.217.0",
+        ] {
+            std::fs::write(binary(name), "").expect("write binary");
+        }
+
+        assert_eq!(
+            host_version(
+                &binary("zed-remote-server-stable-0.215.0"),
+                folder.path(),
+                "stable"
+            ),
+            HostVersion {
+                version: "0.215.0".into(),
+                newer_installed_version: Some("0.216.1".into()),
+            }
+        );
+        assert_eq!(
+            host_version(
+                &binary("zed-remote-server-stable-0.216.1"),
+                folder.path(),
+                "stable"
+            ),
+            HostVersion {
+                version: "0.216.1".into(),
+                newer_installed_version: None,
+            }
+        );
+
+        std::fs::write(binary("zed-remote-server-dev-build"), "").expect("write binary");
+        assert_eq!(
+            host_version(&binary("zed-remote-server-dev-build"), folder.path(), "dev"),
+            HostVersion {
+                version: env!("ZED_PKG_VERSION").into(),
+                newer_installed_version: None,
+            },
+            "dev builds all share one name, so none is newer"
+        );
+    }
+
+    #[test]
+    fn a_new_host_waits_for_an_exiting_one_to_release_the_lock() {
+        let folder = tempfile::tempdir().expect("create host folder");
+        let lock_file = folder.path().join("host.lock");
+        let socket = folder.path().join("host.sock");
+        let exiting = lock_host(&lock_file)
+            .expect("lock")
+            .expect("the exiting Host holds the lock");
+        let exit = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(exiting);
+        });
+
+        assert!(
+            wait_for_lock(&lock_file, &socket, Duration::from_secs(20))
+                .expect("lock")
+                .is_some()
+        );
+        exit.join().expect("exit");
+    }
+
+    #[test]
+    fn a_new_host_leaves_a_listening_one_running() {
+        let folder = tempfile::tempdir().expect("create host folder");
+        let lock_file = folder.path().join("host.lock");
+        let socket = folder.path().join("host.sock");
+        let _running = lock_host(&lock_file)
+            .expect("lock")
+            .expect("the running Host holds the lock");
+        let _listener = UnixListener::bind(&socket).expect("listen");
+
+        assert!(
+            wait_for_lock(&lock_file, &socket, Duration::from_secs(20))
+                .expect("lock")
+                .is_none()
+        );
     }
 
     #[test]

@@ -250,6 +250,14 @@ impl HostState {
         }
     }
 
+    /// Whether a message is on its way to an agent that hasn't answered it
+    /// yet. The turn it starts hasn't shown as running yet.
+    pub(crate) fn sending_messages(&self) -> bool {
+        self.message_queues
+            .values()
+            .any(|queue| queue.in_flight.is_some())
+    }
+
     /// Agent processes the Host has sent a queued message that they haven't
     /// answered yet.
     pub(crate) fn agents_sending_queued_messages(&self) -> impl Iterator<Item = u64> + '_ {
@@ -420,6 +428,7 @@ impl Host {
     }
 
     fn send_queued_prompt(&self, thread_key: ThreadKey, agent: &Arc<RunningAgent>, params: Value) {
+        self.thread_sent_message(&thread_key);
         let response = agent
             .connection
             .send_request(UntypedMessage {

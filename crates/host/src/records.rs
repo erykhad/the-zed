@@ -157,6 +157,14 @@ impl Domain for HostDb {
             PRIMARY KEY(agent_id, session_id)
         ) STRICT;
     ",
+        "
+        CREATE TABLE host_thread_github(
+            agent_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            github TEXT NOT NULL,
+            PRIMARY KEY(agent_id, session_id)
+        ) STRICT;
+    ",
     ];
 }
 
@@ -485,6 +493,9 @@ pub(crate) fn session_entry(thread_key: &ThreadKey, thread: &Thread) -> Option<V
     if status.reset_time_unknown {
         zed.insert("resetTimeUnknown".into(), json!(true));
     }
+    if !thread.pull_requests.github.is_empty() {
+        zed.insert("github".into(), json!(thread.pull_requests.github));
+    }
     if let Some(zed_thread_id) = &record.zed_thread_id {
         zed.insert("threadId".into(), json!(zed_thread_id));
     }
@@ -545,6 +556,7 @@ impl Host {
                     prompts: Vec::new(),
                     sign_in: Default::default(),
                     usage_limit: Default::default(),
+                    pull_requests: Default::default(),
                 },
             );
         }
@@ -588,7 +600,8 @@ impl Host {
         self.0
             .records
             .append(&thread_key, LogEntry::SessionResponse, response, now);
-        if thread.record.is_none() {
+        let created = thread.record.is_none();
+        if created {
             let record = ThreadRecord {
                 zed_thread_id,
                 location,
@@ -605,6 +618,9 @@ impl Host {
             thread.record = Some(record);
         }
         thread.session = Some(LiveSession::running(agent.clone()));
+        if created {
+            self.read_thread_branches(&mut state, &thread_key);
+        }
     }
 
     /// Notes that a client sent a message to the Thread.

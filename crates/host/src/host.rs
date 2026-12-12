@@ -27,7 +27,9 @@ mod host_tests;
 mod lifecycle;
 mod message_queue;
 mod notices;
+mod pull_requests;
 mod records;
+mod restart;
 mod thread_log;
 mod usage_limit;
 
@@ -42,9 +44,19 @@ pub use message_queue::{
     SIGNED_IN_METHOD,
 };
 pub use notices::{HostNotice, HostNoticeNotification};
+pub use pull_requests::{
+    LINK_PULL_REQUEST_METHOD, LinkPullRequestRequest, LinkSource, LinkedPullRequest,
+    PullRequestRef, SET_WAKE_ON_FAILED_CHECKS_METHOD, SET_WATCH_METHOD,
+    SetWakeOnFailedChecksRequest, SetWatchRequest, SetWatchResponse, THREAD_GITHUB_METHOD,
+    ThreadFolder, ThreadGitHub, ThreadGitHubRequest, UNLINK_PULL_REQUEST_METHOD,
+    UnlinkPullRequestRequest, Watch, WatchMovedFrom,
+};
 pub use records::{
     ARCHIVE_THREAD_METHOD, ArchiveThreadRequest, RENAME_THREAD_METHOD, RenameThreadRequest,
     ThreadRecordNotification, ThreadRecordResponse,
+};
+pub use restart::{
+    HostVersion, RESTART_WHEN_IDLE_METHOD, RestartWhenIdleRequest, RestartWhenIdleResponse,
 };
 pub use thread_log::{
     LAST_TURNS_REPLAY_CURSOR, TURN_REPLAY_CURSOR, ThreadStatus, ThreadStatusNotification,
@@ -67,6 +79,7 @@ use held_prompts::HeldPrompt;
 use lifecycle::{Activity, keeps_host_up};
 use message_queue::AwaitingSignIn;
 use parking_lot::{Mutex, MutexGuard};
+use pull_requests::PullRequests;
 use records::{LogEntry, Records, ThreadRecord};
 use scheduler::{BackgroundExecutor, Instant, Task};
 use serde_json::{Map, Value, json};
@@ -121,6 +134,9 @@ struct HostState {
     live_agents: usize,
     lifecycle_watchers: Vec<mpsc::UnboundedSender<()>>,
     notices: Vec<HostNotice>,
+    version_source: Option<restart::VersionSource>,
+    /// A client asked the Host to exit once no Thread is running or waiting.
+    restart_requested: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -153,6 +169,7 @@ struct Thread {
     prompts: Vec<HeldPrompt>,
     sign_in: AwaitingSignIn,
     usage_limit: UsageLimit,
+    pull_requests: PullRequests,
 }
 
 impl Thread {
@@ -240,9 +257,11 @@ impl Host {
     ) -> anyhow::Result<Self> {
         let (agents, threads) = records.load()?;
         let message_queues = records.load_message_queues()?;
+        let thread_github = records.load_thread_github()?;
         let host = Self::create(executor, launcher, records);
         host.restore(agents, threads);
         host.restore_message_queues(message_queues);
+        host.restore_thread_github(thread_github);
         Ok(host)
     }
 
@@ -373,6 +392,7 @@ impl Host {
                 return;
             }
         };
+        let version = self.version();
         let startup = {
             let mut state = self.state();
             state.clients.insert(
@@ -384,7 +404,8 @@ impl Host {
             );
             // Attaching never starts an agent the Host has run before.
             if let Some(agent) = state.initialized_agents.get(&agent_id) {
-                respond(responder, Ok(agent.response.clone()));
+                let response = restart::with_version(agent.response.clone(), version.as_ref());
+                respond(responder, Ok(response));
                 notices::send_notices(&connection, &state.notices);
                 return;
             }
@@ -400,7 +421,9 @@ impl Host {
         let weak_host = Arc::downgrade(&self.0);
         let client = connection.clone();
         let spawned = connection.spawn(async move {
-            let response = startup.await.map(|agent| agent.initialize_response.clone());
+            let response = startup.await.map(|agent| {
+                restart::with_version(agent.initialize_response.clone(), version.as_ref())
+            });
             let initialized = response.is_ok();
             respond(responder, response);
             if let Some(host) = Host::upgrade(&weak_host) {
@@ -495,9 +518,11 @@ impl Host {
         Activity {
             attached: !state.clients.is_empty(),
             working: waiting_for_usage_reset
+                || state.sending_messages()
                 || state.threads.iter().any(|(thread_key, thread)| {
                     keeps_host_up(thread.status_notification(&thread_key.session_id).status)
                 }),
+            restart_requested: state.restart_requested,
             live_agents: state.live_agents,
         }
     }
@@ -614,7 +639,11 @@ impl Host {
                 .handle_record_request(&agent_id, &request, responder)
                 .and_then(|responder| {
                     self.handle_message_queue_request(&agent_id, &request, responder)
-                });
+                })
+                .and_then(|responder| {
+                    self.handle_pull_request_request(&agent_id, &request, responder)
+                })
+                .and_then(|responder| self.handle_restart_request(&request, responder));
             if let Some(responder) = unhandled {
                 respond(responder, Err(Error::method_not_found()));
             }
@@ -836,6 +865,9 @@ impl Host {
                 session_id,
             });
         let prompt = (method == "session/prompt").then(|| request.params().clone());
+        if let Some(thread_key) = &prompted_thread {
+            self.thread_sent_message(thread_key);
+        }
 
         let prepared = agent
             .connection
