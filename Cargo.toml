@@ -80,6 +80,7 @@ members = [
     "crates/gpui_wgpu",
     "crates/gpui_windows",
     "crates/grammars",
+    "crates/host",
     "crates/html_to_markdown",
     "crates/http_client",
     "crates/http_client_tls",

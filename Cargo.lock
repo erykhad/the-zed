@@ -5709,6 +5709,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "host"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "async-channel 2.5.0",
+ "collections",
+ "futures",
+ "log",
+ "parking_lot",
+ "scheduler",
+ "serde",
+ "serde_json",
+ "util",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
