@@ -5023,6 +5023,7 @@ dependencies = [
  "serde_json",
  "settings",
  "util",
+ "zed_actions",
  "zed_credentials_provider",
  "zlog",
 ]

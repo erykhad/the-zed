@@ -11,11 +11,24 @@ Zed finds the GitHub pull request of the branch you have checked out and shows i
 - the checks on the pull request's latest commit: pending, passing or failing
 - in its tooltip, the review decision and whether the pull request can be merged
 
-Click the badge to open the pull request on GitHub.
+Click the badge to open the pull request in a tab. Right-click it for **Open on GitHub**.
 
-Each Thread row in the sidebar also shows a badge for the Thread's pull request: its number, colored by state, with the checks icon. A Thread that works in several repositories gets one pull request per repository; when it has more than one, the row shows a rollup such as "2 PRs", colored by the worst check state. Click a single badge to open the pull request on GitHub, or click the rollup to list each repository with its pull request, state and checks.
+When the checked-out branch has a pull request, the top of the git panel also shows a PR section with its number and title, its state, its checks and the number of unresolved review conversations. Click it to open the pull request's tab.
+
+Each Thread row in the sidebar also shows a badge for the Thread's pull request: its number, colored by state, with the checks icon. A Thread that works in several repositories gets one pull request per repository; when it has more than one, the row shows a rollup such as "2 PRs", colored by the worst check state. Click a single badge to open the pull request in a tab, or right-click it for **Open on GitHub**. Click the rollup to list each repository with its pull request, state and checks; pick one to open its tab, or open it on GitHub from the same menu.
 
 Zed calls GitHub's API itself, from Zed on this computer. That works the same for local projects and for SSH, WSL and container projects, with nothing installed or signed in on the remote machine.
+
+## The pull request tab
+
+Each pull request opens in its own editor tab, so you can read it next to the agent panel. Clicking a badge for a pull request that already has a tab switches to that tab. The tab shows:
+
+- the repository and the Threads the pull request is linked to
+- the state, the review decision, whether it can be merged, the checks and the number of unresolved review conversations, counted the way GitHub counts them, outdated ones included
+- the description, rendered as Markdown and framed as content from GitHub
+- **Open on GitHub**, **Submit a Review on GitHub** and **Edit Reviewers and Labels on GitHub**. Formal reviews, reviewers and labels stay on github.com.
+
+The tab updates whenever Zed reads the pull request again. While the tab is open and the pull request is open, Zed reads it every 2 minutes, even after you switch to another branch.
 
 ## Connect GitHub
 

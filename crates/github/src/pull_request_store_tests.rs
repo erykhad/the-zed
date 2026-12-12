@@ -4,7 +4,7 @@ use std::time::Duration;
 use fs::FakeFs;
 use git::GitHostingProviderRegistry;
 use git::repository::{Upstream, UpstreamTracking, UpstreamTrackingStatus};
-use gpui::{Entity, TestAppContext, UpdateGlobal as _};
+use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _};
 use http_client::{AsyncBody, FakeHttpClient, Response};
 use pretty_assertions::assert_eq;
 use project::Project;
@@ -13,10 +13,12 @@ use serde_json::json;
 use settings::SettingsStore;
 use util::path;
 
-use crate::test_support::{FakeGitHubDependencies, FakePullRequest, FakeRepository};
+use crate::test_support::{
+    FakeGitHubDependencies, FakePullRequest, FakeRepository, FakeReviewConversation,
+};
 use crate::{
-    BranchPullRequest, ChecksStatus, Mergeability, PullRequestState, PullRequestStore,
-    ReviewDecision,
+    BranchPullRequest, ChecksStatus, GitHubRepository, Mergeability, PullRequestKey,
+    PullRequestState, PullRequestStore, ReviewDecision,
 };
 
 const DOT_GIT: &str = path!("/project/.git");
@@ -210,6 +212,7 @@ async fn test_parses_github_pull_request_fields(cx: &mut TestAppContext) {
                         {
                             "number": 42,
                             "title": "Add the thing",
+                            "body": "Adds **the thing**.\n\nFixes #7",
                             "url": "https://github.com/octo/app/pull/42",
                             "state": "OPEN",
                             "isDraft": true,
@@ -218,6 +221,15 @@ async fn test_parses_github_pull_request_fields(cx: &mut TestAppContext) {
                             "headRepository": { "name": "app", "owner": { "login": "Octo" } },
                             "reviewDecision": "CHANGES_REQUESTED",
                             "mergeable": "CONFLICTING",
+                            "reviewThreads": {
+                                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                                "nodes": [
+                                    { "isResolved": false },
+                                    { "isResolved": true },
+                                    null,
+                                    { "isResolved": false }
+                                ]
+                            },
                             "commits": {
                                 "nodes": [
                                     { "commit": { "statusCheckRollup": { "state": "FAILURE" } } }
@@ -264,6 +276,198 @@ async fn test_parses_github_pull_request_fields(cx: &mut TestAppContext) {
     );
     assert_eq!(pull_request.mergeability, Mergeability::Conflicting);
     assert_eq!(pull_request.head_sha, "0123abc");
+    assert_eq!(pull_request.body, "Adds **the thing**.\n\nFixes #7");
+    assert_eq!(pull_request.unresolved_review_conversations, 2);
+}
+
+#[gpui::test]
+async fn test_unresolved_review_conversations_are_counted_on_every_page(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.env.set("GH_TOKEN", "env-token");
+    add_github_repository(&fakes, "octo", "app");
+    // 250 conversations: 3 pages. Every third one is resolved.
+    let review_conversations = (0..250)
+        .map(|index| {
+            if index % 3 == 0 {
+                FakeReviewConversation::resolved()
+            } else {
+                FakeReviewConversation::unresolved()
+            }
+        })
+        .collect::<Vec<_>>();
+    fakes.github.add_pull_request(
+        "github.com",
+        "octo",
+        "app",
+        FakePullRequest {
+            body: "The description".into(),
+            review_conversations,
+            ..FakePullRequest::open(12, "octo", "app", "feature", "tip")
+        },
+    );
+    let store = start_store(&fakes, cx);
+    let (_fs, _project, repository) = open_project(
+        Some("feature"),
+        "tip",
+        &[("origin", "https://github.com/octo/app.git")],
+        cx,
+    )
+    .await;
+
+    let pull_request = status(&store, &repository, cx)
+        .pull_request()
+        .cloned()
+        .expect("the pull request should be found");
+    assert_eq!(pull_request.body, "The description");
+    assert_eq!(pull_request.unresolved_review_conversations, 166);
+    let page_requests = fakes
+        .github
+        .requests()
+        .into_iter()
+        .filter_map(|request| request.variables?.get("after").cloned())
+        .collect::<Vec<_>>();
+    assert_eq!(page_requests, vec![json!("100"), json!("200")]);
+
+    // Resolving conversations shows up on the next refresh.
+    fakes
+        .github
+        .update_pull_request("github.com", "octo", "app", 12, |pull_request| {
+            for conversation in &mut pull_request.review_conversations {
+                conversation.is_resolved = true;
+            }
+            pull_request.review_conversations[249].is_resolved = false;
+        });
+    cx.executor().advance_clock(Duration::from_secs(2 * 60));
+    cx.run_until_parked();
+    let pull_request = status(&store, &repository, cx)
+        .pull_request()
+        .cloned()
+        .expect("the pull request should still be found");
+    assert_eq!(pull_request.unresolved_review_conversations, 1);
+}
+
+#[gpui::test]
+async fn test_viewing_a_pull_request_follows_it_until_the_view_is_released(
+    cx: &mut TestAppContext,
+) {
+    let fakes = init_test(cx);
+    fakes.env.set("GH_TOKEN", "env-token");
+    add_github_repository(&fakes, "octo", "app");
+    fakes.github.add_pull_request(
+        "github.com",
+        "octo",
+        "app",
+        FakePullRequest {
+            body: "First".into(),
+            review_conversations: vec![FakeReviewConversation::unresolved()],
+            ..FakePullRequest::open(12, "octo", "app", "feature", "tip")
+        },
+    );
+    let store = start_store(&fakes, cx);
+    let key = PullRequestKey {
+        repository: GitHubRepository::new("github.com", "octo", "app"),
+        number: 12,
+    };
+    assert_eq!(
+        store.read_with(cx, |store, _| store.pull_request(&key)),
+        None
+    );
+
+    let view = cx.new(|_| ());
+    store.update(cx, |store, cx| {
+        store.view_pull_request(key.clone(), &view, cx)
+    });
+    cx.run_until_parked();
+    let pull_request = store
+        .read_with(cx, |store, _| store.pull_request(&key))
+        .expect("viewing should read the pull request");
+    assert_eq!(pull_request.body, "First");
+    assert_eq!(pull_request.unresolved_review_conversations, 1);
+    let requests = fakes.github.take_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].variables,
+        Some(json!({ "owner": "octo", "name": "app", "number": 12 }))
+    );
+
+    fakes
+        .github
+        .update_pull_request("github.com", "octo", "app", 12, |pull_request| {
+            pull_request.body = "Second".into();
+            pull_request.review_conversations[0].is_resolved = true;
+        });
+    cx.executor().advance_clock(Duration::from_secs(2 * 60));
+    cx.run_until_parked();
+    let pull_request = store
+        .read_with(cx, |store, _| store.pull_request(&key))
+        .expect("the pull request should still be followed");
+    assert_eq!(pull_request.body, "Second");
+    assert_eq!(pull_request.unresolved_review_conversations, 0);
+    assert_eq!(fakes.github.take_requests().len(), 1);
+
+    // Released entities are dropped when effects flush, at the end of an update.
+    cx.update(|_| drop(view));
+    cx.run_until_parked();
+    assert_eq!(
+        store.read_with(cx, |store, _| store.pull_request(&key)),
+        None
+    );
+    cx.executor().advance_clock(Duration::from_secs(10 * 60));
+    cx.run_until_parked();
+    assert_eq!(fakes.github.take_requests().len(), 0);
+}
+
+#[gpui::test]
+async fn test_viewed_pull_request_is_as_fresh_as_its_branch(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.env.set("GH_TOKEN", "env-token");
+    add_github_repository(&fakes, "octo", "app");
+    fakes.github.add_pull_request(
+        "github.com",
+        "octo",
+        "app",
+        FakePullRequest::open(12, "octo", "app", "feature", "tip"),
+    );
+    let store = start_store(&fakes, cx);
+    let (_fs, _project, repository) = open_project(
+        Some("feature"),
+        "tip",
+        &[("origin", "https://github.com/octo/app.git")],
+        cx,
+    )
+    .await;
+    let key = status(&store, &repository, cx)
+        .pull_request()
+        .expect("the pull request should be found")
+        .key
+        .clone();
+    assert_eq!(
+        store
+            .read_with(cx, |store, _| store.pull_request(&key))
+            .map(|pull_request| pull_request.title),
+        Some("Pull request 12".into())
+    );
+
+    let view = cx.new(|_| ());
+    store.update(cx, |store, cx| {
+        store.view_pull_request(key.clone(), &view, cx)
+    });
+    cx.run_until_parked();
+
+    fakes
+        .github
+        .update_pull_request("github.com", "octo", "app", 12, |pull_request| {
+            pull_request.title = "Renamed".into();
+        });
+    store.update(cx, |store, cx| store.repository_pushed(&repository, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        store
+            .read_with(cx, |store, _| store.pull_request(&key))
+            .map(|pull_request| pull_request.title),
+        Some("Renamed".into())
+    );
+    drop(view);
 }
 
 #[gpui::test]

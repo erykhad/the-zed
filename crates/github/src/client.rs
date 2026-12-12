@@ -237,12 +237,18 @@ impl Client {
                 parent: Vec::new(),
             });
         };
-        let own = pull_requests_from(node.pull_requests, repository);
+        let own = self
+            .complete_all(pull_requests_from(node.pull_requests, repository), token)
+            .await?;
         let parent = match node.parent {
             Some(parent) => {
                 let parent_repository =
                     GitHubRepository::new(repository.host.clone(), parent.owner.login, parent.name);
-                pull_requests_from(parent.pull_requests, &parent_repository)
+                self.complete_all(
+                    pull_requests_from(parent.pull_requests, &parent_repository),
+                    token,
+                )
+                .await?
             }
             None => Vec::new(),
         };
@@ -272,10 +278,66 @@ impl Client {
                 }),
             )
             .await?;
-        Ok(data
+        let Some(node) = data
             .repository
             .and_then(|repository| repository.pull_request)
-            .map(|node| node.into_pull_request(&key.repository)))
+        else {
+            return Ok(None);
+        };
+        let (mut pull_request, next_page) = node.into_pull_request(&key.repository);
+        self.count_remaining_review_conversations(&mut pull_request, next_page, token)
+            .await?;
+        Ok(Some(pull_request))
+    }
+
+    async fn complete_all(
+        &self,
+        pull_requests: Vec<(PullRequest, Option<String>)>,
+        token: &str,
+    ) -> Result<Vec<PullRequest>> {
+        let mut complete = Vec::with_capacity(pull_requests.len());
+        for (mut pull_request, next_page) in pull_requests {
+            self.count_remaining_review_conversations(&mut pull_request, next_page, token)
+                .await?;
+            complete.push(pull_request);
+        }
+        Ok(complete)
+    }
+
+    /// Adds the unresolved Review Conversations on the pages after the first
+    /// one, which the pull request fields include, starting at `cursor`.
+    async fn count_remaining_review_conversations(
+        &self,
+        pull_request: &mut PullRequest,
+        mut cursor: Option<String>,
+        token: &str,
+    ) -> Result<()> {
+        let key = &pull_request.key;
+        while let Some(after) = cursor.take() {
+            let data: ReviewThreadsData = self
+                .graphql(
+                    &key.repository.host,
+                    token,
+                    REVIEW_THREADS_QUERY,
+                    json!({
+                        "owner": key.repository.owner,
+                        "name": key.repository.name,
+                        "number": key.number,
+                        "after": after,
+                    }),
+                )
+                .await?;
+            let Some(review_threads) = data
+                .repository
+                .and_then(|repository| repository.pull_request)
+                .map(|pull_request| pull_request.review_threads)
+            else {
+                break;
+            };
+            pull_request.unresolved_review_conversations += review_threads.unresolved_count();
+            cursor = review_threads.next_page();
+        }
+        Ok(())
     }
 
     /// Whether `tip` is the pull request's head or one of its ancestors, so the
@@ -478,10 +540,12 @@ fn non_empty(token: String) -> Option<String> {
     (!token.is_empty()).then(|| token.to_string())
 }
 
+/// Each pull request, with the cursor of its next page of Review
+/// Conversations when there is one.
 fn pull_requests_from(
     connection: PullRequestConnection,
     repository: &GitHubRepository,
-) -> Vec<PullRequest> {
+) -> Vec<(PullRequest, Option<String>)> {
     connection
         .nodes
         .into_iter()
@@ -512,6 +576,7 @@ const PULL_REQUEST_FIELDS_FRAGMENT: &str = "
 fragment PullRequestFields on PullRequest {
   number
   title
+  body
   url
   state
   isDraft
@@ -521,9 +586,83 @@ fragment PullRequestFields on PullRequest {
   headRepository { name owner { login } }
   reviewDecision
   mergeable
+  reviewThreads(first: 100) { ...ReviewThreadCounts }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
 }
+
+fragment ReviewThreadCounts on PullRequestReviewThreadConnection {
+  pageInfo { hasNextPage endCursor }
+  nodes { isResolved }
+}
 ";
+
+const REVIEW_THREADS_QUERY: &str = "
+query PullRequestReviewThreads($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved }
+      }
+    }
+  }
+}
+";
+
+#[derive(Deserialize)]
+struct ReviewThreadsData {
+    repository: Option<ReviewThreadsRepositoryNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewThreadsRepositoryNode {
+    pull_request: Option<ReviewThreadsPullRequestNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewThreadsPullRequestNode {
+    review_threads: ReviewThreadConnection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewThreadConnection {
+    page_info: PageInfo,
+    nodes: Vec<Option<ReviewThreadNode>>,
+}
+
+impl ReviewThreadConnection {
+    fn unresolved_count(&self) -> usize {
+        self.nodes
+            .iter()
+            .flatten()
+            .filter(|node| !node.is_resolved)
+            .count()
+    }
+
+    fn next_page(&self) -> Option<String> {
+        if self.page_info.has_next_page {
+            self.page_info.end_cursor.clone()
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewThreadNode {
+    is_resolved: bool,
+}
 
 const PULL_REQUEST_BY_NUMBER_QUERY: &str = "
 query PullRequestByNumber($owner: String!, $name: String!, $number: Int!) {
@@ -606,6 +745,8 @@ struct PullRequestConnection {
 struct PullRequestNode {
     number: u64,
     title: String,
+    #[serde(default)]
+    body: String,
     url: String,
     state: PullRequestStateNode,
     is_draft: bool,
@@ -615,6 +756,7 @@ struct PullRequestNode {
     head_repository: Option<RepositoryRefNode>,
     review_decision: Option<ReviewDecisionNode>,
     mergeable: MergeableNode,
+    review_threads: ReviewThreadConnection,
     commits: CommitConnection,
 }
 
@@ -684,7 +826,9 @@ struct Comparison {
 }
 
 impl PullRequestNode {
-    fn into_pull_request(self, repository: &GitHubRepository) -> PullRequest {
+    /// The pull request, and the cursor of its next page of Review
+    /// Conversations when it has more than the first page.
+    fn into_pull_request(self, repository: &GitHubRepository) -> (PullRequest, Option<String>) {
         let state = match self.state {
             PullRequestStateNode::Open if self.is_draft => PullRequestState::Draft,
             PullRequestStateNode::Open => PullRequestState::Open,
@@ -704,12 +848,14 @@ impl PullRequestNode {
                 StatusStateNode::Pending | StatusStateNode::Expected => Some(ChecksStatus::Pending),
                 StatusStateNode::Unknown => None,
             });
-        PullRequest {
+        let next_review_threads_page = self.review_threads.next_page();
+        let pull_request = PullRequest {
             key: PullRequestKey {
                 repository: repository.clone(),
                 number: self.number,
             },
             title: self.title.into(),
+            body: self.body.into(),
             url: self.url.into(),
             state,
             checks,
@@ -724,6 +870,7 @@ impl PullRequestNode {
                 MergeableNode::Conflicting => Mergeability::Conflicting,
                 MergeableNode::Unknown => Mergeability::Unknown,
             },
+            unresolved_review_conversations: self.review_threads.unresolved_count(),
             head_ref_name: self.head_ref_name.into(),
             head_sha: self.head_ref_oid.into(),
             head_repository: self.head_repository.map(|head| {
@@ -734,6 +881,7 @@ impl PullRequestNode {
                     .map(|closed_at| closed_at.with_timezone(&Utc))
                     .log_err()
             }),
-        }
+        };
+        (pull_request, next_review_threads_page)
     }
 }

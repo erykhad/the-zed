@@ -703,3 +703,38 @@ async fn test_link_is_read_by_number_when_its_repository_is_not_open(cx: &mut Te
     assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#12 Open, discovered"]);
     assert_eq!(pull_requests_read(&fakes), vec![12]);
 }
+
+#[gpui::test]
+async fn test_linked_threads_of_a_pull_request(cx: &mut TestAppContext) {
+    let fakes = init_thread_test(cx);
+    add_github_repository(&fakes, "octo", "app");
+    add_pull_request(&fakes, "app", 12, "feature", "tip");
+    let store = start_store(&fakes, cx);
+    let fs = FakeFs::new(cx.executor());
+    add_repository(&fs, PROJECT, "app", "feature", "tip").await;
+    let _project = open_project(&fs, &[PROJECT], cx).await;
+
+    let first = create_thread(&[PROJECT], time(0), cx);
+    let second = create_thread(&[PROJECT], time(1), cx);
+    let archived = create_thread(&[PROJECT], time(2), cx);
+    archive_thread(archived, cx);
+
+    let linked_threads = store.read_with(cx, |store, cx| {
+        store.linked_threads(&pull_request_key("app", 12), cx)
+    });
+    let thread_ids = linked_threads
+        .iter()
+        .map(|linked| linked.thread_id)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(linked_threads.len(), 2);
+    assert_eq!(thread_ids, [first, second].into_iter().collect());
+    for linked in &linked_threads {
+        assert_eq!(linked.title, "Thread");
+        assert_eq!(linked.folder, Path::new(PROJECT));
+    }
+    assert_eq!(
+        store.read_with(cx, |store, cx| store
+            .linked_threads(&pull_request_key("app", 13), cx)),
+        Vec::new()
+    );
+}

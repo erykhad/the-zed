@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use crate::client::Client;
 use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder};
 use crate::pull_request::{
-    BranchPullRequest, GitHubRepository, LinkSource, LinkedPullRequest, PullRequest,
-    PullRequestKey,
+    BranchPullRequest, GitHubRepository, LinkSource, LinkedPullRequest, LinkedThread,
+    PullRequest, PullRequestKey,
 };
 use crate::{GitHubDependencies, GitHubSettings};
 use agent_ui::ThreadId;
@@ -61,8 +61,11 @@ pub struct PullRequestStore {
     repositories: HashMap<EntityId, TrackedRepository>,
     branch_lookups: HashMap<LookupKey, BranchLookup>,
     /// Linked Pull Requests of folders whose repository isn't open in any
-    /// project, so only the link itself can be read.
+    /// project, so only the link itself can be read, and pull requests open
+    /// in a view.
     link_lookups: HashMap<PullRequestKey, LinkLookup>,
+    /// The views showing each pull request, by entity, until they are released.
+    viewers: HashMap<PullRequestKey, HashMap<EntityId, Subscription>>,
     database_rows: DatabaseRows,
     threads: HashMap<ThreadId, TrackedThread>,
     /// Every Thread ID seen since the metadata store loaded. Any other ID is a
@@ -285,6 +288,7 @@ impl PullRequestStore {
             repositories: HashMap::default(),
             branch_lookups: HashMap::default(),
             link_lookups: HashMap::default(),
+            viewers: HashMap::default(),
             database_rows: DatabaseRows::Loading,
             threads: HashMap::default(),
             seen_thread_ids: HashSet::default(),
@@ -355,6 +359,75 @@ impl PullRequestStore {
                 })
             })
             .collect()
+    }
+
+    /// The latest state of a pull request the store follows: one a view
+    /// asked for with [`Self::view_pull_request`], a branch's, or a Linked
+    /// Pull Request.
+    pub fn pull_request(&self, key: &PullRequestKey) -> Option<PullRequest> {
+        if let Some(pull_request) = self
+            .link_lookups
+            .get(key)
+            .and_then(|lookup| lookup.pull_request.as_ref())
+        {
+            return Some(pull_request.clone());
+        }
+        self.branch_lookups.values().find_map(|lookup| {
+            lookup
+                .status
+                .pull_request()
+                .filter(|pull_request| pull_request.key == *key)
+                .or_else(|| lookup.links.get(key))
+                .cloned()
+        })
+    }
+
+    /// Follows a pull request by its number while `viewer` exists, polling
+    /// it while it is open, so [`Self::pull_request`] stays fresh even when
+    /// no branch or Thread leads to it anymore.
+    pub fn view_pull_request<T: 'static>(
+        &mut self,
+        key: PullRequestKey,
+        viewer: &Entity<T>,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer_id = viewer.entity_id();
+        let viewers = self.viewers.entry(key.clone()).or_default();
+        if viewers.contains_key(&viewer_id) {
+            return;
+        }
+        let subscription = cx.observe_release(viewer, move |this, _, cx| {
+            if let Some(viewers) = this.viewers.get_mut(&key) {
+                viewers.remove(&viewer_id);
+                if viewers.is_empty() {
+                    this.viewers.remove(&key);
+                }
+            }
+            this.sync_lookups(cx);
+        });
+        viewers.insert(viewer_id, subscription);
+        self.sync_lookups(cx);
+    }
+
+    /// The unarchived Threads that have the pull request as a Linked Pull
+    /// Request, by title.
+    pub fn linked_threads(&self, key: &PullRequestKey, cx: &App) -> Vec<LinkedThread> {
+        let mut linked_threads = self
+            .threads
+            .iter()
+            .flat_map(|(thread_id, thread)| {
+                self.linked_pull_requests(*thread_id, cx)
+                    .into_iter()
+                    .filter(|linked| linked.pull_request.key == *key)
+                    .map(|linked| LinkedThread {
+                        thread_id: *thread_id,
+                        title: thread.metadata.display_title(),
+                        folder: linked.folder,
+                    })
+            })
+            .collect::<Vec<_>>();
+        linked_threads.sort_by(|a, b| a.title.cmp(&b.title).then(a.folder.cmp(&b.folder)));
+        linked_threads
     }
 
     /// The Thread's Thread Branch in one of its folders.
@@ -614,7 +687,7 @@ impl PullRequestStore {
     /// Branch of an unarchived Thread, and stops looking up the others.
     fn sync_lookups(&mut self, cx: &mut Context<Self>) {
         let mut wanted_branches = HashSet::<LookupKey>::default();
-        let mut wanted_links = HashSet::<PullRequestKey>::default();
+        let mut wanted_links = self.viewers.keys().cloned().collect::<HashSet<_>>();
         for (repository_id, tracked) in &self.repositories {
             if let Some(branch) = &tracked.checked_out {
                 wanted_branches.insert(LookupKey {
@@ -1304,7 +1377,17 @@ impl PullRequestStore {
             });
             lookup.target = target;
             lookup.checked_links.extend(links.keys().cloned());
-            let changed = lookup.status != status || lookup.links != links || !writes.is_empty();
+            let mut changed =
+                lookup.status != status || lookup.links != links || !writes.is_empty();
+            // A view's copy should never be older than the branch's.
+            for pull_request in status.pull_request().into_iter().chain(links.values()) {
+                if let Some(link_lookup) = this.link_lookups.get_mut(&pull_request.key)
+                    && link_lookup.pull_request.as_ref() != Some(pull_request)
+                {
+                    link_lookup.pull_request = Some(pull_request.clone());
+                    changed = true;
+                }
+            }
             lookup.status = status;
             lookup.links = links;
             for write in writes {

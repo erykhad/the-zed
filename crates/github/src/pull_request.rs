@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
+use agent_ui::ThreadId;
 use chrono::{DateTime, Utc};
 use gpui::SharedString;
+use zed_actions::github::OpenPullRequest;
 
 /// A repository on a GitHub host, such as `github.com/zed-industries/zed`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -39,6 +41,31 @@ impl GitHubRepository {
 pub struct PullRequestKey {
     pub repository: GitHubRepository,
     pub number: u64,
+}
+
+impl PullRequestKey {
+    /// The action that opens this pull request's tab.
+    pub fn open_action(&self) -> OpenPullRequest {
+        OpenPullRequest {
+            host: self.repository.host.clone(),
+            owner: self.repository.owner.clone(),
+            name: self.repository.name.clone(),
+            number: self.number,
+        }
+    }
+}
+
+impl From<&OpenPullRequest> for PullRequestKey {
+    fn from(action: &OpenPullRequest) -> Self {
+        Self {
+            repository: GitHubRepository::new(
+                action.host.to_lowercase(),
+                action.owner.clone(),
+                action.name.clone(),
+            ),
+            number: action.number,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +110,8 @@ pub enum Mergeability {
 pub struct PullRequest {
     pub key: PullRequestKey,
     pub title: SharedString,
+    /// The description, in GitHub-flavored Markdown, written on GitHub.
+    pub body: SharedString,
     pub url: SharedString,
     pub state: PullRequestState,
     /// `None` when the head commit has no checks.
@@ -90,6 +119,8 @@ pub struct PullRequest {
     /// `None` when the repository doesn't require reviews and nobody reviewed.
     pub review_decision: Option<ReviewDecision>,
     pub mergeability: Mergeability,
+    /// How many of its Review Conversations are unresolved, outdated ones included, as on GitHub.
+    pub unresolved_review_conversations: usize,
     pub head_ref_name: SharedString,
     pub head_sha: SharedString,
     /// The repository the pull request's branch lives in. `None` when it was deleted.
@@ -128,6 +159,14 @@ pub struct LinkedPullRequest {
     pub link_source: Option<LinkSource>,
     /// Whether it was merged or closed after the Thread was created.
     pub is_finished: bool,
+}
+
+/// A Thread that a pull request is the Linked Pull Request of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkedThread {
+    pub thread_id: ThreadId,
+    pub title: SharedString,
+    pub folder: PathBuf,
 }
 
 /// What the pull request store knows about a repository's checked-out branch.
