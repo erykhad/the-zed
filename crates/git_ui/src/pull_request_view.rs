@@ -1025,6 +1025,10 @@ impl Render for PullRequestView {
                     .map(|this| match &pull_request {
                         Some(pull_request) => this
                             .child(Self::render_status(pull_request))
+                            .children(crate::merge_pull_request_modal::render_merge_area(
+                                pull_request,
+                                cx,
+                            ))
                             .child(Self::render_links(pull_request))
                             .child(self.render_description(window, cx))
                             .child(self.render_discussion(window, cx)),

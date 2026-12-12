@@ -1,3 +1,5 @@
+mod merge_actions;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -7,11 +9,11 @@ use crate::hand_off::{
     HandOff, HandOffSubject, HandOffThread, WriteDescription, sort_hand_off_threads,
     write_description_message,
 };
-use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder};
+use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder, UnlinkedPullRequest};
 use crate::pull_request::{
-    BranchPullRequest, CreatePullRequestError, GitHubRepository, LinkSource, LinkedPullRequest,
-    LinkedThread, NewPullRequest, PullRequest, PullRequestDefaults, PullRequestDiscussion,
-    PullRequestKey, PullRequestTarget,
+    BranchPullRequest, CreatePullRequestError, GitHubRepository, LinkFolder, LinkSource,
+    LinkedPullRequest, LinkedThread, NewPullRequest, PullRequest, PullRequestChoice,
+    PullRequestDefaults, PullRequestDiscussion, PullRequestKey, PullRequestTarget,
 };
 use crate::{GitHubDependencies, GitHubSettings};
 use acp_thread::{AcpThread, AcpThreadEvent};
@@ -115,6 +117,7 @@ enum DbWrite {
     DeleteFolder(ThreadId, PathBuf),
     DeleteThread(ThreadId),
     SaveHandOffThread(String, ThreadId),
+    SaveUnlinked(ThreadId, PathBuf, Vec<PullRequestKey>),
 }
 
 struct TrackedGitStore {
@@ -368,20 +371,27 @@ impl PullRequestStore {
                         DbWrite::SaveHandOffThread(subject, thread_id) => {
                             db.save_hand_off_thread(subject, thread_id).await
                         }
+                        DbWrite::SaveUnlinked(thread_id, path, unlinked) => {
+                            db.save_unlinked_pull_requests(thread_id, path, unlinked)
+                                .await
+                        }
                     };
                     result.log_err();
                 }
             }
         });
 
-        let load =
-            cx.background_spawn(
-                async move { (db.list_thread_folders(), db.list_hand_off_threads()) },
-            );
+        let load = cx.background_spawn(async move {
+            (
+                db.list_thread_folders().log_err().unwrap_or_default(),
+                db.list_unlinked_pull_requests()
+                    .log_err()
+                    .unwrap_or_default(),
+                db.list_hand_off_threads().log_err().unwrap_or_default(),
+            )
+        });
         cx.spawn(async move |this, cx| {
-            let (rows, hand_off_threads) = load.await;
-            let rows = rows.log_err().unwrap_or_default();
-            let hand_off_threads = hand_off_threads.log_err().unwrap_or_default();
+            let (rows, unlinked_rows, hand_off_threads) = load.await;
             this.update(cx, |this, cx| {
                 for (subject, thread_id) in hand_off_threads {
                     this.hand_off_threads.entry(subject).or_insert(thread_id);
@@ -389,6 +399,19 @@ impl PullRequestStore {
                 let mut threads = HashMap::<ThreadId, Vec<ThreadFolder>>::default();
                 for StoredFolder { thread_id, folder } in rows {
                     threads.entry(thread_id).or_default().push(folder);
+                }
+                for UnlinkedPullRequest {
+                    thread_id,
+                    folder,
+                    key,
+                } in unlinked_rows
+                {
+                    if let Some(thread_folder) = threads
+                        .get_mut(&thread_id)
+                        .and_then(|folders| folders.iter_mut().find(|row| row.path == folder))
+                    {
+                        thread_folder.unlinked.push(key);
+                    }
                 }
                 this.database_rows = DatabaseRows::Loaded(threads);
                 this.sync_threads(cx);
@@ -458,7 +481,16 @@ impl PullRequestStore {
                                 Some(link) => {
                                     (lookup.links.get(&link.key)?.clone(), Some(link.source))
                                 }
-                                None => (lookup.status.pull_request()?.clone(), None),
+                                None => (
+                                    lookup
+                                        .status
+                                        .pull_request()
+                                        .filter(|pull_request| {
+                                            !folder.unlinked.contains(&pull_request.key)
+                                        })?
+                                        .clone(),
+                                    None,
+                                ),
                             }
                         }
                         FolderLookup::Link(key) => {
@@ -696,7 +728,10 @@ impl PullRequestStore {
             }
         }
         found.sort_by_key(|(has_it, _)| !*has_it);
-        found.into_iter().map(|(_, repository)| repository).collect()
+        found
+            .into_iter()
+            .map(|(_, repository)| repository)
+            .collect()
     }
 
     /// The Thread's Thread Branch in one of its folders.
@@ -738,6 +773,171 @@ impl PullRequestStore {
             .log_err();
         self.sync_lookups(cx);
         cx.notify();
+    }
+
+    /// Links a pull request the user chose to a Thread folder, after reading
+    /// it from GitHub, so it is shown at once. A link set by hand is never
+    /// replaced or dropped automatically.
+    pub fn link_pull_request_by_hand(
+        &mut self,
+        thread_id: ThreadId,
+        folder: PathBuf,
+        key: PullRequestKey,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let host = key.repository.host.clone();
+            let Some(token) = client.token(&host, cx).await else {
+                anyhow::bail!(
+                    "No GitHub token for {host} was found on this computer. Sign in to {host} first."
+                );
+            };
+            let Some(pull_request) = client.pull_request(&key, &token).await? else {
+                anyhow::bail!(
+                    "GitHub has no pull request {}/{}#{} that your token can see.",
+                    key.repository.owner,
+                    key.repository.name,
+                    key.number
+                );
+            };
+            this.update(cx, |this, cx| {
+                let Some(thread) = this.threads.get_mut(&thread_id) else {
+                    return;
+                };
+                if let Some(thread_folder) = thread
+                    .folders
+                    .iter_mut()
+                    .find(|thread_folder| thread_folder.path == folder)
+                    && thread_folder.unlinked.contains(&key)
+                {
+                    thread_folder.unlinked.retain(|unlinked| *unlinked != key);
+                    this.db_writes
+                        .unbounded_send(DbWrite::SaveUnlinked(
+                            thread_id,
+                            folder.clone(),
+                            thread_folder.unlinked.clone(),
+                        ))
+                        .log_err();
+                }
+                this.link_pull_request(thread_id, &folder, key.clone(), LinkSource::SetByHand, cx);
+                let Some(thread) = this.threads.get(&thread_id) else {
+                    return;
+                };
+                let folder_lookup = thread
+                    .folders
+                    .iter()
+                    .find(|thread_folder| thread_folder.path == folder)
+                    .map(|thread_folder| this.folder_lookup(&thread.metadata, thread_folder, cx));
+                match folder_lookup {
+                    Some(FolderLookup::Branch(lookup_key)) => {
+                        if let Some(lookup) = this.branch_lookups.get_mut(&lookup_key) {
+                            lookup.links.insert(key.clone(), pull_request);
+                            lookup.checked_links.insert(key);
+                        }
+                    }
+                    Some(FolderLookup::Link(_)) => {
+                        if let Some(lookup) = this.link_lookups.get_mut(&key) {
+                            lookup.pull_request = Some(pull_request);
+                        }
+                    }
+                    Some(FolderLookup::None) | None => {}
+                }
+                cx.notify();
+            })
+        })
+    }
+
+    /// Removes a pull request shown for a Thread folder, linked or not, and
+    /// remembers it, so it is never linked to that folder automatically again.
+    pub fn unlink_pull_request(
+        &mut self,
+        thread_id: ThreadId,
+        folder: &Path,
+        key: &PullRequestKey,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread_folder) = self.threads.get_mut(&thread_id).and_then(|thread| {
+            thread
+                .folders
+                .iter_mut()
+                .find(|thread_folder| thread_folder.path == folder)
+        }) else {
+            return;
+        };
+        if thread_folder
+            .link
+            .as_ref()
+            .is_some_and(|link| link.key == *key)
+        {
+            thread_folder.link = None;
+            self.db_writes
+                .unbounded_send(DbWrite::SaveFolder(thread_id, thread_folder.clone()))
+                .log_err();
+        }
+        if !thread_folder.unlinked.contains(key) {
+            thread_folder.unlinked.push(key.clone());
+            self.db_writes
+                .unbounded_send(DbWrite::SaveUnlinked(
+                    thread_id,
+                    thread_folder.path.clone(),
+                    thread_folder.unlinked.clone(),
+                ))
+                .log_err();
+        }
+        self.sync_lookups(cx);
+        cx.notify();
+    }
+
+    /// The Thread's repository folders that a pull request can be linked to
+    /// by hand, in the Thread's folder order, with the GitHub repository of
+    /// each, once known.
+    pub fn link_folders(&self, thread_id: ThreadId, cx: &App) -> Vec<LinkFolder> {
+        let Some(thread) = self.threads.get(&thread_id) else {
+            return Vec::new();
+        };
+        if !self.enabled || thread.metadata.archived {
+            return Vec::new();
+        }
+        thread
+            .folders
+            .iter()
+            .map(|folder| {
+                let repository = match self.folder_lookup(&thread.metadata, folder, cx) {
+                    FolderLookup::Branch(key) => self
+                        .branch_lookups
+                        .get(&key)
+                        .and_then(|lookup| lookup.target.as_ref())
+                        .map(|target| target.repository.clone()),
+                    FolderLookup::Link(_) | FolderLookup::None => None,
+                }
+                .or_else(|| folder.link.as_ref().map(|link| link.key.repository.clone()));
+                LinkFolder {
+                    folder: folder.path.clone(),
+                    repository,
+                }
+            })
+            .collect()
+    }
+
+    /// The open pull requests of a repository and of its fork parent, most
+    /// recently updated first, to pick one to link by hand.
+    pub fn open_pull_requests(
+        &self,
+        repository: &GitHubRepository,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<PullRequestChoice>>> {
+        let client = self.client.clone();
+        let repository = repository.clone();
+        cx.spawn(async move |_, cx| {
+            let host = repository.host.clone();
+            let Some(token) = client.token(&host, cx).await else {
+                anyhow::bail!(
+                    "No GitHub token for {host} was found on this computer. Sign in to {host} first."
+                );
+            };
+            client.open_pull_requests(&repository, &token).await
+        })
     }
 
     /// Call when a Zed window gains focus. Refreshes every pull request and
@@ -1652,7 +1852,10 @@ impl PullRequestStore {
                         .branch_lookups
                         .get(&key)
                         .and_then(|lookup| lookup.status.pull_request())
-                        .filter(|pull_request| pull_request.state.is_open())
+                        .filter(|pull_request| {
+                            pull_request.state.is_open()
+                                && !folder.unlinked.contains(&pull_request.key)
+                        })
                 {
                     new_links.push((*thread_id, index, key, pull_request.clone()));
                 }
@@ -1826,6 +2029,7 @@ impl PullRequestStore {
                         thread_branch: self.checked_out_branch(&metadata, &path, cx),
                         path,
                         link: None,
+                        unlinked: Vec::new(),
                     })
                     .collect::<Vec<_>>();
                 writes.extend(
@@ -1873,6 +2077,7 @@ impl PullRequestStore {
                             path,
                             thread_branch: branch.clone(),
                             link: None,
+                            unlinked: Vec::new(),
                         };
                         writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
                         folder
@@ -2193,6 +2398,7 @@ impl PullRequestStore {
                 }
                 if folder.link.is_none()
                     && let Some(pull_request) = &discovered
+                    && !folder.unlinked.contains(&pull_request.key)
                 {
                     folder.link = Some(Link {
                         key: pull_request.key.clone(),

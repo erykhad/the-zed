@@ -672,6 +672,7 @@ fn main() {
         language_tools::init(cx);
         title_bar::init(cx);
         github::init(cx);
+        sidebar::init(cx);
         git_ui::init(cx);
         feedback::init(cx);
         markdown_preview::init(cx);

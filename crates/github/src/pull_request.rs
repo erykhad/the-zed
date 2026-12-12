@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use agent_ui::ThreadId;
 use chrono::{DateTime, Utc};
 use gpui::SharedString;
+use http_client::Url;
 use zed_actions::github::OpenPullRequest;
 
 /// A repository on a GitHub host, such as `github.com/zed-industries/zed`.
@@ -53,6 +54,64 @@ impl PullRequestKey {
             name: self.repository.name.clone(),
             number: self.number,
         }
+    }
+}
+
+impl PullRequestKey {
+    /// Reads a pull request the user typed: its URL, such as
+    /// `https://github.com/owner/repo/pull/12`, or `owner/repo#12`, which is
+    /// taken to be on `default_host`.
+    pub fn parse(input: &str, default_host: &str) -> anyhow::Result<Self> {
+        let input = input.trim();
+        let invalid = || {
+            anyhow::anyhow!(
+                "\"{input}\" is not a pull request. Enter its URL or owner/repo#number."
+            )
+        };
+        let parse_number = |number: &str| {
+            number
+                .parse::<u64>()
+                .ok()
+                .filter(|number| *number > 0)
+                .ok_or_else(invalid)
+        };
+        if input.contains("/pull/") {
+            let url = if input.contains("://") {
+                Url::parse(input)
+            } else {
+                Url::parse(&format!("https://{input}"))
+            }
+            .map_err(|_| invalid())?;
+            let host = url.host_str().ok_or_else(invalid)?.to_lowercase();
+            let segments = url
+                .path_segments()
+                .ok_or_else(invalid)?
+                .collect::<Vec<_>>();
+            let [owner, name, "pull", number, ..] = segments.as_slice() else {
+                return Err(invalid());
+            };
+            if owner.is_empty() || name.is_empty() {
+                return Err(invalid());
+            }
+            return Ok(Self {
+                repository: GitHubRepository::new(host, owner.to_string(), name.to_string()),
+                number: parse_number(number)?,
+            });
+        }
+        let (repository, number) = input.split_once('#').ok_or_else(invalid)?;
+        let (owner, name) = repository.split_once('/').ok_or_else(invalid)?;
+        let (owner, name) = (owner.trim(), name.trim());
+        if owner.is_empty() || name.is_empty() || name.contains('/') {
+            return Err(invalid());
+        }
+        Ok(Self {
+            repository: GitHubRepository::new(
+                default_host.to_lowercase(),
+                owner.to_string(),
+                name.to_string(),
+            ),
+            number: parse_number(number.trim())?,
+        })
     }
 }
 
@@ -160,6 +219,23 @@ pub struct LinkedPullRequest {
     pub link_source: Option<LinkSource>,
     /// Whether it was merged or closed after the Thread was created.
     pub is_finished: bool,
+}
+
+/// A Thread repository folder that a pull request can be linked to by hand.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkFolder {
+    pub folder: PathBuf,
+    /// The GitHub repository its Thread Branch's pull requests are looked up
+    /// in, once known.
+    pub repository: Option<GitHubRepository>,
+}
+
+/// An open pull request offered when linking one by hand.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PullRequestChoice {
+    pub key: PullRequestKey,
+    pub title: SharedString,
+    pub head_ref_name: SharedString,
 }
 
 /// A Thread that a pull request is the Linked Pull Request of.
@@ -392,3 +468,46 @@ impl std::fmt::Display for CreatePullRequestError {
 }
 
 impl std::error::Error for CreatePullRequestError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(input: &str) -> Result<String, String> {
+        PullRequestKey::parse(input, "github.com")
+            .map(|key| {
+                format!(
+                    "{}/{}/{}#{}",
+                    key.repository.host, key.repository.owner, key.repository.name, key.number
+                )
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn test_parse_pull_request_reference() {
+        assert_eq!(
+            parse("https://github.com/octo/app/pull/12"),
+            Ok("github.com/octo/app#12".into())
+        );
+        assert_eq!(
+            parse(" https://GitHub.example.com/octo/app/pull/7/files?w=1#top "),
+            Ok("github.example.com/octo/app#7".into())
+        );
+        assert_eq!(
+            parse("github.com/octo/app/pull/3"),
+            Ok("github.com/octo/app#3".into())
+        );
+        assert_eq!(parse("octo/app#42"), Ok("github.com/octo/app#42".into()));
+        for input in ["", "12", "#12", "app#12", "octo/app#", "octo/app#0", "a/b/c#1"] {
+            assert_eq!(
+                parse(input),
+                Err(format!(
+                    "\"{input}\" is not a pull request. Enter its URL or owner/repo#number."
+                )),
+            );
+        }
+        assert!(parse("https://github.com/octo/app/issues/12").is_err());
+        assert!(parse("https://github.com/octo/pull/12").is_err());
+    }
+}

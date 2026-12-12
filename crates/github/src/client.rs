@@ -16,7 +16,8 @@ use util::ResultExt as _;
 use crate::GitHubDependencies;
 use crate::pull_request::{
     ChecksStatus, Comment, CreatePullRequestError, GitHubRepository, Mergeability,
-    NewPullRequest, PullRequest, PullRequestDiscussion, PullRequestKey, PullRequestState,
+    NewPullRequest, PullRequest, PullRequestChoice, PullRequestDiscussion, PullRequestKey,
+    PullRequestState,
     ReviewConversation, ReviewDecision,
 };
 
@@ -787,6 +788,50 @@ impl Client {
         }))
     }
 
+    /// The most recently updated open pull requests of a repository, then
+    /// those of its fork parent.
+    pub async fn open_pull_requests(
+        &self,
+        repository: &GitHubRepository,
+        token: &str,
+    ) -> Result<Vec<PullRequestChoice>> {
+        let data: OpenPullRequestsData = self
+            .graphql(
+                &repository.host,
+                token,
+                OPEN_PULL_REQUESTS_QUERY,
+                json!({ "owner": repository.owner, "name": repository.name }),
+            )
+            .await?;
+        let Some(node) = data.repository else {
+            bail!(
+                "{}/{} wasn't found on {}, or your token can't see it.",
+                repository.owner,
+                repository.name,
+                repository.host
+            );
+        };
+        let choices = |repository: GitHubRepository, nodes: Vec<PullRequestChoiceNode>| {
+            nodes
+                .into_iter()
+                .map(move |node| PullRequestChoice {
+                    key: PullRequestKey {
+                        repository: repository.clone(),
+                        number: node.number,
+                    },
+                    title: node.title.into(),
+                    head_ref_name: node.head_ref_name.into(),
+                })
+        };
+        let mut result = choices(repository.clone(), node.pull_requests.nodes).collect::<Vec<_>>();
+        if let Some(parent) = node.parent {
+            let parent_repository =
+                GitHubRepository::new(repository.host.clone(), parent.owner.login, parent.name);
+            result.extend(choices(parent_repository, parent.pull_requests.nodes));
+        }
+        Ok(result)
+    }
+
     /// Opens a pull request in `request.target`.
     pub async fn create_pull_request(
         &self,
@@ -881,7 +926,7 @@ impl Client {
 
     /// Sends a request, first waiting out any rate limit GitHub reported for
     /// the host, and retrying when the response itself is rate limited.
-    async fn send(
+    pub(crate) async fn send(
         &self,
         host: &SharedString,
         token: &str,
@@ -944,10 +989,10 @@ impl Client {
     }
 }
 
-struct RawResponse {
-    status: StatusCode,
+pub(crate) struct RawResponse {
+    pub status: StatusCode,
     headers: HeaderMap,
-    body: Vec<u8>,
+    pub body: Vec<u8>,
 }
 
 /// How long GitHub asks to wait, when the response says a rate limit was hit.
@@ -1175,6 +1220,57 @@ query PullRequestByNumber($owner: String!, $name: String!, $number: Int!) {
   }
 }
 ";
+
+const OPEN_PULL_REQUESTS_QUERY: &str = "
+query OpenPullRequests($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes { ...PullRequestChoice }
+    }
+    parent {
+      name
+      owner { login }
+      pullRequests(states: OPEN, first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) {
+        nodes { ...PullRequestChoice }
+      }
+    }
+  }
+}
+fragment PullRequestChoice on PullRequest { number title headRefName }
+";
+
+#[derive(Deserialize)]
+struct OpenPullRequestsData {
+    repository: Option<OpenPullRequestsNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenPullRequestsNode {
+    pull_requests: PullRequestChoiceConnection,
+    parent: Option<OpenPullRequestsParentNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenPullRequestsParentNode {
+    name: String,
+    owner: OwnerNode,
+    pull_requests: PullRequestChoiceConnection,
+}
+
+#[derive(Deserialize)]
+struct PullRequestChoiceConnection {
+    nodes: Vec<PullRequestChoiceNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequestChoiceNode {
+    number: u64,
+    title: String,
+    head_ref_name: String,
+}
 
 pub(crate) struct RepositoryWithParent {
     pub default_branch: Option<SharedString>,

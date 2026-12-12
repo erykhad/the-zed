@@ -6490,7 +6490,12 @@ impl GitPanel {
         let store = PullRequestStore::global(cx)?;
         match store.read(cx).branch_pull_request(repository) {
             BranchPullRequest::PullRequest(pull_request) => {
-                Some(render_pull_request_section(&pull_request, cx))
+                let unpushed = store.read(cx).unpushed_commits(&pull_request.key);
+                Some(render_pull_request_section(
+                    &pull_request,
+                    unpushed.as_ref(),
+                    cx,
+                ))
             }
             BranchPullRequest::MissingToken { .. }
             | BranchPullRequest::NotApplicable
