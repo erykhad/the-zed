@@ -1693,3 +1693,62 @@ async fn test_signing_in_rejects_an_empty_host_or_token(cx: &mut TestAppContext)
     assert!(sign_in(&store, "not a host", "token", cx).await.is_err());
     assert_eq!(fakes.credentials.state.lock().keys.len(), 0);
 }
+
+fn offers_create_pull_request(
+    store: &Entity<PullRequestStore>,
+    repository: &Entity<Repository>,
+    cx: &mut TestAppContext,
+) -> bool {
+    store.read_with(cx, |store, cx| {
+        store.offers_create_pull_request(repository, cx)
+    })
+}
+
+#[gpui::test]
+async fn test_create_pull_request_is_offered_for_a_branch_without_one(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.env.set("GH_TOKEN", "env-token");
+    add_github_repository(&fakes, "octo", "app");
+    let store = start_store(&fakes, cx);
+    let (fs, _project, repository) = open_project(
+        Some("feature"),
+        "tip",
+        &[("origin", "https://github.com/octo/app.git")],
+        cx,
+    )
+    .await;
+    assert!(offers_create_pull_request(&store, &repository, cx));
+
+    fakes.github.add_pull_request(
+        "github.com",
+        "octo",
+        "app",
+        FakePullRequest::open(12, "octo", "app", "feature", "tip"),
+    );
+    cx.update(|cx| store.update(cx, |store, cx| store.repository_pushed(&repository, cx)));
+    cx.run_until_parked();
+    assert!(!offers_create_pull_request(&store, &repository, cx));
+
+    fs.with_git_state(DOT_GIT.as_ref(), true, |state| {
+        state.branches.insert("main".into());
+        state.current_branch_name = Some("main".into());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!offers_create_pull_request(&store, &repository, cx));
+}
+
+#[gpui::test]
+async fn test_create_pull_request_is_not_offered_without_a_token(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    add_github_repository(&fakes, "octo", "app");
+    let store = start_store(&fakes, cx);
+    let (_fs, _project, repository) = open_project(
+        Some("feature"),
+        "tip",
+        &[("origin", "https://github.com/octo/app.git")],
+        cx,
+    )
+    .await;
+    assert!(!offers_create_pull_request(&store, &repository, cx));
+}

@@ -891,3 +891,91 @@ async fn test_created_pull_request_is_linked_at_once(cx: &mut TestAppContext) {
         vec!["project: octo/app#1 Open, created in Zed"]
     );
 }
+
+#[gpui::test]
+async fn test_subfolders_of_one_repository_share_one_linked_pull_request(cx: &mut TestAppContext) {
+    let fakes = init_thread_test(cx);
+    add_github_repository(&fakes, "octo", "app");
+    add_pull_request(&fakes, "app", 12, "feature", "tip");
+    let store = start_store(&fakes, cx);
+    let fs = FakeFs::new(cx.executor());
+    add_repository(&fs, PROJECT, "app", "feature", "tip").await;
+    let first = path!("/project/first");
+    let second = path!("/project/second");
+    fs.insert_tree(first, json!({ "a.txt": "" })).await;
+    fs.insert_tree(second, json!({ "b.txt": "" })).await;
+    let _project = open_project(&fs, &[first, second], cx).await;
+
+    let thread = create_thread(&[first, second], time(0), cx);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#12 Open, discovered"]
+    );
+    assert_eq!(
+        thread_branch(&store, thread, PROJECT, cx).as_deref(),
+        Some("feature")
+    );
+    let link_folders = store.read_with(cx, |store, cx| {
+        store
+            .link_folders(thread, cx)
+            .into_iter()
+            .map(|folder| folder.folder)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(link_folders, vec![Path::new(PROJECT).to_path_buf()]);
+
+    // Still one after the Thread Branch moves.
+    add_pull_request(&fakes, "app", 13, "second", "second-tip");
+    checkout(&fs, PROJECT, "second", "second-tip");
+    cx.run_until_parked();
+    send_message(thread, cx);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#13 Open, discovered"]
+    );
+}
+
+#[gpui::test]
+async fn test_linked_worktrees_of_one_repository_keep_an_entry_each(cx: &mut TestAppContext) {
+    let fakes = init_thread_test(cx);
+    add_github_repository(&fakes, "octo", "app");
+    add_pull_request(&fakes, "app", 12, "feature", "tip");
+    add_pull_request(&fakes, "app", 13, "second", "second-tip");
+    let store = start_store(&fakes, cx);
+    let fs = FakeFs::new(cx.executor());
+    add_repository(&fs, PROJECT, "app", "feature", "tip").await;
+    let worktree = path!("/worktrees/second");
+    fs.add_linked_worktree_for_repo(
+        &dot_git(PROJECT),
+        true,
+        git::repository::Worktree {
+            path: Path::new(worktree).to_path_buf(),
+            ref_name: Some("refs/heads/second".into()),
+            sha: "second-tip".into(),
+            is_main: false,
+            is_bare: false,
+        },
+    )
+    .await;
+    fs.insert_tree(worktree, json!({ "file.txt": "" })).await;
+    fs.with_git_state(&dot_git(worktree), true, |state| {
+        state.remotes.insert(
+            "origin".into(),
+            "https://github.com/octo/app.git".to_string(),
+        );
+    })
+    .unwrap();
+    checkout(&fs, worktree, "second", "second-tip");
+    let _project = open_project(&fs, &[PROJECT, worktree], cx).await;
+
+    let thread = create_thread(&[PROJECT, worktree], time(0), cx);
+    let mut linked_pull_requests = linked(&store, thread, cx);
+    linked_pull_requests.sort();
+    assert_eq!(
+        linked_pull_requests,
+        vec![
+            "project: octo/app#12 Open, discovered",
+            "second: octo/app#13 Open, discovered",
+        ]
+    );
+}

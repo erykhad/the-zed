@@ -13,9 +13,9 @@ Zed finds the GitHub pull request of the branch you have checked out and shows i
 
 Click the badge to open the pull request in a tab. Right-click it for **Open on GitHub**.
 
-When the checked-out branch has a pull request, the top of the git panel also shows a PR section with its number and title, its state, its checks and the number of unresolved review conversations. Click it to open the pull request's tab.
+When the checked-out branch has a pull request, the top of the git panel also shows a PR section with its number and title, its state, its checks and the number of unresolved review conversations. Click it to open the pull request's tab. When the branch has no pull request yet, the PR section shows **Create PR** instead, which opens the [Create PR dialog](#create-a-pull-request) for that repository. It doesn't show on the default branch, or when no token was found.
 
-Each Thread row in the sidebar also shows a badge for the Thread's pull request: its number, colored by state, with the checks icon. The header of the Thread view shows the same badge. A Thread that works in several repositories gets one pull request per repository; when it has more than one, the badge is a rollup such as "2 PRs", colored by the worst check state. Click a single badge to open the pull request in a tab, or right-click it for **Open PR**, **Open on GitHub**, **Send Review Conversations to Agent**, **Link PR…** and **Unlink**. Click the rollup to list each repository with its pull request, state and checks; pick one to open its tab, open it on GitHub, send its Review Conversations to the agent, link another pull request or unlink one from the same menu. **Send Review Conversations to Agent** shows when the pull request has unresolved Review Conversations, and puts all of them into that Thread's message box (see [Send to agent](#send-to-agent)). See [Link a pull request by hand](#link-a-pull-request-by-hand).
+Each Thread row in the sidebar also shows a badge for the Thread's pull request: its number, colored by state, with the checks icon. The header of the Thread view shows the same badge. A Thread that works in several repositories gets one pull request per repository. Several folders of one repository, such as two of its subfolders, count as that repository once, while each linked worktree counts as its own repository, since it can be on another branch; when it has more than one, the badge is a rollup such as "2 PRs", colored by the worst check state. Click a single badge to open the pull request in a tab, or right-click it for **Open PR**, **Open on GitHub**, **Send Review Conversations to Agent**, **Link PR…** and **Unlink**. Click the rollup to list each repository with its pull request, state and checks; pick one to open its tab, open it on GitHub, send its Review Conversations to the agent, link another pull request or unlink one from the same menu. **Send Review Conversations to Agent** shows when the pull request has unresolved Review Conversations, and puts all of them into that Thread's message box (see [Send to agent](#send-to-agent)). See [Link a pull request by hand](#link-a-pull-request-by-hand).
 
 Zed calls GitHub's API itself, from Zed on this computer. That works the same for local projects and for SSH, WSL and container projects, with nothing installed or signed in on the remote machine.
 
@@ -181,6 +181,8 @@ Zed remembers each Thread's pull request, its **Linked Pull Request**, and reads
 
 The Thread's pull request is read by number even while the Thread's project isn't open, so its badge stays until the project is open again.
 
+A Thread started in a subfolder of a repository has its Thread Branch and Linked Pull Request for the whole repository. Messages to the agent, the archive offer, the Watch and Paired Devices name the repository's root folder.
+
 ### Link a pull request by hand
 
 When Zed picked the wrong pull request for a Thread, or found none, choose **Link PR…** from the badge's menu, or from the Thread row's right-click menu when it has no badge. Pick one of the open pull requests of the Thread's repositories, or type a pull request's URL or `owner/repo#number`. In a Thread with several repositories, each pull request is offered for its own repository. Zed reads the pull request from GitHub before linking it, and shows why when it can't, for example when it doesn't exist or your token can't see it.
@@ -191,7 +193,7 @@ A pull request linked by hand always wins. It replaces the Thread's pull request
 
 ## Create a pull request
 
-Run `git: Create Pull Request` from the command palette, or click **Create Pull Request** on the toast after a push. For a repository whose remote is on GitHub, Zed opens the Create PR dialog for the checked-out branch:
+Run `git: Create Pull Request` from the command palette, click **Create PR** in the git panel's PR section, or click **Create Pull Request** on the toast after a push. For a repository whose remote is on GitHub, Zed opens the Create PR dialog for the checked-out branch:
 
 - **Repository**: in a project with several repositories, the one to create the pull request in. It starts with the active repository.
 - **Target Repository**: the repository the branch pushes to. If GitHub reports that repository as a fork, the repository it was forked from is offered too, marked "fork parent". Zed never targets the parent unless you pick it.

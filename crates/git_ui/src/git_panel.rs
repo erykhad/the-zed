@@ -13,7 +13,8 @@ use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{Diff, ProjectDiff};
 use crate::pull_request_badge::{
-    render_missing_token_line, render_pull_request_badge, render_pull_request_section,
+    render_create_pull_request_section, render_missing_token_line, render_pull_request_badge,
+    render_pull_request_section,
 };
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::solo_diff_view::SoloDiffView;
@@ -6541,10 +6542,13 @@ impl GitPanel {
                     cx,
                 ))
             }
+            BranchPullRequest::NoPullRequest => PullRequestStore::global(cx)?
+                .read(cx)
+                .offers_create_pull_request(repository, cx)
+                .then(|| render_create_pull_request_section(cx)),
             BranchPullRequest::MissingToken { .. }
             | BranchPullRequest::NotApplicable
-            | BranchPullRequest::Loading
-            | BranchPullRequest::NoPullRequest => None,
+            | BranchPullRequest::Loading => None,
         }
     }
 

@@ -222,6 +222,39 @@ pub(crate) fn render_pull_request_section(
         .into_any_element()
 }
 
+/// The PR section when the checked-out branch has no pull request on
+/// GitHub yet, with Create PR, which opens the Create PR dialog.
+pub(crate) fn render_create_pull_request_section(cx: &App) -> AnyElement {
+    h_flex()
+        .w_full()
+        .px_2()
+        .py_1()
+        .gap_1()
+        .border_b_1()
+        .border_color(cx.theme().colors().border_variant)
+        .child(
+            Icon::new(IconName::PullRequest)
+                .size(IconSize::Small)
+                .color(Color::Muted),
+        )
+        .child(
+            Label::new("No pull request for this branch")
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .truncate(),
+        )
+        .child(div().flex_1())
+        .child(
+            Button::new("pull-request-section-create", "Create PR")
+                .size(ButtonSize::Compact)
+                .label_size(LabelSize::Small)
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(zed_actions::git::CreatePullRequest.boxed_clone(), cx)
+                }),
+        )
+        .into_any_element()
+}
+
 /// The docs section on how Zed finds a GitHub token.
 pub(crate) fn connect_docs_url() -> String {
     release_channel::docs_url("github-pull-requests#connect-github")

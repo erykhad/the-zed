@@ -275,3 +275,39 @@ async fn test_link_choices_list_open_pull_requests_of_each_folder(cx: &mut TestA
         ]
     );
 }
+
+#[gpui::test]
+async fn test_link_and_unlink_from_either_subfolder_act_on_one_entry(cx: &mut TestAppContext) {
+    let fakes = init_thread_test(cx);
+    add_github_repository(&fakes, "octo", "app");
+    add_pull_request(&fakes, "app", 12, "feature", "tip");
+    add_pull_request(&fakes, "app", 30, "elsewhere", "their-head");
+    let store = start_store(&fakes, cx);
+    let fs = FakeFs::new(cx.executor());
+    add_repository(&fs, PROJECT, "app", "feature", "tip").await;
+    let first = path!("/project/first");
+    let second = path!("/project/second");
+    fs.insert_tree(first, serde_json::json!({ "a.txt": "" }))
+        .await;
+    fs.insert_tree(second, serde_json::json!({ "b.txt": "" }))
+        .await;
+    let _project = open_project(&fs, &[first, second], cx).await;
+    let thread = create_thread(&[first, second], time(0), cx);
+
+    link_by_hand(&store, thread, first, pull_request_key("app", 30), cx)
+        .await
+        .unwrap();
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#30 Open, set by hand"]
+    );
+
+    unlink(&store, thread, second, pull_request_key("app", 30), cx);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#12 Open, discovered"]
+    );
+    unlink(&store, thread, first, pull_request_key("app", 12), cx);
+    focus(&store, cx);
+    assert_eq!(linked(&store, thread, cx), Vec::<String>::new());
+}

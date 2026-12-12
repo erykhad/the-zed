@@ -164,7 +164,26 @@ struct TrackedRepository {
 
 struct TrackedThread {
     metadata: ThreadMetadata,
+    /// One per repository root, so the folders of one repository share
+    /// their Thread Branch and Linked Pull Request.
     folders: Vec<ThreadFolder>,
+}
+
+impl TrackedThread {
+    /// The entry of the repository root that contains `folder`.
+    fn folder(&self, folder: &Path) -> Option<&ThreadFolder> {
+        self.folders
+            .iter()
+            .filter(|entry| folder.starts_with(&entry.path))
+            .max_by_key(|entry| entry.path.components().count())
+    }
+
+    fn folder_mut(&mut self, folder: &Path) -> Option<&mut ThreadFolder> {
+        self.folders
+            .iter_mut()
+            .filter(|entry| folder.starts_with(&entry.path))
+            .max_by_key(|entry| entry.path.components().count())
+    }
 }
 
 /// A branch of a repository, looked up for the git panel when it is checked
@@ -887,9 +906,7 @@ impl PullRequestStore {
     pub fn thread_branch(&self, thread_id: ThreadId, folder: &Path) -> Option<SharedString> {
         self.threads
             .get(&thread_id)?
-            .folders
-            .iter()
-            .find(|thread_folder| thread_folder.path == folder)?
+            .folder(folder)?
             .thread_branch
             .clone()
     }
@@ -904,12 +921,11 @@ impl PullRequestStore {
         source: LinkSource,
         cx: &mut Context<Self>,
     ) {
-        let Some(thread_folder) = self.threads.get_mut(&thread_id).and_then(|thread| {
-            thread
-                .folders
-                .iter_mut()
-                .find(|thread_folder| thread_folder.path == folder)
-        }) else {
+        let Some(thread_folder) = self
+            .threads
+            .get_mut(&thread_id)
+            .and_then(|thread| thread.folder_mut(folder))
+        else {
             return;
         };
         // Read it again even if a refresh read it before, when it was linked differently.
@@ -954,17 +970,14 @@ impl PullRequestStore {
                 let Some(thread) = this.threads.get_mut(&thread_id) else {
                     return;
                 };
-                if let Some(thread_folder) = thread
-                    .folders
-                    .iter_mut()
-                    .find(|thread_folder| thread_folder.path == folder)
+                if let Some(thread_folder) = thread.folder_mut(&folder)
                     && thread_folder.unlinked.contains(&key)
                 {
                     thread_folder.unlinked.retain(|unlinked| *unlinked != key);
                     this.db_writes
                         .unbounded_send(DatabaseWrite::SaveUnlinked(
                             thread_id,
-                            folder.clone(),
+                            thread_folder.path.clone(),
                             thread_folder.unlinked.clone(),
                         ))
                         .log_err();
@@ -974,9 +987,7 @@ impl PullRequestStore {
                     return;
                 };
                 let folder_lookup = thread
-                    .folders
-                    .iter()
-                    .find(|thread_folder| thread_folder.path == folder)
+                    .folder(&folder)
                     .map(|thread_folder| this.folder_lookup(&thread.metadata, thread_folder, cx));
                 match folder_lookup {
                     Some(FolderLookup::Branch(lookup_key)) => {
@@ -1006,12 +1017,11 @@ impl PullRequestStore {
         key: &PullRequestKey,
         cx: &mut Context<Self>,
     ) {
-        let Some(thread_folder) = self.threads.get_mut(&thread_id).and_then(|thread| {
-            thread
-                .folders
-                .iter_mut()
-                .find(|thread_folder| thread_folder.path == folder)
-        }) else {
+        let Some(thread_folder) = self
+            .threads
+            .get_mut(&thread_id)
+            .and_then(|thread| thread.folder_mut(folder))
+        else {
             return;
         };
         if thread_folder
@@ -1398,6 +1408,14 @@ impl PullRequestStore {
             .into_iter()
             .flatten()
             .any(|url| github_repository(url, registry.clone()).is_some())
+    }
+
+    /// Whether the git panel offers Create PR for the checked-out branch:
+    /// it pushes to GitHub, a token was found, it isn't the default branch
+    /// and GitHub has no pull request for it.
+    pub fn offers_create_pull_request(&self, repository: &Entity<Repository>, cx: &App) -> bool {
+        self.branch_pull_request(repository) == BranchPullRequest::NoPullRequest
+            && self.creates_pull_requests_for(repository, cx)
     }
 
     /// What the Create PR dialog starts with for the repository's checked-out
@@ -2403,6 +2421,37 @@ impl PullRequestStore {
             .map(|(id, _)| *id)
     }
 
+    /// The repository roots of a Thread's folders, in folder order, each
+    /// once. A folder whose repository isn't open keeps the entry that
+    /// contains it, else is its own root.
+    fn folder_roots(
+        &self,
+        metadata: &ThreadMetadata,
+        folders: Vec<PathBuf>,
+        entries: &[ThreadFolder],
+        cx: &App,
+    ) -> Vec<PathBuf> {
+        let mut roots = Vec::with_capacity(folders.len());
+        for folder in folders {
+            let root = self
+                .repository_for_folder(metadata, &folder, cx)
+                .and_then(|repository_id| self.repositories.get(&repository_id))
+                .map(|tracked| tracked.work_directory.to_path_buf())
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .filter(|entry| folder.starts_with(&entry.path))
+                        .max_by_key(|entry| entry.path.components().count())
+                        .map(|entry| entry.path.clone())
+                })
+                .unwrap_or(folder);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots
+    }
+
     fn checked_out_branch(
         &self,
         metadata: &ThreadMetadata,
@@ -2489,7 +2538,8 @@ impl PullRequestStore {
 
             let Some(thread) = self.threads.get(&thread_id) else {
                 self.seen_thread_ids.insert(thread_id);
-                let folders = folder_paths
+                let folders = self
+                    .folder_roots(&metadata, folder_paths, &[], cx)
                     .into_iter()
                     .map(|path| ThreadFolder {
                         thread_branch: self.checked_out_branch(&metadata, &path, cx),
@@ -2513,12 +2563,13 @@ impl PullRequestStore {
             if sent_message {
                 sent_messages.push(thread_id);
             }
-            let folders_changed = thread.folders.len() != folder_paths.len()
+            let roots = self.folder_roots(&metadata, folder_paths, &thread.folders, cx);
+            let folders_changed = thread.folders.len() != roots.len()
                 || thread
                     .folders
                     .iter()
-                    .zip(&folder_paths)
-                    .any(|(folder, path)| folder.path != *path);
+                    .zip(&roots)
+                    .any(|(folder, root)| folder.path != *root);
             if !sent_message && !folders_changed {
                 if let Some(thread) = self.threads.get_mut(&thread_id) {
                     thread.metadata = metadata;
@@ -2526,8 +2577,9 @@ impl PullRequestStore {
                 continue;
             }
 
-            let checked_out = folder_paths
-                .into_iter()
+            let checked_out = roots
+                .iter()
+                .cloned()
                 .map(|path| {
                     let branch = self.checked_out_branch(&metadata, &path, cx);
                     (path, branch)
@@ -2538,9 +2590,35 @@ impl PullRequestStore {
             };
             let mut folders = Vec::with_capacity(checked_out.len());
             for (path, branch) in checked_out {
-                let position = thread.folders.iter().position(|folder| folder.path == path);
+                // An entry inside the root, made before its repository was
+                // open, moves to the root with its link.
+                let position = thread
+                    .folders
+                    .iter()
+                    .position(|folder| folder.path == path)
+                    .or_else(|| {
+                        thread.folders.iter().position(|folder| {
+                            folder.path.starts_with(&path) && !roots.contains(&folder.path)
+                        })
+                    });
                 let mut folder = match position {
-                    Some(position) => thread.folders.remove(position),
+                    Some(position) => {
+                        let mut folder = thread.folders.remove(position);
+                        if folder.path != path {
+                            writes
+                                .push(DatabaseWrite::DeleteFolder(thread_id, folder.path.clone()));
+                            folder.path = path;
+                            writes.push(DatabaseWrite::SaveFolder(thread_id, folder.clone()));
+                            if !folder.unlinked.is_empty() {
+                                writes.push(DatabaseWrite::SaveUnlinked(
+                                    thread_id,
+                                    folder.path.clone(),
+                                    folder.unlinked.clone(),
+                                ));
+                            }
+                        }
+                        folder
+                    }
                     None => {
                         let folder = ThreadFolder {
                             path,
