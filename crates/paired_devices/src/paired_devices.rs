@@ -10,6 +10,7 @@ mod pairing;
 mod permissions;
 mod persistence;
 mod projects;
+mod pull_requests;
 mod session_config;
 mod tailscale;
 mod tailscale_admin;
@@ -25,10 +26,19 @@ use std::sync::Arc;
 use workspace::Workspace;
 
 pub use acp_endpoint::{
-    AgentsRequest, AgentsResponse, AvailableAgent, ChangedFile, ChangedFilesRequest,
-    ChangedFilesResponse, KnownProject, MessageQueueNotification, PermissionWithdrawnNotification,
-    ProjectsRequest, ProjectsResponse, QueuedMessage, RemoteHost, RemoteKind,
-    ThreadStatusNotification, UnavailableProject, UnavailableReason,
+    AgentMessageResponse, AgentsRequest, AgentsResponse, AutoMergeState, AvailableAgent,
+    ChangedFile, ChangedFilesRequest, ChangedFilesResponse, CheckLog, CheckState, ChecksRollup,
+    DisableAutoMergeRequest, DiscussionMessageRequest, EnableAutoMergeRequest,
+    FixChecksMessageRequest, KnownProject, MergeBlockReason, MergeBlocker, MergeMethod,
+    MergeOptionsRequest, MergeOptionsResponse, MergePullRequestRequest, MessageQueueNotification,
+    PermissionWithdrawnNotification, ProjectsRequest, ProjectsResponse, PullRequestActionResponse,
+    PullRequestCheck, PullRequestChecksRequest, PullRequestChecksResponse, PullRequestComment,
+    PullRequestDiscussionRequest, PullRequestDiscussionResponse, PullRequestRef, PullRequestState,
+    PullRequestsRequest, PullRequestsResponse, QueuedMessage, RemoteHost, RemoteKind,
+    ReplyToReviewConversationRequest, ResolveReviewConversationRequest, ReviewConversation,
+    SetWakeOnFailedChecksRequest, SetWatchRequest, SetWatchResponse, ThreadPullRequest,
+    ThreadPullRequestsNotification, ThreadStatusNotification, UnavailableProject,
+    UnavailableReason, UnpushedCommits,
 };
 pub use host::{
     ConnectionRejected, DeviceId, Event, Host, ListenerState, PairedDevice, TailscaleSetup,

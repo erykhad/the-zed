@@ -309,6 +309,8 @@ Zed currently supports links to the hosted versions of
 [Tangled](https://tangled.org) and
 [Codeberg](https://codeberg.org).
 
+For GitHub, Zed also shows the pull request of the checked-out branch in the git panel. See [GitHub Pull Requests](./github-pull-requests.md).
+
 ### Self-Hosted Instances
 
 Zed automatically identifies Git hosting providers by checking for keywords in your Git remote URL. For example, if your self-hosted URL contains `gitlab`, `gitea`, or other recognized provider names, Zed will automatically register that hosting provider without any configuration needed.

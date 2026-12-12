@@ -544,6 +544,8 @@ pub struct ConversationView {
     recovery: Option<ThreadRecovery>,
     saved_submissions: Vec<SavedSubmission>,
     pending_selections: Vec<AgentContextSelection>,
+    /// Hand-off messages that arrived before the Thread finished loading.
+    pending_hand_offs: Vec<String>,
     focus_handle: FocusHandle,
     notification_tag: Option<NotificationTag>,
     notification_for_action: bool,
@@ -887,6 +889,7 @@ impl ConversationView {
             recovery: None,
             saved_submissions: Vec::new(),
             pending_selections: Vec::new(),
+            pending_hand_offs: Vec::new(),
             notification_tag: None,
             notification_for_action: false,
             notification_subscriptions: Vec::new(),
@@ -1239,6 +1242,12 @@ impl ConversationView {
                                         editor.insert_selections(selection, window, cx);
                                     }
                                 });
+                            });
+                        }
+
+                        for message in std::mem::take(&mut this.pending_hand_offs) {
+                            current.update(cx, |thread, cx| {
+                                append_hand_off(thread, &message, window, cx);
                             });
                         }
 
@@ -3458,7 +3467,26 @@ impl ConversationView {
     }
 
     pub(crate) fn has_pending_selections(&self) -> bool {
-        !self.pending_selections.is_empty()
+        !self.pending_selections.is_empty() || !self.pending_hand_offs.is_empty()
+    }
+
+    /// Adds a hand-off message to the Thread's message editor, after any
+    /// draft, without sending it, also while the agent is mid-turn. Waits
+    /// for the Thread to load first.
+    pub(crate) fn insert_hand_off(
+        &mut self,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(thread_view) = self.root_thread_view() {
+            thread_view.update(cx, |thread, cx| {
+                append_hand_off(thread, &message, window, cx);
+            });
+        } else {
+            self.pending_hand_offs.push(message);
+            cx.notify();
+        }
     }
 
     /// Inserts the selected text into the message editor or the message being
@@ -3555,6 +3583,20 @@ impl ConversationView {
                 .ok();
             }
         }));
+    }
+}
+
+fn append_hand_off(
+    thread: &mut ThreadView,
+    message: &str,
+    window: &mut Window,
+    cx: &mut Context<ThreadView>,
+) {
+    let appended = thread
+        .message_editor
+        .update(cx, |editor, cx| editor.append_hand_off(message, window, cx));
+    if !appended {
+        log::warn!("the Thread's message editor is read-only, so the hand-off was not inserted");
     }
 }
 
@@ -8156,6 +8198,48 @@ pub(crate) mod tests {
                 thread_session, resume_session_id,
                 "the live AcpThread should hold the resumed session id"
             );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_hand_off_waits_for_the_thread_and_is_never_sent(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let connection = StubAgentConnection::new().with_supports_load_session(true);
+        let (server, fail) = FlakyAgentServer::new(connection);
+        let (conversation_view, cx) = setup_conversation_view(server, cx).await;
+
+        conversation_view.update_in(cx, |view, window, cx| {
+            assert!(view.active_thread().is_none());
+            view.insert_hand_off("Write the description.".into(), window, cx);
+            assert!(view.has_pending_selections());
+        });
+
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+        cx.run_until_parked();
+
+        let editor = message_editor(&conversation_view, cx);
+        assert_eq!(
+            editor.read_with(cx, |editor, cx| editor.text(cx)),
+            "Write the description."
+        );
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_cursor_offset(0, window, cx);
+        });
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.insert_hand_off("Fix the checks.".into(), window, cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            editor.read_with(cx, |editor, cx| editor.text(cx)),
+            "Write the description.\n\nFix the checks."
+        );
+        conversation_view.read_with(cx, |view, cx| {
+            let thread = view.active_thread().expect("expected a thread");
+            assert!(thread.read(cx).thread.read(cx).entries().is_empty());
         });
     }
 

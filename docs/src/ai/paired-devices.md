@@ -69,6 +69,16 @@ If the Project has no window, Zed opens it in the background without showing a w
 
 Starting a Thread in a remote Project needs the same connection as opening one of its Threads: if reconnecting needs a password or passphrase, connect from Zed on this computer first.
 
+## Pull requests on the phone
+
+If a Thread has [GitHub pull requests](../github-pull-requests.md), the phone shows them with the Thread: number, state, checks, how many Review Conversations are unresolved and whether the Thread [watches](../github-pull-requests.md#watch-a-pull-request) it, updated as Zed sees them change. From a Thread, the phone can read the pull request's Review Conversations and PR Comments, and its checks with the end of each failed GitHub Actions job's log.
+
+**Send to agent** and **Fix with Agent** on the phone put the same message Zed would prepare into the phone's message box, so you can read it, change it and send it. A Thread offers only its own pull requests.
+
+The phone can also act on a Thread's pull requests: resolve, unresolve and reply to Review Conversations, merge or turn auto-merge on and off, and turn the Thread's [Watch](../github-pull-requests.md#watch-a-pull-request) and its [failed-checks option](../github-pull-requests.md#wake-on-failed-checks) on or off. Each action runs the same checks as in Zed and fails with the same message. Merging with local commits the pull request doesn't have asks you to confirm first, as in Zed. Turning the Watch on moves it from another Thread with the same notice, and changes made on the phone show in Zed right away, and the other way round.
+
+Zed makes every GitHub request with the token on this computer; the phone never talks to GitHub and needs no token of its own.
+
 ## Zed keeps running while a device is paired
 
 While at least one device is paired, closing Zed's last window doesn't quit Zed, on any platform. Zed keeps running without windows, so your Threads keep going after you leave your desk. Closing a project window also leaves that project's running Threads running. Reopen the project to see them in the agent panel again.

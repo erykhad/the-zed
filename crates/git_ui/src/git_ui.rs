@@ -45,6 +45,7 @@ mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
 mod conflict_view;
+mod create_pull_request_modal;
 mod diff_multibuffer;
 pub mod git_graph;
 pub mod git_panel;
@@ -52,9 +53,16 @@ mod git_panel_settings;
 pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
+mod github_token_modal;
+mod hand_off;
+mod merge_pull_request_modal;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
+mod pull_request_badge;
+pub use pull_request_badge::{checks_style, state_style};
+mod pull_request_checks;
+pub mod pull_request_view;
 pub(crate) mod remote_output;
 pub mod repository_selector;
 pub mod solo_diff_view;
@@ -119,6 +127,7 @@ pub fn init(cx: &mut App) {
         git_panel::register(workspace);
         repository_selector::register(workspace);
         git_picker::register(workspace);
+        pull_request_view::register(workspace);
 
         workspace.register_action(
             |workspace, action: &zed_actions::CreateWorktree, window, cx| {
@@ -161,17 +170,42 @@ pub fn init(cx: &mut App) {
             },
         );
 
+        workspace.register_action(|workspace, _: &github::SignIn, window, cx| {
+            github_token_modal::GitHubTokenModal::toggle(
+                workspace,
+                github_token_modal::GitHubTokenAction::SignIn,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &github::SignOut, window, cx| {
+            github_token_modal::GitHubTokenModal::toggle(
+                workspace,
+                github_token_modal::GitHubTokenAction::SignOut,
+                window,
+                cx,
+            );
+        });
+
         let project = workspace.project().read(cx);
         if project.is_read_only(cx) {
             return;
         }
         workspace.register_action(
             |workspace, _: &zed_actions::git::CreatePullRequest, window, cx| {
+                if create_pull_request_modal::toggle_for_active_repository(workspace, window, cx) {
+                    return;
+                }
                 if let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) {
                     panel.update(cx, |panel, cx| {
                         panel.create_pull_request(window, cx);
                     });
                 }
+            },
+        );
+        workspace.register_action(
+            |workspace, action: &zed_actions::git::CreatePullRequestInFolder, window, cx| {
+                create_pull_request_modal::toggle_for_folder(workspace, &action.folder, window, cx);
             },
         );
         workspace.register_action(|workspace, _: &git::Fetch, window, cx| {

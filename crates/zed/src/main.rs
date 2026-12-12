@@ -671,6 +671,8 @@ fn main() {
         settings_profile_selector::init(cx);
         language_tools::init(cx);
         title_bar::init(cx);
+        github::init(cx);
+        sidebar::init(cx);
         git_ui::init(cx);
         feedback::init(cx);
         markdown_preview::init(cx);
@@ -687,7 +689,8 @@ fn main() {
         which_key::init(cx);
         paired_devices::init(cx);
         if let Some(host) = paired_devices::Host::global(cx) {
-            zed::keep_running_while_devices_are_paired(host, cx);
+            zed::keep_running_while_devices_are_paired(host.clone(), cx);
+            zed::refresh_pull_requests_for_connected_devices(host, cx);
         }
         #[cfg(target_os = "windows")]
         etw_tracing::init(cx);

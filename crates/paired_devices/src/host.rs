@@ -251,6 +251,10 @@ impl Host {
         !self.devices.is_empty()
     }
 
+    pub fn has_connected_devices(&self) -> bool {
+        !self.connections.is_empty()
+    }
+
     pub fn is_connected(&self, device_id: DeviceId) -> bool {
         self.connections
             .iter()

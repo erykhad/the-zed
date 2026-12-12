@@ -1,3 +1,6 @@
+mod archive_offer;
+mod link_pull_request_modal;
+mod pull_request_badge;
 mod thread_switcher;
 
 use acp_thread::ThreadStatus;
@@ -100,6 +103,12 @@ gpui::actions!(
         DumpWorkspaceInfo,
     ]
 );
+
+/// Shows each Thread's pull request badge in the Thread view header too.
+pub fn init(cx: &mut App) {
+    archive_offer::init(cx);
+    pull_request_badge::init(cx);
+}
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum SerializedSidebarView {
@@ -964,6 +973,10 @@ impl Sidebar {
             },
         )
         .detach();
+
+        if let Some(pull_requests) = github::PullRequestStore::global(cx) {
+            cx.observe(&pull_requests, |_, _, cx| cx.notify()).detach();
+        }
 
         let channels_with_threads = channels_with_threads(cx);
         cx.spawn(async move |this, cx| {
@@ -6269,8 +6282,27 @@ impl Sidebar {
             (thread.icon, thread.icon_from_external_svg.clone())
         };
 
+        let pull_request_badge =
+            pull_request_badge::render_thread_badge(ix, thread.metadata.thread_id, cx);
+        let can_link_pull_request = github::PullRequestStore::global(cx).is_some_and(|store| {
+            !store
+                .read(cx)
+                .link_folders(thread.metadata.thread_id, cx)
+                .is_empty()
+        });
+
+        let archive_offer =
+            self.render_archive_offer(ix, thread.metadata.thread_id, thread.status, cx);
+        let end_slot = (archive_offer.is_some() || pull_request_badge.is_some()).then(|| {
+            h_flex()
+                .gap_1()
+                .children(archive_offer)
+                .children(pull_request_badge)
+        });
+
         let thread_item = ThreadItem::new(id, title.clone())
             .base_bg(sidebar_bg)
+            .when_some(end_slot, |this, end_slot| this.end_slot(end_slot))
             .icon(icon)
             .when(is_draft, |this| {
                 this.icon_color(Color::Custom(cx.theme().colors().icon_muted.opacity(0.2)))
@@ -6497,6 +6529,14 @@ impl Sidebar {
                                         });
                                     }
                                 }
+                            });
+                        }
+
+                        if can_link_pull_request {
+                            menu = menu.entry("Link PR…", None, move |window, cx| {
+                                link_pull_request_modal::open_link_pull_request(
+                                    thread_id, window, cx,
+                                )
                             });
                         }
 

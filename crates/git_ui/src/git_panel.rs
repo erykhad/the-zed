@@ -12,6 +12,10 @@ use crate::commit_tooltip::{CommitAvatar, CommitTooltip};
 use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{Diff, ProjectDiff};
+use crate::pull_request_badge::{
+    render_create_pull_request_section, render_missing_token_line, render_pull_request_badge,
+    render_pull_request_section,
+};
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::solo_diff_view::SoloDiffView;
 use crate::staged_diff::StagedDiff;
@@ -46,6 +50,7 @@ use git::{
     StashAll, StashApply, StashPop, StashStaged, StashTracked, ToggleCommitEditor,
     ToggleFillCommitEditor, TrashUntrackedFiles, UnstageAll, ViewFile, parse_git_remote_url,
 };
+use github::{BranchPullRequest, PullRequestStore};
 use gpui::{
     AbsoluteLength, Action, Anchor, AnyElement, AsyncWindowContext, ClickEvent, ClipboardItem,
     DismissEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, MouseButton,
@@ -1603,6 +1608,19 @@ impl GitPanel {
                 },
             )
             .detach();
+
+            if let Some(pull_request_store) = PullRequestStore::global(cx) {
+                cx.observe(&pull_request_store, |_, _, cx| cx.notify())
+                    .detach();
+                cx.observe_window_activation(window, move |_, window, cx| {
+                    let window_id = window.window_handle().window_id();
+                    let active = window.is_window_active();
+                    pull_request_store.update(cx, |store, cx| {
+                        store.window_activation_changed(window_id, active, cx)
+                    });
+                })
+                .detach();
+            }
 
             let mut this = Self {
                 active_repository,
@@ -4795,7 +4813,13 @@ impl GitPanel {
 
             let action = RemoteAction::Push(branch.name().to_owned().into(), remote);
             this.update(cx, |this, cx| match remote_output {
-                Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                Ok(remote_message) => {
+                    if let Some(pull_request_store) = PullRequestStore::global(cx) {
+                        pull_request_store
+                            .update(cx, |store, cx| store.repository_pushed(&repo, cx));
+                    }
+                    this.show_remote_output(action, remote_message, cx)
+                }
                 Err(e) => {
                     log::error!("Error while pushing {:?}", e);
                     this.show_error_toast(action.name(), e, cx)
@@ -4859,6 +4883,17 @@ impl GitPanel {
         }
     }
 
+    /// Whether the active repository is on GitHub, so pull requests are
+    /// created from the Create PR dialog instead of the browser.
+    fn creates_pull_requests_in_zed(&self, cx: &App) -> bool {
+        self.active_repository
+            .as_ref()
+            .zip(PullRequestStore::global(cx))
+            .is_some_and(|(repository, store)| {
+                store.read(cx).creates_pull_requests_for(repository, cx)
+            })
+    }
+
     /// Builds the URL for creating a pull request for the current branch using
     /// the repository's git hosting provider. Used both by the
     /// `CreatePullRequest` action and the post-push toast.
@@ -4866,8 +4901,16 @@ impl GitPanel {
         let repository = self
             .active_repository
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("No active repository"))?
-            .read(cx);
+            .ok_or_else(|| anyhow::anyhow!("No active repository"))?;
+        Self::repository_create_pull_request_url(repository, cx)
+    }
+
+    /// The same URL for any repository, such as the Create PR dialog's.
+    pub(crate) fn repository_create_pull_request_url(
+        repository: &Entity<Repository>,
+        cx: &App,
+    ) -> anyhow::Result<Url> {
+        let repository = repository.read(cx);
         let branch = repository
             .branch
             .as_ref()
@@ -6090,7 +6133,15 @@ impl GitPanel {
                             fallback_url,
                         },
                         _,
-                    ) => this.action(label, move |_window, cx| {
+                    ) => this.action(label, move |window, cx| {
+                        if git_panel
+                            .read_with(cx, |panel, cx| panel.creates_pull_requests_in_zed(cx))
+                            .unwrap_or(false)
+                        {
+                            window
+                                .dispatch_action(Box::new(zed_actions::git::CreatePullRequest), cx);
+                            return;
+                        }
                         // Prefer the URL built from the git hosting provider,
                         // matching the `CreatePullRequest` action, and only
                         // fall back to the link printed by the remote.
@@ -6477,6 +6528,30 @@ impl GitPanel {
         )
     }
 
+    fn render_pull_request_section(&self, cx: &App) -> Option<AnyElement> {
+        let repository = self.active_repository.as_ref()?;
+        match branch_pull_request(repository, cx)? {
+            BranchPullRequest::PullRequest(pull_request) => {
+                let unpushed = PullRequestStore::global(cx)?
+                    .read(cx)
+                    .unpushed_commits(&pull_request.key);
+                Some(render_pull_request_section(
+                    &pull_request,
+                    unpushed.as_ref(),
+                    repository,
+                    cx,
+                ))
+            }
+            BranchPullRequest::NoPullRequest => PullRequestStore::global(cx)?
+                .read(cx)
+                .offers_create_pull_request(repository, cx)
+                .then(|| render_create_pull_request_section(cx)),
+            BranchPullRequest::MissingToken { .. }
+            | BranchPullRequest::NotApplicable
+            | BranchPullRequest::Loading => None,
+        }
+    }
+
     fn render_changes_header(
         &self,
         _window: &mut Window,
@@ -6698,9 +6773,18 @@ impl GitPanel {
                 }))
         };
 
+        let missing_github_token = matches!(
+            branch_pull_request(&active_repository, cx),
+            Some(BranchPullRequest::MissingToken { .. })
+        );
+        let is_remote_project = self.project.read(cx).is_via_remote_server();
+
         let footer = v_flex()
             .when(self.commit_editor_layout.is_expanded(), |this| {
                 this.flex_1().min_h_0()
+            })
+            .when(missing_github_token, |this| {
+                this.child(render_missing_token_line(is_remote_project, cx))
             })
             .child(PanelRepoFooter::new(
                 display_name,
@@ -9285,6 +9369,7 @@ impl Render for GitPanel {
                 v_flex()
                     .size_full()
                     .child(self.render_tab_bar(cx))
+                    .children(self.render_pull_request_section(cx))
                     .map(|this| match self.active_tab {
                         GitPanelTab::Changes => this
                             .children(self.render_changes_header(window, cx))
@@ -9621,6 +9706,11 @@ impl RenderOnce for PanelRepoFooter {
             })
             .unwrap_or_else(|| " (no branch)".to_owned());
         let show_separator = self.branch.is_some() || self.head_commit.is_some();
+        let pull_request = repo
+            .clone()
+            .flatten()
+            .and_then(|repository| branch_pull_request(&repository, cx))
+            .and_then(|status| status.pull_request().cloned());
 
         let active_repo_name = self.active_repository.clone();
 
@@ -9704,7 +9794,10 @@ impl RenderOnce for PanelRepoFooter {
                             },
                         )
                     })
-                    .child(div().child(branch_selector).min_w_0()),
+                    .child(div().child(branch_selector).min_w_0())
+                    .when_some(pull_request, |this, pull_request| {
+                        this.child(render_pull_request_badge(&pull_request))
+                    }),
             )
             .children(if let Some(git_panel) = self.git_panel {
                 git_panel.update(cx, |git_panel, cx| {
@@ -9966,6 +10059,15 @@ impl Component for PanelRepoFooter {
             )])
             .into_any_element()
     }
+}
+
+/// The pull request status of the repository's checked-out branch.
+fn branch_pull_request(repository: &Entity<Repository>, cx: &App) -> Option<BranchPullRequest> {
+    Some(
+        PullRequestStore::global(cx)?
+            .read(cx)
+            .branch_pull_request(repository),
+    )
 }
 
 pub(crate) fn commit_title_exceeds_limit(title: &str, max_length: usize) -> bool {

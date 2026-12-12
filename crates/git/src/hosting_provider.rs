@@ -105,6 +105,11 @@ pub trait GitHostingProvider {
     /// Returns whether this provider supports avatars.
     fn supports_avatars(&self) -> bool;
 
+    /// Returns whether this provider is GitHub or a GitHub Enterprise instance.
+    fn is_github(&self) -> bool {
+        false
+    }
+
     /// Returns a URL fragment to the given line selection.
     fn line_fragment(&self, selection: &Range<u32>) -> String {
         if selection.start == selection.end {

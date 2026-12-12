@@ -447,17 +447,323 @@ The first answer from any screen wins. The Host then sends every other device th
 }
 ```
 
+## Pull requests
+
+The Host shows a device the GitHub pull requests of its Threads, as the Thread's badge and the pull request tab show them in Zed ([GitHub Pull Requests](../github-pull-requests.md)). The Host makes every GitHub request with the token found on the computer; the device never talks to GitHub. A Thread offers only its own Linked Pull Requests: a request about any other pull request fails with `-32002`.
+
+### Listing pull requests
+
+`_zed/pull_requests` returns the pull requests of every Thread `session/list` returns that has any, in the same order. Send it with empty params, `{}`.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "result": {
+    "threads": [
+      {
+        "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "owner": "octo",
+            "name": "app",
+            "number": 12,
+            "title": "Fix the login form",
+            "url": "https://github.com/octo/app/pull/12",
+            "state": "open",
+            "checks": "failing",
+            "unresolvedReviewConversations": 2,
+            "watching": false,
+            "wakesOnFailedChecks": false,
+            "folder": "/Users/me/code/app"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+| Field                           | Type             | Meaning                                                                                                    |
+| ------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------- |
+| `host`, `owner`, `name`         | string           | The GitHub host and repository the pull request is in. With `number`, they name it in the requests below.  |
+| `number`                        | number           | The pull request's number.                                                                                 |
+| `title`, `url`                  | string           | As on GitHub.                                                                                              |
+| `state`                         | string           | `draft`, `open`, `merged` or `closed`.                                                                     |
+| `checks`                        | string or `null` | The rollup of the head commit's checks: `pending`, `passing` or `failing`. `null` when it has no checks.   |
+| `unresolvedReviewConversations` | number           | How many Review Conversations are unresolved, outdated ones included, as on GitHub.                        |
+| `watching`                      | boolean          | Whether this Thread watches the pull request for new Review Conversations. `false` once the Watch stopped. |
+| `wakesOnFailedChecks`           | boolean          | Whether this Thread's Watch also wakes the agent when checks fail. `false` while `watching` is `false`.    |
+| `folder`                        | string           | The Thread's folder the pull request belongs to. A Thread has at most one pull request per folder.         |
+
+A Thread's pull requests come in its folders' order. Zed keeps them fresh as described in [Freshness](../github-pull-requests.md#freshness); a connected device counts as Zed being in use, so the timers don't pause.
+
+### Pull request changes
+
+The Host sends `_zed/thread_pull_requests` with a Thread's whole list whenever any field of it changes, for every Thread the device can list. An empty `pullRequests` means the Thread has none any more. Threads that aren't listed, such as drafts and archived Threads, get no notification.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "_zed/thread_pull_requests",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "pullRequests": [
+      {
+        "host": "github.com",
+        "owner": "octo",
+        "name": "app",
+        "number": 12,
+        "title": "Fix the login form",
+        "url": "https://github.com/octo/app/pull/12",
+        "state": "open",
+        "checks": "passing",
+        "unresolvedReviewConversations": 0,
+        "watching": false,
+        "wakesOnFailedChecks": false,
+        "folder": "/Users/me/code/app"
+      }
+    ]
+  }
+}
+```
+
+### Naming a pull request
+
+The requests below take the Thread's `sessionId` and a `pullRequest` object with `host`, `owner`, `name` and `number`, copied from the Thread's list. The Thread doesn't need to be loaded.
+
+```json
+{
+  "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+  "pullRequest": {
+    "host": "github.com",
+    "owner": "octo",
+    "name": "app",
+    "number": 12
+  }
+}
+```
+
+### Review Conversations and PR Comments
+
+`_zed/pull_request_discussion` returns what the pull request tab's Review Conversations and PR Comments sections show:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "result": {
+    "reviewConversations": [
+      {
+        "id": "PRRT_kwDOexample",
+        "path": "src/login.ts",
+        "startLine": 10,
+        "endLine": 12,
+        "onOldSide": false,
+        "isResolved": false,
+        "isOutdated": false,
+        "resolvedBy": null,
+        "canReply": true,
+        "canResolve": true,
+        "canUnresolve": false,
+        "diffHunk": "@@ -8,6 +8,9 @@ export function login() {",
+        "comments": [
+          {
+            "id": "PRRC_kwDOexample",
+            "author": "alice",
+            "body": "Split this up",
+            "createdAt": "2026-12-03T10:24:51+00:00",
+            "url": "https://github.com/octo/app/pull/12#discussion_r1"
+          }
+        ]
+      }
+    ],
+    "prComments": [
+      {
+        "id": "IC_kwDOexample",
+        "author": "carol",
+        "body": "Please add tests",
+        "createdAt": "2026-12-03T11:02:10+00:00",
+        "url": "https://github.com/octo/app/pull/12#issuecomment-1"
+      }
+    ]
+  }
+}
+```
+
+- `reviewConversations` come grouped by file: files with unresolved ones first, then by path. In a file, unresolved ones come before resolved ones, current ones before outdated ones, then by line. `path` is the file's path in the repository.
+- `startLine` and `endLine` are 1-based lines in the file as of the pull request's head; for an outdated one, the lines it was left on. Both are `null` when the conversation is on the whole file. `onOldSide` is `true` when it's on removed lines.
+- `resolvedBy` is the login of whoever resolved it, while it's resolved. `canReply`, `canResolve` and `canUnresolve` say what the user's token may do.
+- `diffHunk` is the diff hunk it was left on, as of its first comment.
+- `prComments` are the pull request's own comments, oldest first; review summaries aren't included. Comment `body` is GitHub-flavored Markdown, `author` is `ghost` for a deleted account, and `createdAt` can be `null`.
+
+### Checks
+
+`_zed/pull_request_checks` returns the checks on the pull request's head commit, with the end of each failed GitHub Actions job's log, as the pull request tab's Checks section shows them:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "result": {
+    "headRefName": "fix-login",
+    "headSha": "9f2c1e0",
+    "checks": [
+      {
+        "name": "CI / test (pull_request)",
+        "state": "failed",
+        "url": "https://github.com/octo/app/actions/runs/1/job/7",
+        "log": {
+          "kind": "tail",
+          "text": "error: expected `;`",
+          "truncated": true
+        }
+      },
+      {
+        "name": "lint",
+        "state": "passed",
+        "url": "https://ci.example.com/lint",
+        "log": null
+      }
+    ]
+  }
+}
+```
+
+- `state` is `failed`, `pending`, `neutral`, `skipped` or `passed`. Failed checks come first, then the others in that order, each by name. `url` can be `null`.
+- `log` is set only for failed GitHub Actions jobs. `kind` `tail` has the log's last 200 lines, at most 32 KiB, and `truncated` is `true` when earlier lines were left out. `missing` means GitHub has no log for the job, for example after it expired. `unreadable` has a `message` for the user.
+
+### Send to agent
+
+These requests return the message Zed's Send to agent and Fix with Agent buttons would put in the Thread's message box, so that the device can put it in its own message box for the user to read, change and send with `session/prompt`. Nothing is sent or inserted in Zed. Both answer `{ "text": "..." }`.
+
+`_zed/discussion_message` prepares a message about Review Conversations and PR Comments:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "method": "_zed/discussion_message",
+  "params": {
+    "sessionId": "5f0c7a52-0d6e-4b0e-9a7c-3a7a2b1f9c10",
+    "pullRequest": {
+      "host": "github.com",
+      "owner": "octo",
+      "name": "app",
+      "number": 12
+    },
+    "reviewConversationIds": ["PRRT_kwDOexample"],
+    "prCommentIds": []
+  }
+}
+```
+
+| Field                   | Type                       | Meaning                                                 |
+| ----------------------- | -------------------------- | ------------------------------------------------------- |
+| `reviewConversationIds` | array of strings, optional | IDs from `_zed/pull_request_discussion`.                |
+| `prCommentIds`          | array of strings, optional | IDs of PR Comments from `_zed/pull_request_discussion`. |
+
+With neither, the message is about every unresolved Review Conversation, as the Thread badge's Send Review Conversations to Agent prepares it. With IDs, it's about those, in the order `_zed/pull_request_discussion` lists them, Review Conversations first.
+
+`_zed/fix_checks_message` prepares the Fix with Agent message for the pull request's failed checks. It reads the checks from GitHub again, with their log tails. It takes only `sessionId` and `pullRequest`.
+
+### Acting on pull requests
+
+These requests do what the same buttons in Zed do, with the same checks and the same errors. They take `sessionId` and `pullRequest` as above, plus the fields below. Zed shows the result at once, and the device gets `_zed/thread_pull_requests` when the Thread's list changes; changes made in Zed reach the device the same way.
+
+| Method                              | Fields                                                                     | Does                                                                                                                      |
+| ----------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `_zed/resolve_review_conversation`  | `reviewConversationId` (string), `resolved` (boolean)                      | Resolves the Review Conversation, or unresolves it with `false`, as the pull request tab's Resolve and Unresolve buttons. |
+| `_zed/reply_to_review_conversation` | `reviewConversationId` (string), `body` (string, GitHub-flavored Markdown) | Replies as the user, as the pull request tab's Reply. Leading and trailing whitespace is dropped.                         |
+| `_zed/set_watch`                    | `watching` (boolean)                                                       | Turns the Thread's Watch on or off, as the Thread badge's Watch PR toggle.                                                |
+| `_zed/set_wake_on_failed_checks`    | `wake` (boolean)                                                           | Turns the Watch's option to also wake the agent on failed checks on or off, as Also Wake on Failed Checks.                |
+| `_zed/merge_options`                | none                                                                       | Reads how the pull request can be merged now, as the merge dialog does when it opens.                                     |
+| `_zed/merge_pull_request`           | `method`, `headSha`, `confirmUnpushedCommits` (boolean, optional)          | Merges, as the merge dialog's Merge button.                                                                               |
+| `_zed/enable_auto_merge`            | `method`, `headSha`, `confirmUnpushedCommits` (boolean, optional)          | Turns on auto-merge, so GitHub merges once the required checks pass, as Enable Auto-Merge.                                |
+| `_zed/disable_auto_merge`           | none                                                                       | Turns auto-merge off, as Disable Auto-Merge.                                                                              |
+
+All of them answer `{}` on success, except `_zed/set_watch` and `_zed/merge_options`.
+
+`reviewConversationId` is an `id` from `_zed/pull_request_discussion`. `canReply`, `canResolve` and `canUnresolve` there say what GitHub allows; Zed shows only those buttons, and GitHub refuses the rest.
+
+#### The Watch
+
+`_zed/set_watch` with `watching: true` starts watching from what's on the pull request now. If another Thread held the Watch, it moves to this one and the answer has the notice Zed shows in a toast:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 12,
+  "result": { "notice": "Watching moved from Fix the login form" }
+}
+```
+
+`notice` is `null` otherwise. Turning the Watch on also turns the failed-checks option off, as in Zed. With `watching: false`, the Thread's Watch stops, or a stopped one is cleared; a Watch another Thread holds stays on, and the answer is `{ "notice": null }`.
+
+`_zed/set_wake_on_failed_checks` needs a running Watch of the pull request. Turning it on reads the checks now and counts the ones failing already as reported.
+
+#### Merging
+
+Read `_zed/merge_options` first, show the user what it says, and send their choice back:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 13,
+  "result": {
+    "headSha": "9f2c1e0",
+    "allowedMethods": ["squash", "rebase"],
+    "defaultMethod": "squash",
+    "blocker": null,
+    "autoMerge": { "state": "unavailable" },
+    "unpushedCommits": {
+      "branch": "fix-login",
+      "count": 2,
+      "label": "2 commits not pushed"
+    }
+  }
+}
+```
+
+| Field             | Type             | Meaning                                                                                                                                                                                                                                     |
+| ----------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `headSha`         | string           | The head commit Zed shows. Send it back as `headSha`: GitHub refuses the merge if commits were pushed since.                                                                                                                                |
+| `allowedMethods`  | array of strings | The methods the repository allows, in GitHub's order: `merge` (a merge commit), `squash` and `rebase`. Empty when the repository allows none.                                                                                               |
+| `defaultMethod`   | string or `null` | The method last used in Zed for this repository while it's still allowed, else the first allowed one.                                                                                                                                       |
+| `blocker`         | object or `null` | Why merging isn't possible now: `reason` (`merged`, `closed`, `draft`, `conflicts`, `behind`, `pending_checks`, `failing_checks`, `changes_requested`, `review_required` or `rules`) and `description`, written for the user.               |
+| `autoMerge`       | object           | `state` is `unavailable`, `available` (only pending required checks block the merge, and the token may turn auto-merge on) or `enabled`, which also has `method` (string or `null`) and `canDisable` (boolean).                             |
+| `unpushedCommits` | object or `null` | Local commits on `branch` that the pull request doesn't have, `count` of them (`null` when the branch has no upstream), and the `label` Zed's Merge button shows. Merging or enabling auto-merge then needs `confirmUnpushedCommits: true`. |
+
+`_zed/merge_pull_request` and `_zed/enable_auto_merge` take a `method` from `allowedMethods` and the `headSha`. Set `confirmUnpushedCommits` to `true` only after the user agreed to merge without the unpushed commits, as with the merge dialog's Merge without them checkbox. The Host reads the merge options from GitHub again and refuses, with the message for the user, when:
+
+- the method isn't allowed: `The repository doesn't allow "Create a merge commit".`
+- for `_zed/merge_pull_request`, there's a `blocker`; its `description` is the message, such as `Waiting for required checks.`
+- for `_zed/enable_auto_merge`, `autoMerge` isn't `available`: `Auto-merge isn't available: GitHub offers it only while required checks are pending.`
+- there are unpushed commits and `confirmUnpushedCommits` isn't `true`: `2 commits not pushed on fix-login. The pull request doesn't have them. Confirm merging without them.` The unpushed commits are counted again when the request arrives.
+- for `_zed/disable_auto_merge`, auto-merge is off (`Auto-merge isn't on for this pull request.`) or the token can't turn it off.
+
+A merge or auto-merge sets the method as the repository's default, as in Zed. Deleting the branch on GitHub after a merge isn't available from a device.
+
+### Pull request errors
+
+The pull request methods fail with:
+
+- `-32002` when there's no Thread with this session ID, or the pull request isn't one of the Thread's: `octo/app#99 isn't linked to this Thread.` Pull requests of archived Threads, and all pull requests while the GitHub integration is turned off, count as not linked.
+- `-32603` with the message Zed shows in the same case otherwise, for example: no GitHub token for the host, GitHub couldn't be reached, `octo/app#12 has no unresolved Review Conversations.`, an ID that isn't on the pull request (`octo/app#12 has nothing with the ID PRRT_kwDOexample. It may have been deleted.`), `No checks failed on octo/app#12.`, `The reply is empty.`, `This Review Conversation no longer exists on GitHub.`, `You don't have permission to resolve this Review Conversation: ...`, `octo/app#12 isn't watched.`, a refused merge as listed in [Merging](#merging), `New commits were pushed to the pull request after Zed loaded it. Review them and try again.` when `headSha` is no longer the head, or `GitHub couldn't merge the pull request: ...` with GitHub's reason.
+
 ## ACP errors
 
-| Code     | When                                                                                                                                                                                                                                       |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `-32002` | There's no Thread with this session ID, or it's a draft. For `session/prompt` and `session/set_config_option`, also when the device hasn't loaded the Thread. For `session/new`, there's no such Project.                                  |
-| `-32602` | `session/new` names an agent that isn't in `_zed/agents`, or names none when Zed has no agent to use, or `session/set_config_option` names an option the Thread doesn't have.                                                              |
-| `-32050` | The Thread's Project is on a remote computer that Zed can't reach now. `message` says what the user can do; `data.host` names the computer and `data.reason` is a reason from [Unavailable remote Projects](#unavailable-remote-projects). |
-| `-32603` | Anything else, such as an agent that can't load saved Threads. `message` is written for the user.                                                                                                                                          |
+| Code     | When                                                                                                                                                                                                                                                                         |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-32002` | There's no Thread with this session ID, or it's a draft. For `session/prompt` and `session/set_config_option`, also when the device hasn't loaded the Thread. For `session/new`, there's no such Project. For the pull request methods, the pull request isn't the Thread's. |
+| `-32602` | `session/new` names an agent that isn't in `_zed/agents`, or names none when Zed has no agent to use, or `session/set_config_option` names an option the Thread doesn't have.                                                                                                |
+| `-32050` | The Thread's Project is on a remote computer that Zed can't reach now. `message` says what the user can do; `data.host` names the computer and `data.reason` is a reason from [Unavailable remote Projects](#unavailable-remote-projects).                                   |
+| `-32603` | Anything else, such as an agent that can't load saved Threads, or a GitHub request that failed. `message` is written for the user.                                                                                                                                           |
 
 ## Versioning
 
 - A QR payload with a new `version` may change any field. The app should ask the user to update when it sees a version it doesn't know.
 - The HTTP paths carry their version (`/v1/...`). The Host adds a new path rather than changing these.
 - ACP negotiates its own protocol version in `initialize`.
+- Zed's own `_zed/*` methods, notifications and `_meta.zed` fields are only ever added to. An existing method keeps its params, its result and its errors; new fields can appear in results and notifications, so ignore fields you don't know. A device can't tell from `initialize` which `_zed/*` methods a Host has: an older Host answers a method it doesn't know with an error, so treat that as "not available on this computer".

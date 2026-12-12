@@ -1722,6 +1722,28 @@ impl MessageEditor {
         });
     }
 
+    /// Adds a prepared message after the draft, without sending it. Returns
+    /// `false` when the draft is read-only.
+    pub(crate) fn append_hand_off(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editor.read(cx).read_only(cx) {
+            return false;
+        }
+        let end = self.text(cx).len();
+        self.set_cursor_offset(end, window, cx);
+        self.append_message(
+            vec![acp_v2::ContentBlock::Text(acp_v2::TextContent::new(text))],
+            Some("\n\n"),
+            window,
+            cx,
+        );
+        true
+    }
+
     pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if text.is_empty() {
             return;

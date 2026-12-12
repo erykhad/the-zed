@@ -320,6 +320,25 @@ pub fn keep_running_while_devices_are_paired(host: Entity<paired_devices::Host>,
     .detach();
 }
 
+/// Keeps GitHub pull request timers running while a Paired Device is
+/// connected, even with Zed unfocused.
+pub fn refresh_pull_requests_for_connected_devices(
+    host: Entity<paired_devices::Host>,
+    cx: &mut App,
+) {
+    fn apply(host: &Entity<paired_devices::Host>, cx: &mut App) {
+        let connected = host.read(cx).has_connected_devices();
+        if let Some(store) = github::PullRequestStore::global(cx) {
+            store.update(cx, |store, cx| {
+                store.set_paired_device_connected(connected, cx)
+            });
+        }
+    }
+
+    apply(&host, cx);
+    cx.observe(&host, |host, cx| apply(&host, cx)).detach();
+}
+
 pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowOptions {
     let display = display_uuid.and_then(|uuid| {
         cx.displays()
@@ -5926,6 +5945,7 @@ mod tests {
                 "git_graph",
                 "git_panel",
                 "git_picker",
+                "github",
                 "go_to_line",
                 "highlights_tree_view",
                 "icon_theme_selector",

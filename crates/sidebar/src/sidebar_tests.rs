@@ -18236,3 +18236,130 @@ fn test_worktree_label_mode_selects_chip_fields() {
         [(Some("feature".into()), None)]
     );
 }
+
+#[gpui::test]
+async fn test_archive_saves_every_folder_of_a_multi_folder_thread(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let repositories = [
+        ("/app", "/worktrees/app/feature/app"),
+        ("/lib", "/worktrees/lib/feature/lib"),
+    ];
+    for (main_path, worktree_path) in repositories {
+        fs.insert_tree(
+            main_path,
+            serde_json::json!({
+                ".git": {
+                    "worktrees": {
+                        "feature": {
+                            "commondir": "../../",
+                            "HEAD": "ref: refs/heads/feature",
+                        },
+                    },
+                },
+                "src": {},
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            worktree_path,
+            serde_json::json!({
+                ".git": format!("gitdir: {main_path}/.git/worktrees/feature"),
+                "src": { "main.rs": "fn main() {}" },
+            }),
+        )
+        .await;
+        fs.add_linked_worktree_for_repo(
+            &Path::new(main_path).join(".git"),
+            false,
+            git::repository::Worktree {
+                path: PathBuf::from(worktree_path),
+                ref_name: Some("refs/heads/feature".into()),
+                sha: "abc".into(),
+                is_main: false,
+                is_bare: false,
+            },
+        )
+        .await;
+        agent_ui::test_support::record_zed_created_worktree(
+            fs.as_ref(),
+            Path::new(worktree_path),
+            None,
+            cx,
+        )
+        .await;
+    }
+    cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+
+    let main_project =
+        project::Project::test(fs.clone(), ["/app".as_ref(), "/lib".as_ref()], cx).await;
+    let worktree_project = project::Project::test(
+        fs.clone(),
+        repositories.map(|(_, worktree_path)| worktree_path.as_ref()),
+        cx,
+    )
+    .await;
+    main_project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    worktree_project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(main_project.clone(), window, cx));
+    let sidebar = setup_sidebar(&multi_workspace, cx);
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.test_add_workspace(worktree_project.clone(), window, cx)
+    });
+
+    let session_id = acp::SessionId::new(Arc::from("multi-folder-thread"));
+    save_thread_metadata_with_main_paths(
+        "multi-folder-thread",
+        "Multi-folder Thread",
+        PathList::new(&repositories.map(|(_, worktree_path)| PathBuf::from(worktree_path))),
+        PathList::new(&repositories.map(|(main_path, _)| PathBuf::from(main_path))),
+        chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, 0, 0, 0).unwrap(),
+        cx,
+    );
+    cx.run_until_parked();
+
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.archive_thread(&session_id, window, cx);
+    });
+    cx.run_until_parked();
+
+    let metadata = cx.update(|_, cx| {
+        ThreadMetadataStore::global(cx)
+            .read(cx)
+            .entry_by_session(&session_id)
+            .cloned()
+            .unwrap()
+    });
+    assert!(metadata.archived);
+    for (_, worktree_path) in repositories {
+        assert!(
+            !fs.is_dir(Path::new(worktree_path)).await,
+            "{worktree_path} should be removed when the Thread is archived"
+        );
+    }
+    let archived_worktrees = cx
+        .update(|_, cx| {
+            ThreadMetadataStore::global(cx)
+                .read(cx)
+                .get_archived_worktrees_for_thread(metadata.thread_id, cx)
+        })
+        .await
+        .unwrap();
+    let mut archived_paths = archived_worktrees
+        .iter()
+        .map(|worktree| worktree.worktree_path.clone())
+        .collect::<Vec<_>>();
+    archived_paths.sort();
+    assert_eq!(
+        archived_paths,
+        repositories.map(|(_, worktree_path)| PathBuf::from(worktree_path))
+    );
+    // Restoring isn't covered: the fake git keeps archive checkpoints per
+    // repository instance, so a worktree opened again can't restore them.
+}
