@@ -111,13 +111,16 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
             stderr_socket,
         } => {
             let result = execute_run(
-                log_file,
+                log_file.clone(),
                 pid_file.clone(),
                 stdin_socket.clone(),
                 stdout_socket.clone(),
                 stderr_socket.clone(),
             );
             remove_server_state(&pid_file, [&stdin_socket, &stdout_socket, &stderr_socket]);
+            if result.is_ok() {
+                remove_server_logs(&log_file);
+            }
             result
         }
         Commands::Proxy {
@@ -1039,6 +1042,18 @@ fn remove_server_state(pid_file: &Path, sockets: [&Path; 3]) {
     }
 }
 
+/// Removes a cleanly exited server's log and its rotated log. Server names are random per
+/// connection, so these would otherwise pile up. A crashed server keeps its logs for debugging.
+fn remove_server_logs(log_file: &Path) {
+    for file in [log_file.to_path_buf(), rotated_log_path(log_file)] {
+        if let Err(error) = std::fs::remove_file(&file)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("failed to remove {file:?}: {error}");
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SpawnServerError {
     #[error("failed to remove stdin socket")]
@@ -1500,6 +1515,37 @@ mod tests {
         assert!(!state_dir.path().join("0123456789abcdef").exists());
         assert!(other.pid_file.exists());
         assert!(other.stdin_socket.exists());
+    }
+
+    #[test]
+    fn cleanly_exiting_server_removes_only_its_own_logs() {
+        let logs_dir = tempfile::tempdir().expect("create logs dir");
+        let log_names = [
+            "server-0123456789abcdef.log",
+            "server-0123456789abcdef.1.log",
+            "server-fedcba9876543210.log",
+            "server-fedcba9876543210.1.log",
+            "server-workspace-3.log",
+        ];
+        for name in log_names {
+            std::fs::write(logs_dir.path().join(name), "").expect("create log file");
+        }
+
+        remove_server_logs(&logs_dir.path().join("server-0123456789abcdef.log"));
+
+        let mut remaining = std::fs::read_dir(logs_dir.path())
+            .expect("read logs dir")
+            .map(|entry| entry.expect("read entry").file_name())
+            .collect::<Vec<_>>();
+        remaining.sort();
+        assert_eq!(
+            remaining,
+            [
+                "server-fedcba9876543210.1.log",
+                "server-fedcba9876543210.log",
+                "server-workspace-3.log",
+            ]
+        );
     }
 
     #[cfg(unix)]
