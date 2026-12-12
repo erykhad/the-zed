@@ -250,6 +250,14 @@ impl HostState {
         }
     }
 
+    /// Whether a message is on its way to an agent that hasn't answered it
+    /// yet. The turn it starts hasn't shown as running yet.
+    pub(crate) fn sending_messages(&self) -> bool {
+        self.message_queues
+            .values()
+            .any(|queue| queue.in_flight.is_some())
+    }
+
     /// Agent processes the Host has sent a queued message that they haven't
     /// answered yet.
     pub(crate) fn agents_sending_queued_messages(&self) -> impl Iterator<Item = u64> + '_ {

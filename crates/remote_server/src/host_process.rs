@@ -12,7 +12,8 @@ use futures::{
 use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
 use gpui_tokio::Tokio;
 use host::{
-    AgentLauncher, AgentProcess, ClaudeUsageEndpoint, ExitRules, Host, HostNotice, LaunchDescription,
+    AgentLauncher, AgentProcess, ClaudeUsageEndpoint, ExitRules, Host, HostNotice, HostVersion,
+    LaunchDescription,
 };
 use http_client::{HttpClient, read_no_proxy_from_env};
 use net::async_net::{UnixListener, UnixStream};
@@ -77,7 +78,7 @@ pub(crate) fn execute_host() -> Result<()> {
     let paths = HostPaths::new();
     init_logging_host(&paths.log_file)?;
     ensure_user_only_folder(&paths.folder)?;
-    let Some(_lock) = lock_host(&paths.lock_file)? else {
+    let Some(_lock) = wait_for_lock(&paths.lock_file, &paths.socket, HOST_START_TIMEOUT)? else {
         log::info!("another Host is running");
         return Ok(());
     };
@@ -120,6 +121,9 @@ pub(crate) fn execute_host() -> Result<()> {
 
     let no_browser = !crate::is_wsl_interop();
     let records_file = paths.records_file;
+    let socket = paths.socket;
+    let executable = std::env::current_exe().context("finding this binary")?;
+    let server_folder = server_folder();
     app.run(move |cx| {
         settings::init(cx);
         let app_commit_sha = option_env!("ZED_COMMIT_SHA").map(|s| AppCommitSha::new(s.to_owned()));
@@ -170,6 +174,9 @@ pub(crate) fn execute_host() -> Result<()> {
                 }
             };
             host.set_usage_endpoint(usage_endpoint);
+            host.set_version_source(move || {
+                host_version(&executable, &server_folder, RELEASE_CHANNEL.dev_name())
+            });
             if logind_kills_host {
                 host.add_notice(HostNotice::LogindKillsHost);
             }
@@ -185,6 +192,13 @@ pub(crate) fn execute_host() -> Result<()> {
                 async move |cx| {
                     let reason = host.wait_for_exit(ExitRules::default()).await;
                     log::info!("exiting: {reason:?}");
+                    // No other Host can listen here before this one exits and
+                    // releases the lock. Without the socket, an `attach` from a
+                    // client this Host drops starts the next Host instead of
+                    // reaching this one as it exits.
+                    if let Err(error) = std::fs::remove_file(&socket) {
+                        log::warn!("couldn't remove the socket {socket:?}: {error}");
+                    }
                     cx.update(|cx| cx.quit());
                 }
             })
@@ -257,6 +271,22 @@ fn init_logging_host(log_file: &Path) -> Result<()> {
         })
         .init();
     Ok(())
+}
+
+/// Takes the lock, or returns `None` when another Host is running. A Host that holds the lock
+/// without accepting connections is exiting, after "restart when idle" say, so this waits for
+/// it up to `timeout` rather than leave the `attach` that started this Host nothing to reach.
+fn wait_for_lock(lock_file: &Path, socket: &Path, timeout: Duration) -> Result<Option<File>> {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(lock) = lock_host(lock_file)? {
+            return Ok(Some(lock));
+        }
+        if smol::block_on(UnixStream::connect(socket)).is_ok() || started.elapsed() > timeout {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Returns `None` while another Host holds the lock. The operating system releases it when the
@@ -529,8 +559,7 @@ fn connect_or_start_host(paths: &HostPaths) -> Result<UnixStream> {
     if let Ok(stream) = smol::block_on(UnixStream::connect(&paths.socket)) {
         return Ok(stream);
     }
-    let server_folder = paths::home_dir().join(paths::remote_server_dir_relative().as_std_path());
-    let binary = match newest_server_binary(&server_folder, RELEASE_CHANNEL.dev_name()) {
+    let binary = match newest_server_binary(&server_folder(), RELEASE_CHANNEL.dev_name()) {
         Some(binary) => binary,
         None => std::env::current_exe().context("finding this binary")?,
     };
@@ -554,27 +583,24 @@ fn connect_or_start_host(paths: &HostPaths) -> Result<UnixStream> {
     }
 }
 
+/// Where Zed installs `remote_server` binaries.
+fn server_folder() -> PathBuf {
+    paths::home_dir().join(paths::remote_server_dir_relative().as_std_path())
+}
+
 /// The newest `zed-remote-server-<channel>-<version>` in `folder`. Dev builds are all named
 /// `build`.
 fn newest_server_binary(folder: &Path, channel: &str) -> Option<PathBuf> {
-    let prefix = format!("zed-remote-server-{channel}-");
+    newest_server(folder, channel).map(|(_, path)| path)
+}
+
+/// The newest server binary for `channel` in `folder`, with its version (`None` for a dev build).
+fn newest_server(folder: &Path, channel: &str) -> Option<(Option<semver::Version>, PathBuf)> {
     std::fs::read_dir(folder)
         .ok()?
         .filter_map(|entry| {
             let entry = entry.ok()?;
-            let file_name = entry.file_name();
-            let file_name = file_name.to_str()?;
-            let version = file_name.strip_prefix(&prefix)?;
-            let version = if cfg!(windows) {
-                version.strip_suffix(".exe")?
-            } else {
-                version
-            };
-            let version = if version == "build" {
-                None
-            } else {
-                Some(semver::Version::parse(version).ok()?)
-            };
+            let version = server_binary_version(entry.file_name().to_str()?, channel)?;
             entry
                 .file_type()
                 .ok()?
@@ -582,7 +608,42 @@ fn newest_server_binary(folder: &Path, channel: &str) -> Option<PathBuf> {
                 .then(|| (version, entry.path()))
         })
         .max_by(|(left, _), (right, _)| left.cmp(right))
-        .map(|(_, path)| path)
+}
+
+/// The version in a `zed-remote-server-<channel>-<version>` file name: `None` for other files,
+/// `Some(None)` for a dev build.
+fn server_binary_version(file_name: &str, channel: &str) -> Option<Option<semver::Version>> {
+    let version = file_name.strip_prefix(&format!("zed-remote-server-{channel}-"))?;
+    let version = if cfg!(windows) {
+        version.strip_suffix(".exe")?
+    } else {
+        version
+    };
+    if version == "build" {
+        Some(None)
+    } else {
+        Some(Some(semver::Version::parse(version).ok()?))
+    }
+}
+
+/// The Host's version, and the newest one installed in `server_folder` for its channel when
+/// that's newer: the binary a restarted Host would run. Versions come from the binaries' names,
+/// so they compare the way `attach` picks the newest.
+fn host_version(executable: &Path, server_folder: &Path, channel: &str) -> HostVersion {
+    let own_version = executable
+        .file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|file_name| server_binary_version(file_name, channel))
+        .flatten();
+    let newer_installed_version = newest_server(server_folder, channel)
+        .and_then(|(version, _)| version)
+        .filter(|newest| own_version.as_ref().is_some_and(|own| newest > own));
+    HostVersion {
+        version: own_version
+            .map(|version| version.to_string())
+            .unwrap_or_else(|| env!("ZED_PKG_VERSION").to_string()),
+        newer_installed_version: newer_installed_version.map(|version| version.to_string()),
+    }
 }
 
 #[cfg(windows)]
@@ -1206,6 +1267,91 @@ mod tests {
         std::fs::write(&binary, "").expect("write binary");
 
         assert_eq!(newest_server_binary(folder.path(), "dev"), Some(binary));
+    }
+
+    #[test]
+    fn host_reports_a_newer_installed_server_for_its_channel() {
+        let folder = tempfile::tempdir().expect("create server folder");
+        let suffix = if cfg!(windows) { ".exe" } else { "" };
+        let binary = |name: &str| folder.path().join(format!("{name}{suffix}"));
+        for name in [
+            "zed-remote-server-stable-0.215.0",
+            "zed-remote-server-stable-0.216.1",
+            "zed-remote-server-preview-0.217.0",
+        ] {
+            std::fs::write(binary(name), "").expect("write binary");
+        }
+
+        assert_eq!(
+            host_version(
+                &binary("zed-remote-server-stable-0.215.0"),
+                folder.path(),
+                "stable"
+            ),
+            HostVersion {
+                version: "0.215.0".into(),
+                newer_installed_version: Some("0.216.1".into()),
+            }
+        );
+        assert_eq!(
+            host_version(
+                &binary("zed-remote-server-stable-0.216.1"),
+                folder.path(),
+                "stable"
+            ),
+            HostVersion {
+                version: "0.216.1".into(),
+                newer_installed_version: None,
+            }
+        );
+
+        std::fs::write(binary("zed-remote-server-dev-build"), "").expect("write binary");
+        assert_eq!(
+            host_version(&binary("zed-remote-server-dev-build"), folder.path(), "dev"),
+            HostVersion {
+                version: env!("ZED_PKG_VERSION").into(),
+                newer_installed_version: None,
+            },
+            "dev builds all share one name, so none is newer"
+        );
+    }
+
+    #[test]
+    fn a_new_host_waits_for_an_exiting_one_to_release_the_lock() {
+        let folder = tempfile::tempdir().expect("create host folder");
+        let lock_file = folder.path().join("host.lock");
+        let socket = folder.path().join("host.sock");
+        let exiting = lock_host(&lock_file)
+            .expect("lock")
+            .expect("the exiting Host holds the lock");
+        let exit = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(exiting);
+        });
+
+        assert!(
+            wait_for_lock(&lock_file, &socket, Duration::from_secs(20))
+                .expect("lock")
+                .is_some()
+        );
+        exit.join().expect("exit");
+    }
+
+    #[test]
+    fn a_new_host_leaves_a_listening_one_running() {
+        let folder = tempfile::tempdir().expect("create host folder");
+        let lock_file = folder.path().join("host.lock");
+        let socket = folder.path().join("host.sock");
+        let _running = lock_host(&lock_file)
+            .expect("lock")
+            .expect("the running Host holds the lock");
+        let _listener = UnixListener::bind(&socket).expect("listen");
+
+        assert!(
+            wait_for_lock(&lock_file, &socket, Duration::from_secs(20))
+                .expect("lock")
+                .is_none()
+        );
     }
 
     #[test]
