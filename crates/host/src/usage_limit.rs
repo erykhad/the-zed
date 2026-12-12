@@ -300,6 +300,7 @@ impl Host {
     }
 
     fn send_continue_message(&self, thread_key: &ThreadKey, agent: &RunningAgent) {
+        self.thread_sent_message(thread_key);
         let prompt = UntypedMessage::new(
             "session/prompt",
             json!({

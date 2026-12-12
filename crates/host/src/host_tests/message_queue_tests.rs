@@ -469,12 +469,12 @@ fn an_agent_exiting_mid_turn_pauses_the_queue_and_nothing_relaunches_it() {
     });
 }
 
-fn prompt_params(session_id: &str, text: &str) -> Value {
+pub(super) fn prompt_params(session_id: &str, text: &str) -> Value {
     json!({"sessionId": session_id, "prompt": [{"type": "text", "text": text}]})
 }
 
 /// What the Host answers a message it queues.
-fn queued_receipt(id: u64) -> Value {
+pub(super) fn queued_receipt(id: u64) -> Value {
     json!({
         "messageId": format!("_zed/queued/{id}"),
         "_meta": {"zed": {"queuedMessageId": id}},

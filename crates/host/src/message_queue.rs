@@ -420,6 +420,7 @@ impl Host {
     }
 
     fn send_queued_prompt(&self, thread_key: ThreadKey, agent: &Arc<RunningAgent>, params: Value) {
+        self.thread_sent_message(&thread_key);
         let response = agent
             .connection
             .send_request(UntypedMessage {

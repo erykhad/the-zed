@@ -27,6 +27,7 @@ mod host_tests;
 mod lifecycle;
 mod message_queue;
 mod notices;
+mod pull_requests;
 mod records;
 mod thread_log;
 mod usage_limit;
@@ -42,6 +43,13 @@ pub use message_queue::{
     SIGNED_IN_METHOD,
 };
 pub use notices::{HostNotice, HostNoticeNotification};
+pub use pull_requests::{
+    LINK_PULL_REQUEST_METHOD, LinkPullRequestRequest, LinkSource, LinkedPullRequest,
+    PullRequestRef, SET_WAKE_ON_FAILED_CHECKS_METHOD, SET_WATCH_METHOD,
+    SetWakeOnFailedChecksRequest, SetWatchRequest, SetWatchResponse, THREAD_GITHUB_METHOD,
+    ThreadFolder, ThreadGitHub, ThreadGitHubRequest, UNLINK_PULL_REQUEST_METHOD,
+    UnlinkPullRequestRequest, Watch, WatchMovedFrom,
+};
 pub use records::{
     ARCHIVE_THREAD_METHOD, ArchiveThreadRequest, RENAME_THREAD_METHOD, RenameThreadRequest,
     ThreadRecordNotification, ThreadRecordResponse,
@@ -67,6 +75,7 @@ use held_prompts::HeldPrompt;
 use lifecycle::{Activity, keeps_host_up};
 use message_queue::AwaitingSignIn;
 use parking_lot::{Mutex, MutexGuard};
+use pull_requests::PullRequests;
 use records::{LogEntry, Records, ThreadRecord};
 use scheduler::{BackgroundExecutor, Instant, Task};
 use serde_json::{Map, Value, json};
@@ -153,6 +162,7 @@ struct Thread {
     prompts: Vec<HeldPrompt>,
     sign_in: AwaitingSignIn,
     usage_limit: UsageLimit,
+    pull_requests: PullRequests,
 }
 
 impl Thread {
@@ -240,9 +250,11 @@ impl Host {
     ) -> anyhow::Result<Self> {
         let (agents, threads) = records.load()?;
         let message_queues = records.load_message_queues()?;
+        let thread_github = records.load_thread_github()?;
         let host = Self::create(executor, launcher, records);
         host.restore(agents, threads);
         host.restore_message_queues(message_queues);
+        host.restore_thread_github(thread_github);
         Ok(host)
     }
 
@@ -614,6 +626,9 @@ impl Host {
                 .handle_record_request(&agent_id, &request, responder)
                 .and_then(|responder| {
                     self.handle_message_queue_request(&agent_id, &request, responder)
+                })
+                .and_then(|responder| {
+                    self.handle_pull_request_request(&agent_id, &request, responder)
                 });
             if let Some(responder) = unhandled {
                 respond(responder, Err(Error::method_not_found()));
@@ -836,6 +851,9 @@ impl Host {
                 session_id,
             });
         let prompt = (method == "session/prompt").then(|| request.params().clone());
+        if let Some(thread_key) = &prompted_thread {
+            self.thread_sent_message(thread_key);
+        }
 
         let prepared = agent
             .connection
