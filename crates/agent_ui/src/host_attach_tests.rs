@@ -769,3 +769,76 @@ async fn newer_host(
         log::info!("newer Host stopped: {error}");
     }
 }
+
+#[gpui::test]
+async fn test_scrolling_up_loads_earlier_pages_of_a_long_host_thread(cx: &mut TestAppContext) {
+    init(cx);
+    let host = TestHost::install(cx);
+    let agent = FakeAgent::launch(&host.launcher, cx).await;
+    let project = test_project(cx).await;
+    let mut window_cx = open_window(&project, cx);
+    let panel = add_agent_panel(&workspace_of(&mut window_cx), &mut window_cx);
+    start_running_thread(&panel, &agent, &mut window_cx).await;
+    agent.send_update(idle(acp::StopReason::EndTurn));
+    for turn in 1..25 {
+        agent.send_update(user_message(&format!("turn-{turn}"), &format!("Q{turn}")));
+        agent.send_update(running());
+        agent.send_update(agent_text(&format!("A{turn}")));
+        agent.send_update(idle(acp::StopReason::EndTurn));
+    }
+    window_cx.run_until_parked();
+    window_cx.update(|window, _| window.remove_window());
+    drop(panel);
+    cx.run_until_parked();
+
+    let mut window_cx = open_window(&project, cx);
+    let panel = add_agent_panel(&workspace_of(&mut window_cx), &mut window_cx);
+    panel.update_in(&mut window_cx, |panel, window, cx| {
+        panel.open_restored_thread_with_server(
+            Rc::new(CustomAgentServer::new(AGENT_ID.into())),
+            SESSION_ID.into(),
+            window,
+            cx,
+        );
+    });
+    window_cx.run_until_parked();
+    let user_messages = |panel: &Entity<AgentPanel>, cx: &mut VisualTestContext| {
+        let thread = shown_thread(panel, cx);
+        transcript(&thread, cx)
+            .into_iter()
+            .filter(|entry| entry.starts_with("user: "))
+            .collect::<Vec<_>>()
+    };
+    let shown = user_messages(&panel, &mut window_cx);
+    assert_eq!(shown.len(), 20);
+    assert_eq!(shown.first().map(String::as_str), Some("user: Q5"));
+
+    conversation(&panel, &mut window_cx).update_in(&mut window_cx, |view, window, cx| {
+        view.load_earlier_host_page(window, cx)
+    });
+    window_cx.run_until_parked();
+    let shown = user_messages(&panel, &mut window_cx);
+    assert_eq!(shown.len(), 25);
+    assert_eq!(shown.first().map(String::as_str), Some("user: Hello"));
+    // Q5 (entry 10), the turn that was at the top, stays in view. The list
+    // stops scrolling where its end reaches the bottom of the window.
+    let top = panel.read_with(&window_cx, |panel, cx| {
+        let view = panel.active_thread_view(cx).unwrap();
+        view.read(cx).list_state.logical_scroll_top().item_ix
+    });
+    assert!((1..=10).contains(&top), "the top entry is {top}");
+    let replay = conversation(&panel, &mut window_cx).read_with(&window_cx, |view, cx| {
+        let host = view.host_connection_state().expect("Host connection");
+        host.read(cx)
+            .thread(&SESSION_ID.into())
+            .and_then(|thread| thread.replay)
+    });
+    assert_eq!(
+        replay,
+        Some(ReplayPage {
+            from_turn: 0,
+            turn_count: 25
+        })
+    );
+    assert_eq!(replay.and_then(|page| page.previous_page_start()), None);
+}

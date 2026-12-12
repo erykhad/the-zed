@@ -572,6 +572,37 @@ pub struct ConversationView {
     _subscriptions: Vec<Subscription>,
 }
 
+/// A Host Thread's replay that starts a page earlier than the one shown.
+#[derive(Clone, Copy)]
+struct EarlierHostPage {
+    from_turn: usize,
+    /// The turn that was at the top, counted from `from_turn`.
+    turn_in_view: usize,
+}
+
+impl EarlierHostPage {
+    fn keep_in_view(&self, view: &Entity<ThreadView>, cx: &mut App) {
+        let item_ix = view
+            .read(cx)
+            .thread
+            .read(cx)
+            .entries()
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matches!(entry, AgentThreadEntry::UserMessage(_)))
+            .nth(self.turn_in_view)
+            .map(|(index, _)| index);
+        if let Some(item_ix) = item_ix {
+            view.update(cx, |view, _| {
+                view.list_state.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.),
+                });
+            });
+        }
+    }
+}
+
 impl ConversationView {
     pub fn has_auth_methods(&self) -> bool {
         self.as_connected().map_or(false, |connected| {
@@ -906,6 +937,7 @@ impl ConversationView {
                 project,
                 initial_content,
                 true,
+                None,
                 window,
                 cx,
             ),
@@ -1026,6 +1058,88 @@ impl ConversationView {
         };
         cx.emit(StateChange);
         cx.notify();
+    }
+
+    /// Scrolling to the top of a Host Thread whose replay started after its
+    /// first turn loads the page before it.
+    fn load_earlier_pages_at_top(
+        &self,
+        host: &Rc<agent_servers::AcpV2Connection>,
+        view: &Entity<ThreadView>,
+        cx: &mut Context<Self>,
+    ) {
+        let session_id = view.read(cx).thread.read(cx).session_id().clone();
+        let has_earlier_page = host.host().is_some_and(|host| {
+            host.read(cx)
+                .thread(&session_id)
+                .and_then(|thread| thread.replay)
+                .is_some_and(|page| page.previous_page_start().is_some())
+        });
+        if !has_earlier_page {
+            return;
+        }
+        let this = cx.weak_entity();
+        view.read(cx)
+            .list_state
+            .set_scroll_handler(move |event, window, cx| {
+                if event.visible_range.start != 0 || !event.is_scrolled {
+                    return;
+                }
+                let this = this.clone();
+                // The handler runs while the list is borrowed, and loading
+                // the page replaces the list.
+                window.defer(cx, move |window, cx| {
+                    this.update(cx, |this, cx| this.load_earlier_host_page(window, cx))
+                        .ok();
+                });
+            });
+    }
+
+    /// Replaces a Host Thread with a replay that starts one page earlier,
+    /// keeping the turn that was at the top in view. `AcpThread` only appends,
+    /// so the earlier page goes into a new one.
+    pub(crate) fn load_earlier_host_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connected) = self.as_connected() else {
+            return;
+        };
+        let Some(host) = host_attach::host_connection(&connected.connection) else {
+            return;
+        };
+        let Some(view) = self.root_thread_view() else {
+            return;
+        };
+        let thread = view.read(cx).thread.read(cx);
+        let session_id = thread.session_id().clone();
+        let work_dirs = thread.work_dirs().cloned();
+        let title = thread.title();
+        let Some(page) = host.host().and_then(|host| {
+            host.read(cx)
+                .thread(&session_id)
+                .and_then(|thread| thread.replay)
+        }) else {
+            return;
+        };
+        let Some(from_turn) = page.previous_page_start() else {
+            return;
+        };
+        let state = Self::initial_state(
+            self.agent.clone(),
+            self.connection_store.clone(),
+            self.connection_key.clone(),
+            Some(session_id),
+            work_dirs,
+            title,
+            self.project.clone(),
+            None,
+            false,
+            Some(EarlierHostPage {
+                from_turn,
+                turn_in_view: page.from_turn - from_turn,
+            }),
+            window,
+            cx,
+        );
+        self.set_server_state(state, cx);
     }
 
     /// The Host keeps the Thread running while nothing is Attached, so a lost
@@ -1193,6 +1307,7 @@ impl ConversationView {
             // Explicit retries, including after a successful login, must reach the agent
             // even if its last reported snapshot still says signed out.
             false,
+            None,
             window,
             cx,
         );
@@ -1217,6 +1332,7 @@ impl ConversationView {
         project: Entity<Project>,
         initial_content: Option<AgentInitialContent>,
         preflight_new_session: bool,
+        earlier_page: Option<EarlierHostPage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ServerState {
@@ -1290,7 +1406,19 @@ impl ConversationView {
             };
             let result = if let Some(session_id) = resume_session_id.clone() {
                 cx.update(|_, cx| {
-                    if let Some(thread) = HostThreads::held_session(&connection, &session_id, cx) {
+                    let host = host_attach::host_connection(&connection);
+                    if let Some((page, host)) = earlier_page.zip(host) {
+                        host.load_session_from_turn(
+                            session_id,
+                            project.clone(),
+                            session_work_dirs,
+                            title,
+                            page.from_turn,
+                            cx,
+                        )
+                    } else if let Some(thread) =
+                        HostThreads::held_session(&connection, &session_id, cx)
+                    {
                         Task::ready(Ok(thread))
                     } else if connection.supports_load_session() {
                         connection.clone().load_session(
@@ -1410,10 +1538,16 @@ impl ConversationView {
                                 .focus(window, cx);
                         }
 
+                        if let Some(page) = earlier_page {
+                            page.keep_in_view(&current, cx);
+                        }
                         this.root_session_id = Some(root_session_id.clone());
                         let request_elicitation_subscription =
                             Self::request_elicitation_subscription(&connection, cx);
                         this.observe_host(&connection, window, cx);
+                        if let Some(host) = host_attach::host_connection(&connection) {
+                            this.load_earlier_pages_at_top(&host, &current, cx);
+                        }
                         this.set_server_state(
                             ServerState::Connected(ConnectedServerState {
                                 connection,
