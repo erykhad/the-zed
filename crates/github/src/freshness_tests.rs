@@ -19,7 +19,9 @@ use util::path;
 use util::path_list::PathList;
 
 use crate::PullRequestStore;
-use crate::linked_pull_request_tests::{create_thread, init_thread_test, linked, open_project};
+use crate::linked_pull_request_tests::{
+    create_thread, focus, init_thread_test, linked, open_project, pull_request_key,
+};
 use crate::pull_request_store_tests::{add_github_repository, describe, start_store};
 use crate::test_support::{FakeGitHubDependencies, FakePullRequest, FakeRequest};
 
@@ -526,4 +528,199 @@ async fn test_timers_pause_while_unfocused_without_a_paired_device(cx: &mut Test
     store.update(cx, |store, cx| store.set_paired_device_connected(false, cx));
     advance(10 * 60, cx);
     assert_eq!(fakes.github.take_requests().len(), 0);
+}
+
+/// The numbers of the pull requests each request read by number, alone or
+/// batched with others.
+fn reads(requests: &[FakeRequest]) -> Vec<Vec<u64>> {
+    requests
+        .iter()
+        .filter_map(|request| {
+            let variables = request.variables.as_ref()?;
+            match request.operation.as_deref()? {
+                "PullRequestByNumber" => Some(vec![variables.get("number")?.as_u64()?]),
+                "BatchedPullRequestsByNumber" => {
+                    let mut numbers = (0..)
+                        .map_while(|index| variables.get(format!("number{index}"))?.as_u64())
+                        .collect::<Vec<_>>();
+                    numbers.sort();
+                    Some(numbers)
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn take_reads(fakes: &FakeGitHubDependencies) -> Vec<Vec<u64>> {
+    reads(&fakes.github.take_requests())
+}
+
+fn set_last_active(thread_id: ThreadId, at: DateTime<Utc>, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+            let mut metadata = store
+                .entry(thread_id)
+                .expect("the Thread should exist")
+                .clone();
+            // Not `interacted_at`: a sent message would move the Thread
+            // Branch to the checked-out branch.
+            metadata.updated_at = at;
+            store.save(metadata, cx);
+        })
+    });
+    cx.run_until_parked();
+}
+
+fn sorted_links(
+    store: &Entity<PullRequestStore>,
+    thread_id: ThreadId,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    let mut links = linked(store, thread_id, cx);
+    links.sort();
+    links
+}
+
+#[gpui::test]
+async fn test_linked_pull_requests_due_together_are_read_in_one_request(cx: &mut TestAppContext) {
+    let fakes = init_thread_test(cx);
+    add_github_repository(&fakes, "octo", "app");
+    add_github_repository(&fakes, "octo", "lib");
+    fakes.github.add_pull_request(
+        "github.com",
+        "octo",
+        "app",
+        FakePullRequest::open(12, "octo", "app", "feature", "app-tip"),
+    );
+    fakes.github.add_pull_request(
+        "github.com",
+        "octo",
+        "lib",
+        FakePullRequest::open(3, "octo", "lib", "fix", "lib-tip"),
+    );
+    let store = start_store(&fakes, cx);
+    let fs = FakeFs::new(cx.executor());
+    add_repository(&fs, PROJECT, "app", "feature", "app-tip", Some(0)).await;
+    add_repository(&fs, OTHER, "lib", "fix", "lib-tip", Some(0)).await;
+    let project = open_project(&fs, &[PROJECT, OTHER], cx).await;
+    let thread = create_thread(&[PROJECT, OTHER], Utc::now(), cx);
+    assert_eq!(
+        sorted_links(&store, thread, cx),
+        vec![
+            "other: octo/lib#3 Open, discovered",
+            "project: octo/app#12 Open, discovered",
+        ]
+    );
+    fakes.github.take_requests();
+
+    focus(&store, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![3, 12]]);
+    advance(2 * 60, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![3, 12]]);
+
+    // With the project closed, only the links themselves are read.
+    cx.update(|_| drop(project));
+    cx.run_until_parked();
+    fakes.github.take_requests();
+    advance(2 * 60, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![3, 12]]);
+}
+
+/// Opens `app` on `feature` with pull request #12, gives it a Thread last
+/// active 49 hours ago, then checks out a branch without a pull request.
+async fn idle_thread_setup(
+    cx: &mut TestAppContext,
+) -> (
+    FakeGitHubDependencies,
+    Entity<PullRequestStore>,
+    Arc<FakeFs>,
+    Entity<Project>,
+    ThreadId,
+) {
+    let fakes = init_thread_test(cx);
+    add_github_repository(&fakes, "octo", "app");
+    fakes.github.add_pull_request(
+        "github.com",
+        "octo",
+        "app",
+        FakePullRequest::open(12, "octo", "app", "feature", "tip"),
+    );
+    let store = start_store(&fakes, cx);
+    let fs = FakeFs::new(cx.executor());
+    add_repository(&fs, PROJECT, "app", "feature", "tip", Some(0)).await;
+    let project = open_project(&fs, &[PROJECT], cx).await;
+    let thread = create_thread(&[PROJECT], Utc::now() - chrono::Duration::hours(49), cx);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#12 Open, discovered"]
+    );
+    set_branch(&fs, PROJECT, "other", "other-tip", None);
+    cx.run_until_parked();
+    fakes.github.take_requests();
+    (fakes, store, fs, project, thread)
+}
+
+#[gpui::test]
+async fn test_pull_request_of_an_idle_thread_is_read_every_twenty_minutes(cx: &mut TestAppContext) {
+    let (fakes, store, _fs, _project, thread) = idle_thread_setup(cx).await;
+
+    advance(2 * 60, cx);
+    assert_eq!(take_reads(&fakes), Vec::<Vec<u64>>::new());
+    advance(18 * 60 - 1, cx);
+    assert_eq!(take_reads(&fakes), Vec::<Vec<u64>>::new());
+    advance(1, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![12]]);
+
+    focus(&store, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![12]]);
+
+    // Working in the Thread again brings back the 2-minute poll.
+    set_last_active(thread, Utc::now(), cx);
+    assert_eq!(take_reads(&fakes), Vec::<Vec<u64>>::new());
+    advance(2 * 60, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![12]]);
+    advance(2 * 60, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![12]]);
+}
+
+#[gpui::test]
+async fn test_idle_thread_link_without_its_repository_is_read_every_twenty_minutes(
+    cx: &mut TestAppContext,
+) {
+    let (fakes, _store, _fs, project, thread) = idle_thread_setup(cx).await;
+
+    cx.update(|_| drop(project));
+    cx.run_until_parked();
+    assert_eq!(take_reads(&fakes), vec![vec![12]]);
+    advance(2 * 60, cx);
+    assert_eq!(take_reads(&fakes), Vec::<Vec<u64>>::new());
+    advance(18 * 60, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![12]]);
+
+    set_last_active(thread, Utc::now(), cx);
+    advance(2 * 60, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![12]]);
+}
+
+#[gpui::test]
+async fn test_pull_request_open_in_a_tab_keeps_its_two_minute_poll(cx: &mut TestAppContext) {
+    let (fakes, store, _fs, _project, _thread) = idle_thread_setup(cx).await;
+
+    let view = cx.new(|_| ());
+    store.update(cx, |store, cx| {
+        store.view_pull_request(pull_request_key("app", 12), &view, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(take_reads(&fakes), vec![vec![12]]);
+    advance(2 * 60, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![12]]);
+    advance(2 * 60, cx);
+    assert_eq!(take_reads(&fakes), vec![vec![12]]);
+
+    // Closing the tab leaves the idle Thread's 20-minute poll.
+    cx.update(|_| drop(view));
+    cx.run_until_parked();
+    advance(2 * 60, cx);
+    assert_eq!(take_reads(&fakes), Vec::<Vec<u64>>::new());
 }

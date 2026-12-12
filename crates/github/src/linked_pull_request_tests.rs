@@ -241,15 +241,22 @@ fn thread_branch(
     })
 }
 
-/// The pull request numbers read by number, in order.
+/// The pull request numbers read by number, in order, alone or batched.
 fn pull_requests_read(fakes: &FakeGitHubDependencies) -> Vec<u64> {
     fakes
         .github
         .requests()
         .iter()
-        .filter_map(|request| {
-            let variables = request.variables.as_ref()?;
-            variables.get("number")?.as_u64()
+        .flat_map(|request| {
+            let Some(variables) = request.variables.as_ref() else {
+                return Vec::new();
+            };
+            match variables.get("number").and_then(|number| number.as_u64()) {
+                Some(number) => vec![number],
+                None => (0..)
+                    .map_while(|index| variables.get(format!("number{index}"))?.as_u64())
+                    .collect(),
+            }
         })
         .collect()
 }

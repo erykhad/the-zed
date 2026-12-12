@@ -793,6 +793,36 @@ async fn handle_request(
             );
             return json_response(200, response);
         }
+        if query.contains("query BatchedPullRequestsByNumber(") {
+            let variables = variables.unwrap_or_default();
+            let mut data = serde_json::Map::new();
+            let mut errors = Vec::new();
+            let mut index = 0;
+            while let Some(owner) = variables
+                .get(format!("owner{index}"))
+                .and_then(Value::as_str)
+            {
+                let name = variables
+                    .get(format!("name{index}"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let number = variables
+                    .get(format!("number{index}"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default();
+                let mut response = pull_request_by_number(&state, &host, owner, name, number);
+                data.insert(format!("p{index}"), response["data"]["repository"].take());
+                if let Some(Value::Array(response_errors)) = response.get_mut("errors") {
+                    errors.append(response_errors);
+                }
+                index += 1;
+            }
+            let mut response = json!({ "data": data });
+            if !errors.is_empty() {
+                response["errors"] = Value::Array(errors);
+            }
+            return json_response(200, response);
+        }
         if query.contains("query RepositoryWithParent(") {
             let variables = variables.unwrap_or_default();
             let variable = |name: &str| {

@@ -112,7 +112,12 @@ pub(crate) async fn open_project(
 fn pull_request_reads(requests: Vec<FakeRequest>) -> Vec<FakeRequest> {
     requests
         .into_iter()
-        .filter(|request| request.operation.as_deref() == Some("PullRequestByNumber"))
+        .filter(|request| {
+            matches!(
+                request.operation.as_deref(),
+                Some("PullRequestByNumber" | "BatchedPullRequestsByNumber")
+            )
+        })
         .collect()
 }
 

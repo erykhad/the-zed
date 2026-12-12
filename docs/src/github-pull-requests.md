@@ -242,12 +242,15 @@ Zed looks a branch up again:
 - right after you push from Zed
 - when it notices a push: the branch has an upstream, no commits left to push, and a different commit or upstream than the last time it had nothing to push. Zed looks it up right away and again after 10 seconds, 30 seconds and 2 minutes, and stops as soon as an open pull request appears. This catches pushes from a terminal or by an agent. A `git pull` looks the same and costs one extra lookup. The state Zed sees when it starts or when a Thread is created doesn't count as a push.
 - when an agent's turn ends, for the Thread's branches that have nothing left to push
-- every 2 minutes while the pull request is open
+- every 2 minutes while the pull request is open and the branch is checked out, a Thread on it was active in the last 48 hours, or the pull request is [watched](#watch-a-pull-request)
+- every 20 minutes while the pull request is open but none of that applies, such as for a Thread you haven't touched in days
 - every 10 minutes for a branch that is on GitHub and has no open pull request, while a Thread on that branch was active in the last 24 hours
+
+A Thread counts as active when it last changed or you last sent it a message. Sending a message to an idle Thread, or its agent working again, brings back the 2-minute timer. A pull request open in a tab is read every 2 minutes while the tab is open, and the Linked Pull Requests of archived Threads aren't read at all.
 
 In a remote project, Zed notices pushes when the remote machine reports the new branch state. If it doesn't, the end of the agent's turn still finds the pull request.
 
-To keep requests down, Zed looks each branch up only once at a time, and looks up branches that are due together in one request. While no Zed window is focused and no [Paired Device](./ai/paired-devices.md) is connected, the 2- and 10-minute timers pause, except for [watched](#watch-a-pull-request) pull requests. A lookup that came due in the meantime runs when you come back.
+To keep requests down, Zed looks each branch up only once at a time, looks up branches that are due together in one request, and reads pull requests it follows by number (Linked Pull Requests, tabs and Watches) that are due together in one request too. While no Zed window is focused and no [Paired Device](./ai/paired-devices.md) is connected, the 2-, 10- and 20-minute timers pause, except for [watched](#watch-a-pull-request) pull requests. A lookup that came due in the meantime runs when you come back.
 
 When GitHub reports that the rate limit was reached, Zed waits until GitHub allows requests again.
 

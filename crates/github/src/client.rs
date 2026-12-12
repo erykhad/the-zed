@@ -112,18 +112,78 @@ struct ClientState {
     viewer_logins: HashMap<(SharedString, String), SharedString>,
     /// Logs of finished jobs don't change, so each is read once.
     job_logs: HashMap<ActionsJob, CheckLog>,
-    batch: SearchBatch,
+    searches: Batch<QueuedSearch>,
+    reads: Batch<QueuedRead>,
 }
 
-/// Branch searches waiting to go out together in one GraphQL request.
-#[derive(Default)]
-struct SearchBatch {
-    /// Lookups that may still search, so the batch waits for them.
+/// Requests waiting to go out together in one GraphQL request.
+struct Batch<T> {
+    /// Lookups that may still add requests, so the batch waits for them.
     preparing: usize,
-    queued: Vec<QueuedSearch>,
+    queued: Vec<T>,
     /// Sends the batch anyway after `MAX_BATCH_WAIT`, so one slow lookup
     /// doesn't hold the others back.
     deadline: Option<Task<()>>,
+}
+
+impl<T> Default for Batch<T> {
+    fn default() -> Self {
+        Self {
+            preparing: 0,
+            queued: Vec::new(),
+            deadline: None,
+        }
+    }
+}
+
+enum BatchReadiness {
+    Empty,
+    Waiting,
+    NeedsDeadline,
+    Ready,
+}
+
+impl<T> Batch<T> {
+    fn readiness(&mut self) -> BatchReadiness {
+        if self.queued.is_empty() {
+            self.deadline = None;
+            BatchReadiness::Empty
+        } else if self.preparing == 0 {
+            BatchReadiness::Ready
+        } else if self.deadline.is_none() {
+            BatchReadiness::NeedsDeadline
+        } else {
+            BatchReadiness::Waiting
+        }
+    }
+
+    fn take(&mut self) -> Vec<T> {
+        self.deadline = None;
+        std::mem::take(&mut self.queued)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BatchKind {
+    Searches,
+    Reads,
+}
+
+impl ClientState {
+    fn readiness(&mut self, kind: BatchKind) -> BatchReadiness {
+        match kind {
+            BatchKind::Searches => self.searches.readiness(),
+            BatchKind::Reads => self.reads.readiness(),
+        }
+    }
+
+    fn ticket_finished(&mut self, kind: BatchKind) {
+        let preparing = match kind {
+            BatchKind::Searches => &mut self.searches.preparing,
+            BatchKind::Reads => &mut self.reads.preparing,
+        };
+        *preparing = preparing.saturating_sub(1);
+    }
 }
 
 struct QueuedSearch {
@@ -133,13 +193,60 @@ struct QueuedSearch {
     respond: oneshot::Sender<Result<BranchSearch>>,
 }
 
-/// A lookup that may search for a branch. Lookups that start together send
-/// their searches in one request: the batch goes out once every ticket has
-/// either searched or been dropped.
-pub(crate) struct SearchTicket {
+struct QueuedRead {
+    key: PullRequestKey,
+    token: String,
+    respond: oneshot::Sender<Result<Option<PullRequest>>>,
+}
+
+/// A lookup that may add requests to a batch. The batch goes out once every
+/// ticket has either added its requests or been dropped.
+struct Ticket {
     client: Arc<Client>,
+    kind: BatchKind,
     done: bool,
 }
+
+impl Ticket {
+    fn new(client: &Arc<Client>, kind: BatchKind) -> Self {
+        {
+            let mut state = client.state.lock();
+            match kind {
+                BatchKind::Searches => state.searches.preparing += 1,
+                BatchKind::Reads => state.reads.preparing += 1,
+            }
+        }
+        Self {
+            client: client.clone(),
+            kind,
+            done: false,
+        }
+    }
+
+    fn queue(&mut self, queue: impl FnOnce(&mut ClientState)) {
+        {
+            let mut state = self.client.state.lock();
+            state.ticket_finished(self.kind);
+            queue(&mut state);
+        }
+        self.done = true;
+        self.client.send_batch_when_ready(self.kind);
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        self.client.state.lock().ticket_finished(self.kind);
+        self.client.send_batch_when_ready(self.kind);
+    }
+}
+
+/// A lookup that may search for a branch. Lookups that start together send
+/// their searches in one request.
+pub(crate) struct SearchTicket(Ticket);
 
 impl SearchTicket {
     /// Searches the repository, and its fork parent, for pull requests from
@@ -151,34 +258,54 @@ impl SearchTicket {
         token: &str,
     ) -> Result<BranchSearch> {
         let (respond, response) = oneshot::channel();
-        {
-            let mut state = self.client.state.lock();
-            state.batch.preparing = state.batch.preparing.saturating_sub(1);
-            state.batch.queued.push(QueuedSearch {
+        self.0.queue(|state| {
+            state.searches.queued.push(QueuedSearch {
                 repository: repository.clone(),
                 head: head.clone(),
                 token: token.to_string(),
                 respond,
-            });
-        }
-        self.done = true;
-        self.client.send_batch_when_ready();
+            })
+        });
         response
             .await
             .map_err(|_| anyhow!("the branch search was cancelled"))?
     }
 }
 
-impl Drop for SearchTicket {
-    fn drop(&mut self) {
-        if self.done {
-            return;
+/// A lookup that may read pull requests by number. Lookups that start
+/// together, such as polls that are due at the same time, send their reads in
+/// one request.
+pub(crate) struct ReadTicket(Ticket);
+
+impl ReadTicket {
+    /// Reads each pull request by number with its token. A result is `None`
+    /// when GitHub has no such pull request, or the repository isn't visible
+    /// with that token.
+    pub async fn read(
+        mut self,
+        reads: Vec<(PullRequestKey, String)>,
+    ) -> Vec<(PullRequestKey, Result<Option<PullRequest>>)> {
+        let mut responses = Vec::with_capacity(reads.len());
+        self.0.queue(|state| {
+            for (key, token) in reads {
+                let (respond, response) = oneshot::channel();
+                responses.push((key.clone(), response));
+                state.reads.queued.push(QueuedRead {
+                    key,
+                    token,
+                    respond,
+                });
+            }
+        });
+        let mut results = Vec::with_capacity(responses.len());
+        for (key, response) in responses {
+            let result = response
+                .await
+                .map_err(|_| anyhow!("the pull request read was cancelled"))
+                .and_then(|result| result);
+            results.push((key, result));
         }
-        {
-            let mut state = self.client.state.lock();
-            state.batch.preparing = state.batch.preparing.saturating_sub(1);
-        }
-        self.client.send_batch_when_ready();
+        results
     }
 }
 
@@ -335,61 +462,66 @@ impl Client {
     /// Registers a lookup that may search for a branch soon. Searches of
     /// lookups that start together go out in one request.
     pub fn search_ticket(self: &Arc<Self>) -> SearchTicket {
-        self.state.lock().batch.preparing += 1;
-        SearchTicket {
-            client: self.clone(),
-            done: false,
-        }
+        SearchTicket(Ticket::new(self, BatchKind::Searches))
     }
 
-    fn send_batch_when_ready(self: &Arc<Self>) {
+    /// Registers a lookup that may read pull requests by number soon. Reads
+    /// of lookups that start together go out in one request.
+    pub fn read_ticket(self: &Arc<Self>) -> ReadTicket {
+        ReadTicket(Ticket::new(self, BatchKind::Reads))
+    }
+
+    fn send_batch_when_ready(self: &Arc<Self>, kind: BatchKind) {
         let mut state = self.state.lock();
-        let batch = &mut state.batch;
-        if batch.queued.is_empty() {
-            batch.deadline = None;
-            return;
-        }
-        if batch.preparing > 0 {
-            if batch.deadline.is_none() {
+        match state.readiness(kind) {
+            BatchReadiness::Empty | BatchReadiness::Waiting => {}
+            BatchReadiness::NeedsDeadline => {
                 let client = Arc::downgrade(self);
                 let executor = self.executor.clone();
-                batch.deadline = Some(self.executor.spawn(async move {
+                let deadline = Some(self.executor.spawn(async move {
                     executor.timer(MAX_BATCH_WAIT).await;
                     if let Some(client) = client.upgrade() {
-                        client.send_batch();
+                        client.send_batch(kind);
                     }
                 }));
+                match kind {
+                    BatchKind::Searches => state.searches.deadline = deadline,
+                    BatchKind::Reads => state.reads.deadline = deadline,
+                }
             }
-            return;
+            BatchReadiness::Ready => {
+                drop(state);
+                self.send_batch(kind);
+            }
         }
-        drop(state);
-        self.send_batch();
     }
 
-    fn send_batch(self: &Arc<Self>) {
-        let queued = {
-            let mut state = self.state.lock();
-            state.batch.deadline = None;
-            std::mem::take(&mut state.batch.queued)
-        };
-        let mut groups = Vec::<Vec<QueuedSearch>>::new();
-        for search in queued {
-            match groups.iter_mut().find(|group| {
-                group.len() < MAX_BATCH_SIZE
-                    && group.first().is_some_and(|first| {
-                        first.repository.host == search.repository.host
-                            && first.token == search.token
-                    })
-            }) {
-                Some(group) => group.push(search),
-                None => groups.push(vec![search]),
+    fn send_batch(self: &Arc<Self>, kind: BatchKind) {
+        match kind {
+            BatchKind::Searches => {
+                let queued = self.state.lock().searches.take();
+                let groups = group_by_host_and_token(queued, |search| {
+                    (&search.repository.host, &search.token)
+                });
+                for group in groups {
+                    let client = self.clone();
+                    self.executor
+                        .spawn(async move { client.search_branches(group).await })
+                        .detach();
+                }
             }
-        }
-        for group in groups {
-            let client = self.clone();
-            self.executor
-                .spawn(async move { client.search_branches(group).await })
-                .detach();
+            BatchKind::Reads => {
+                let queued = self.state.lock().reads.take();
+                let groups = group_by_host_and_token(queued, |read| {
+                    (&read.key.repository.host, &read.token)
+                });
+                for group in groups {
+                    let client = self.clone();
+                    self.executor
+                        .spawn(async move { client.read_pull_requests(group).await })
+                        .detach();
+                }
+            }
         }
     }
 
@@ -441,6 +573,55 @@ impl Client {
         }
     }
 
+    async fn read_pull_requests(&self, mut reads: Vec<QueuedRead>) {
+        if reads.len() == 1
+            && let Some(read) = reads.pop()
+        {
+            let result = self.pull_request(&read.key, &read.token).await;
+            read.respond.send(result).ok();
+            return;
+        }
+        let Some(first) = reads.first() else {
+            return;
+        };
+        let host = first.key.repository.host.clone();
+        let token = first.token.clone();
+        let mut variables = serde_json::Map::new();
+        for (index, read) in reads.iter().enumerate() {
+            variables.insert(format!("owner{index}"), json!(read.key.repository.owner));
+            variables.insert(format!("name{index}"), json!(read.key.repository.name));
+            variables.insert(format!("number{index}"), json!(read.key.number));
+        }
+        let result = self
+            .graphql::<HashMap<String, Option<PullRequestRepositoryNode>>>(
+                &host,
+                &token,
+                &batched_pull_requests_by_number_query(reads.len()),
+                serde_json::Value::Object(variables),
+            )
+            .await;
+        match result {
+            Ok(mut data) => {
+                for (index, read) in reads.into_iter().enumerate() {
+                    let node = data
+                        .remove(&format!("p{index}"))
+                        .flatten()
+                        .and_then(|repository| repository.pull_request);
+                    let result = self
+                        .pull_request_from(node, &read.key.repository, &read.token)
+                        .await;
+                    read.respond.send(result).ok();
+                }
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                for read in reads {
+                    read.respond.send(Err(anyhow!(message.clone()))).ok();
+                }
+            }
+        }
+    }
+
     async fn search_branch(
         &self,
         repository: &GitHubRepository,
@@ -482,13 +663,22 @@ impl Client {
                 }),
             )
             .await?;
-        let Some(node) = data
+        let node = data
             .repository
-            .and_then(|repository| repository.pull_request)
-        else {
+            .and_then(|repository| repository.pull_request);
+        self.pull_request_from(node, &key.repository, token).await
+    }
+
+    async fn pull_request_from(
+        &self,
+        node: Option<PullRequestNode>,
+        repository: &GitHubRepository,
+        token: &str,
+    ) -> Result<Option<PullRequest>> {
+        let Some(node) = node else {
             return Ok(None);
         };
-        let (mut pull_request, next_page) = node.into_pull_request(&key.repository);
+        let (mut pull_request, next_page) = node.into_pull_request(repository);
         self.count_remaining_review_conversations(&mut pull_request, next_page, token)
             .await?;
         Ok(Some(pull_request))
@@ -1345,6 +1535,48 @@ fn batched_branch_pull_requests_query(count: usize) -> String {
         .collect::<String>();
     format!(
         "query BatchedBranchPullRequests({parameters}) {{\n{selections}}}\n{PULL_REQUEST_FIELDS_FRAGMENT}"
+    )
+}
+
+/// Splits requests into groups that can share a GraphQL request: the same
+/// host and token, at most `MAX_BATCH_SIZE` each.
+fn group_by_host_and_token<T>(
+    queued: Vec<T>,
+    host_and_token: impl Fn(&T) -> (&SharedString, &String),
+) -> Vec<Vec<T>> {
+    let mut groups = Vec::<Vec<T>>::new();
+    for request in queued {
+        match groups.iter_mut().find(|group| {
+            group.len() < MAX_BATCH_SIZE
+                && group
+                    .first()
+                    .is_some_and(|first| host_and_token(first) == host_and_token(&request))
+        }) {
+            Some(group) => group.push(request),
+            None => groups.push(vec![request]),
+        }
+    }
+    groups
+}
+
+/// Reads `count` pull requests by number, aliased `p0`, `p1`, and so on.
+fn batched_pull_requests_by_number_query(count: usize) -> String {
+    let parameters = (0..count)
+        .map(|index| format!("$owner{index}: String!, $name{index}: String!, $number{index}: Int!"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let selections = (0..count)
+        .map(|index| {
+            format!(
+                "  p{index}: repository(owner: $owner{index}, name: $name{index}) {{
+    pullRequest(number: $number{index}) {{ ...PullRequestFields }}
+  }}
+"
+            )
+        })
+        .collect::<String>();
+    format!(
+        "query BatchedPullRequestsByNumber({parameters}) {{\n{selections}}}\n{PULL_REQUEST_FIELDS_FRAGMENT}"
     )
 }
 

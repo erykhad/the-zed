@@ -3,7 +3,7 @@
 //! Review Conversations, and, if asked, when checks fail.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acp_thread::{AcpThread, ThreadStatus};
 use agent_client_protocol::v2::schema as acp_v2;
@@ -45,6 +45,7 @@ pub(super) struct Watch {
     failed_polls: u32,
     poll: Option<Task<()>>,
     timer: Option<Task<()>>,
+    timer_deadline: Option<Instant>,
     pending: Option<PendingWake>,
     delivery: Option<Task<()>>,
 }
@@ -64,6 +65,7 @@ impl Watch {
             failed_polls: 0,
             poll: None,
             timer: None,
+            timer_deadline: None,
             pending: None,
             delivery: None,
         }
@@ -395,6 +397,7 @@ impl PullRequestStore {
         watch.record.stop_reason = Some(reason);
         watch.poll = None;
         watch.timer = None;
+        watch.timer_deadline = None;
         watch.pending = None;
         watch.delivery = None;
         self.db_writes
@@ -468,18 +471,33 @@ impl PullRequestStore {
         let Some(watch) = self.watches.get_mut(key).filter(|watch| watch.is_active()) else {
             return;
         };
-        let key = key.clone();
         // Unlike other polls, a Watch keeps polling while Zed isn't focused.
+        watch.timer_deadline = Some(cx.background_executor().now() + WATCH_POLL_INTERVAL);
         watch.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WATCH_POLL_INTERVAL).await;
-            this.update(cx, |this, cx| {
-                if let Some(watch) = this.watches.get_mut(&key) {
-                    watch.timer = None;
-                }
-                this.poll_watch(key, cx);
-            })
-            .ok();
+            this.update(cx, |this, cx| this.timers_fired(cx)).ok();
         }));
+    }
+
+    /// Polls the Watches whose timers are due by `until`.
+    pub(super) fn poll_due_watches(&mut self, until: Instant, cx: &mut Context<Self>) {
+        let keys = self
+            .watches
+            .iter()
+            .filter(|(_, watch)| {
+                watch
+                    .timer_deadline
+                    .is_some_and(|deadline| deadline <= until)
+            })
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in keys {
+            if let Some(watch) = self.watches.get_mut(&key) {
+                watch.timer = None;
+                watch.timer_deadline = None;
+            }
+            self.poll_watch(key, cx);
+        }
     }
 
     fn poll_watch(&mut self, key: PullRequestKey, cx: &mut Context<Self>) {
@@ -494,6 +512,8 @@ impl PullRequestStore {
         }
         let client = self.client.clone();
         let read_checks = watch.record.wake_on_failed_checks;
+        // Taken now, so Watches due together read their pull requests together.
+        let read_ticket = self.client.read_ticket();
         watch.poll = Some(cx.spawn(async move |this, cx| {
             let outcome = async {
                 let host = key.repository.host.clone();
@@ -501,10 +521,12 @@ impl PullRequestStore {
                     .token(&host, cx)
                     .await
                     .with_context(|| format!("no GitHub token for {host}"))?;
-                let pull_request = client
-                    .pull_request(&key, &token)
-                    .await?
-                    .context("the pull request isn't visible")?;
+                let (_, pull_request) = read_ticket
+                    .read(vec![(key.clone(), token.clone())])
+                    .await
+                    .pop()
+                    .context("the pull request wasn't read")?;
+                let pull_request = pull_request?.context("the pull request isn't visible")?;
                 if !pull_request.state.is_open() {
                     return Ok(PollOutcome::Finished(pull_request.state));
                 }

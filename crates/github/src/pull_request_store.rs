@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::checks::{FixChecks, PullRequestChecks, fix_checks_message};
-use crate::client::{Client, SearchTicket};
+use crate::client::{Client, ReadTicket, SearchTicket};
 use crate::hand_off::{
     HandOff, HandOffSubject, HandOffThread, WriteDescription, sort_hand_off_threads,
     write_description_message,
@@ -55,6 +55,13 @@ const OPEN_PULL_REQUEST_REFRESH_INTERVAL: Duration = Duration::from_secs(2 * 60)
 /// the last `RECENT_THREAD_ACTIVITY`.
 const RECENT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const RECENT_THREAD_ACTIVITY: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+/// For an open pull request whose Threads weren't active in the last
+/// `ACTIVE_THREAD_ACTIVITY`, unless it is checked out, watched or open in a tab.
+const IDLE_PULL_REQUEST_REFRESH_INTERVAL: Duration = Duration::from_secs(20 * 60);
+const ACTIVE_THREAD_ACTIVITY: chrono::TimeDelta = chrono::TimeDelta::hours(48);
+/// Timers due within this of one that fires run with it, so their reads go
+/// out in one request.
+const DUE_TOGETHER: Duration = Duration::from_secs(10);
 /// Lookups after a detected push, counted from the push, until an open pull
 /// request appears.
 const PUSH_FOLLOW_UPS: [Duration; 3] = [
@@ -181,6 +188,9 @@ struct BranchLookup {
     /// Whether the running refresh was started by a push.
     refresh_is_push: bool,
     timer: Option<Task<()>>,
+    timer_interval: Option<Duration>,
+    /// When the timer fires, until it fired.
+    timer_deadline: Option<Instant>,
     /// The timer fired while timers were paused.
     timer_due: bool,
     /// The last state seen with nothing left to push, or `None` when the
@@ -206,6 +216,9 @@ struct LinkLookup {
     checks: Option<PullRequestChecks>,
     refresh: Option<Task<()>>,
     timer: Option<Task<()>>,
+    timer_interval: Option<Duration>,
+    /// When the timer fires, until it fired.
+    timer_deadline: Option<Instant>,
     timer_due: bool,
 }
 
@@ -1159,6 +1172,45 @@ impl PullRequestStore {
         }
     }
 
+    /// Runs every timer due now or within `DUE_TOGETHER`, so polls that
+    /// come due at about the same time read in one request.
+    fn timers_fired(&mut self, cx: &mut Context<Self>) {
+        let until = cx.background_executor().now() + DUE_TOGETHER;
+        let branch_keys = self
+            .branch_lookups
+            .iter_mut()
+            .filter(|(_, lookup)| {
+                lookup
+                    .timer_deadline
+                    .is_some_and(|deadline| deadline <= until)
+            })
+            .map(|(key, lookup)| {
+                lookup.timer_deadline = None;
+                key.clone()
+            })
+            .collect::<Vec<_>>();
+        let link_keys = self
+            .link_lookups
+            .iter_mut()
+            .filter(|(_, lookup)| {
+                lookup
+                    .timer_deadline
+                    .is_some_and(|deadline| deadline <= until)
+            })
+            .map(|(key, lookup)| {
+                lookup.timer_deadline = None;
+                key.clone()
+            })
+            .collect::<Vec<_>>();
+        for key in branch_keys {
+            self.branch_timer_fired(key, cx);
+        }
+        for key in link_keys {
+            self.link_timer_fired(key, cx);
+        }
+        self.poll_due_watches(until, cx);
+    }
+
     fn branch_timer_fired(&mut self, key: LookupKey, cx: &mut Context<Self>) {
         let shows_watched_pull_request = self.branch_lookups.get(&key).is_some_and(|lookup| {
             lookup
@@ -1283,9 +1335,15 @@ impl PullRequestStore {
         }
     }
 
-    /// Whether an unarchived Thread on the branch was active recently.
-    fn has_recent_thread(&self, key: &LookupKey, cx: &App) -> bool {
-        let since = Utc::now() - RECENT_THREAD_ACTIVITY;
+    /// Whether an unarchived Thread with a folder looked up by `lookup` was
+    /// active within `activity`, by `max(updated_at, interacted_at)`.
+    fn has_recent_thread(
+        &self,
+        lookup: &FolderLookup,
+        activity: chrono::TimeDelta,
+        cx: &App,
+    ) -> bool {
+        let since = Utc::now() - activity;
         self.threads.values().any(|thread| {
             !thread.metadata.archived
                 && thread.metadata.updated_at.max(
@@ -1294,10 +1352,10 @@ impl PullRequestStore {
                         .interacted_at
                         .unwrap_or(thread.metadata.updated_at),
                 ) >= since
-                && thread.folders.iter().any(|folder| {
-                    self.folder_lookup(&thread.metadata, folder, cx)
-                        == FolderLookup::Branch(key.clone())
-                })
+                && thread
+                    .folders
+                    .iter()
+                    .any(|folder| self.folder_lookup(&thread.metadata, folder, cx) == *lookup)
         })
     }
 
@@ -2183,6 +2241,8 @@ impl PullRequestStore {
                             refresh: None,
                             refresh_is_push: false,
                             timer: None,
+                            timer_interval: None,
+                            timer_deadline: None,
                             timer_due: false,
                             pushed,
                             follow_ups: None,
@@ -2234,6 +2294,7 @@ impl PullRequestStore {
         if self.link_open_pull_requests(cx) {
             changed = true;
         }
+        self.reschedule_timers(cx);
         if changed {
             cx.notify();
         }
@@ -2525,7 +2586,6 @@ impl PullRequestStore {
         }
         if changed {
             self.sync_lookups(cx);
-            self.start_missing_timers(cx);
             cx.notify();
         }
         self.sync_watches(cx);
@@ -2562,20 +2622,31 @@ impl PullRequestStore {
         if reason == RefreshReason::Requested && lookup.refresh.is_some() {
             return;
         }
-        // Taken now, so lookups started together search together.
-        let ticket = self.client.search_ticket();
+        // Taken now, so lookups started together read and search together.
+        let read_ticket = self.client.read_ticket();
+        let search_ticket = self.client.search_ticket();
         lookup.refresh_is_push = reason == RefreshReason::Pushed;
         lookup.refresh = Some(cx.spawn({
             let key = key.clone();
             async move |this, cx| {
-                Self::refresh(this.clone(), key.clone(), reason, ticket, cx)
-                    .await
-                    .log_err();
-                this.update(cx, |this, _| {
+                Self::refresh(
+                    this.clone(),
+                    key.clone(),
+                    reason,
+                    read_ticket,
+                    search_ticket,
+                    cx,
+                )
+                .await
+                .log_err();
+                this.update(cx, |this, cx| {
                     if let Some(lookup) = this.branch_lookups.get_mut(&key) {
                         lookup.refresh = None;
                         lookup.refresh_is_push = false;
                     }
+                    // A refresh that found nothing new doesn't restart the
+                    // timer, though what it is due for may have changed.
+                    this.reschedule_branch_timer(&key, cx);
                 })
                 .ok();
             }
@@ -2586,7 +2657,8 @@ impl PullRequestStore {
         this: WeakEntity<Self>,
         key: LookupKey,
         reason: RefreshReason,
-        ticket: SearchTicket,
+        read_ticket: ReadTicket,
+        search_ticket: SearchTicket,
         cx: &mut AsyncApp,
     ) -> Result<()> {
         let Some(input) = this.read_with(cx, |this, cx| {
@@ -2679,7 +2751,7 @@ impl PullRequestStore {
         }
 
         let read_links = links.keys().cloned().collect::<HashSet<_>>();
-        let link_checks = check_links(&client, links, branch.tip.as_ref(), cx).await;
+        let link_checks = check_links(&client, read_ticket, links, branch.tip.as_ref(), cx).await;
         this.update(cx, |this, _| {
             if let Some(lookup) = this.branch_lookups.get_mut(&key) {
                 lookup.checked_links.extend(read_links);
@@ -2709,7 +2781,7 @@ impl PullRequestStore {
             );
         };
 
-        let status = match find_branch_pull_request(&client, ticket, &target, &token).await {
+        let status = match find_branch_pull_request(&client, search_ticket, &target, &token).await {
             Ok(Some(pull_request)) => BranchPullRequest::PullRequest(pull_request),
             Ok(None) => BranchPullRequest::NoPullRequest,
             Err(error) => {
@@ -2871,15 +2943,75 @@ impl PullRequestStore {
             .chain(lookup.links.values())
             .any(|pull_request| pull_request.state.is_open());
         if is_open {
-            return Some(OPEN_PULL_REQUEST_REFRESH_INTERVAL);
+            return Some(if self.polls_open_pull_request_often(key, cx) {
+                OPEN_PULL_REQUEST_REFRESH_INTERVAL
+            } else {
+                IDLE_PULL_REQUEST_REFRESH_INTERVAL
+            });
         }
         let on_github = lookup.target.is_some() && lookup.branch.upstream_ref.is_some();
         let no_open_pull_request = matches!(
             lookup.status,
             BranchPullRequest::NoPullRequest | BranchPullRequest::PullRequest(_)
         );
-        (on_github && no_open_pull_request && self.has_recent_thread(key, cx))
-            .then_some(RECENT_BRANCH_REFRESH_INTERVAL)
+        (on_github
+            && no_open_pull_request
+            && self.has_recent_thread(
+                &FolderLookup::Branch(key.clone()),
+                RECENT_THREAD_ACTIVITY,
+                cx,
+            ))
+        .then_some(RECENT_BRANCH_REFRESH_INTERVAL)
+    }
+
+    /// Whether the branch's open pull requests are read every 2 minutes:
+    /// while the branch is checked out with an open pull request, one of
+    /// them is watched, or a Thread on the branch was active lately.
+    fn polls_open_pull_request_often(&self, key: &LookupKey, cx: &App) -> bool {
+        let Some(lookup) = self.branch_lookups.get(key) else {
+            return false;
+        };
+        let checked_out = self
+            .repositories
+            .get(&key.repository_id)
+            .is_some_and(|tracked| tracked.checked_out.as_ref() == Some(&key.branch));
+        let shows_open_pull_request = lookup
+            .status
+            .pull_request()
+            .is_some_and(|pull_request| pull_request.state.is_open());
+        (checked_out && shows_open_pull_request)
+            || lookup
+                .status
+                .pull_request()
+                .into_iter()
+                .chain(lookup.links.values())
+                .any(|pull_request| self.watches_pull_request(&pull_request.key))
+            || self.has_recent_thread(
+                &FolderLookup::Branch(key.clone()),
+                ACTIVE_THREAD_ACTIVITY,
+                cx,
+            )
+    }
+
+    /// How long until a pull request followed by number is read again,
+    /// without a trigger.
+    fn link_timer_interval(&self, key: &PullRequestKey, cx: &App) -> Option<Duration> {
+        let lookup = self.link_lookups.get(key)?;
+        let is_open = lookup
+            .pull_request
+            .as_ref()
+            .is_some_and(|pull_request| pull_request.state.is_open());
+        if !is_open {
+            return None;
+        }
+        let often = self.viewers.contains_key(key)
+            || self.watches_pull_request(key)
+            || self.has_recent_thread(&FolderLookup::Link(key.clone()), ACTIVE_THREAD_ACTIVITY, cx);
+        Some(if often {
+            OPEN_PULL_REQUEST_REFRESH_INTERVAL
+        } else {
+            IDLE_PULL_REQUEST_REFRESH_INTERVAL
+        })
     }
 
     fn start_branch_timer(
@@ -2892,30 +3024,79 @@ impl PullRequestStore {
             return;
         };
         lookup.timer_due = false;
+        lookup.timer_interval = interval;
+        lookup.timer_deadline = interval.map(|interval| cx.background_executor().now() + interval);
         lookup.timer = interval.map(|interval| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(interval).await;
-                this.update(cx, |this, cx| this.branch_timer_fired(key, cx))
-                    .ok();
+                this.update(cx, |this, cx| this.timers_fired(cx)).ok();
             })
         });
     }
 
-    /// Starts the timers of idle branches that a Thread change made due for
-    /// one, such as a new Thread on a branch that has no pull request yet.
-    fn start_missing_timers(&mut self, cx: &mut Context<Self>) {
-        let keys = self
-            .branch_lookups
-            .iter()
-            .filter(|(_, lookup)| {
-                lookup.timer.is_none() && lookup.refresh.is_none() && !lookup.timer_due
+    fn start_link_timer(
+        &mut self,
+        key: PullRequestKey,
+        interval: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lookup) = self.link_lookups.get_mut(&key) else {
+            return;
+        };
+        lookup.timer_due = false;
+        lookup.timer_interval = interval;
+        lookup.timer_deadline = interval.map(|interval| cx.background_executor().now() + interval);
+        lookup.timer = interval.map(|interval| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(interval).await;
+                this.update(cx, |this, cx| this.timers_fired(cx)).ok();
             })
-            .map(|(key, _)| key.clone())
-            .collect::<Vec<_>>();
-        for key in keys {
-            if let Some(interval) = self.timer_interval(&key, cx) {
-                self.start_branch_timer(key, Some(interval), cx);
-            }
+        });
+    }
+
+    /// Restarts the timers whose interval changed without a lookup, such as
+    /// when a Thread becomes active again, a new Thread makes a branch due for
+    /// one, or a pull request opens in a tab.
+    fn reschedule_timers(&mut self, cx: &mut Context<Self>) {
+        let branch_keys = self.branch_lookups.keys().cloned().collect::<Vec<_>>();
+        for key in branch_keys {
+            self.reschedule_branch_timer(&key, cx);
+        }
+        let link_keys = self.link_lookups.keys().cloned().collect::<Vec<_>>();
+        for key in link_keys {
+            self.reschedule_link_timer(&key, cx);
+        }
+    }
+
+    fn reschedule_branch_timer(&mut self, key: &LookupKey, cx: &mut Context<Self>) {
+        let Some(lookup) = self.branch_lookups.get(key) else {
+            return;
+        };
+        if lookup.refresh.is_some() || lookup.timer_due {
+            return;
+        }
+        let interval = self.timer_interval(key, cx);
+        if self.branch_lookups.get(key).is_some_and(|lookup| {
+            lookup.timer_interval != interval
+                || (interval.is_some() && lookup.timer_deadline.is_none())
+        }) {
+            self.start_branch_timer(key.clone(), interval, cx);
+        }
+    }
+
+    fn reschedule_link_timer(&mut self, key: &PullRequestKey, cx: &mut Context<Self>) {
+        let Some(lookup) = self.link_lookups.get(key) else {
+            return;
+        };
+        if lookup.refresh.is_some() || lookup.timer_due {
+            return;
+        }
+        let interval = self.link_timer_interval(key, cx);
+        if self.link_lookups.get(key).is_some_and(|lookup| {
+            lookup.timer_interval != interval
+                || (interval.is_some() && lookup.timer_deadline.is_none())
+        }) {
+            self.start_link_timer(key.clone(), interval, cx);
         }
     }
 
@@ -2931,6 +3112,8 @@ impl PullRequestStore {
         if reason == RefreshReason::Requested && lookup.refresh.is_some() {
             return;
         }
+        // Taken now, so polls that are due together read together.
+        let read_ticket = self.client.read_ticket();
         lookup.refresh = Some(cx.spawn({
             let key = key.clone();
             async move |this, cx| {
@@ -2947,6 +3130,7 @@ impl PullRequestStore {
                 let pull_request = if enabled {
                     match check_links(
                         &client,
+                        read_ticket,
                         [(key.clone(), true)].into_iter().collect(),
                         None,
                         cx,
@@ -2973,21 +3157,8 @@ impl PullRequestStore {
                         return;
                     };
                     lookup.refresh = None;
+                    let read = pull_request.is_some();
                     if let Some(pull_request) = pull_request {
-                        let is_open = pull_request
-                            .as_ref()
-                            .is_some_and(|pull_request| pull_request.state.is_open());
-                        lookup.timer_due = false;
-                        lookup.timer = is_open.then(|| {
-                            let key = key.clone();
-                            cx.spawn(async move |this, cx| {
-                                cx.background_executor()
-                                    .timer(OPEN_PULL_REQUEST_REFRESH_INTERVAL)
-                                    .await;
-                                this.update(cx, |this, cx| this.link_timer_fired(key, cx))
-                                    .ok();
-                            })
-                        });
                         if pull_request.is_none() && lookup.discussion.take().is_some() {
                             cx.notify();
                         }
@@ -3010,6 +3181,10 @@ impl PullRequestStore {
                     {
                         lookup.checks = Some(checks);
                         cx.notify();
+                    }
+                    if read {
+                        let interval = this.link_timer_interval(&key, cx);
+                        this.start_link_timer(key, interval, cx);
                     }
                 })
                 .ok();
@@ -3059,21 +3234,30 @@ async fn read_checks(
         .flatten()
 }
 
-/// Reads each linked pull request by number. For a merged or closed one that
-/// some folder didn't set by hand, also checks whether `tip` is part of it.
-/// Links that couldn't be read are left out.
+/// Reads each linked pull request by number, together with other lookups'
+/// reads. For a merged or closed one that some folder didn't set by hand,
+/// also checks whether `tip` is part of it. Links that couldn't be read are
+/// left out.
 async fn check_links(
     client: &Client,
+    ticket: ReadTicket,
     links: HashMap<PullRequestKey, bool>,
     tip: Option<&SharedString>,
     cx: &AsyncApp,
 ) -> HashMap<PullRequestKey, LinkCheck> {
+    let mut reads = Vec::new();
+    for key in links.keys() {
+        if let Some(token) = client.token(&key.repository.host, cx).await {
+            reads.push((key.clone(), token));
+        }
+    }
+    let tokens = reads
+        .iter()
+        .map(|(key, token)| (key.clone(), token.clone()))
+        .collect::<HashMap<_, _>>();
     let mut checks = HashMap::default();
-    for (key, all_set_by_hand) in links {
-        let Some(token) = client.token(&key.repository.host, cx).await else {
-            continue;
-        };
-        let pull_request = match client.pull_request(&key, &token).await {
+    for (key, result) in ticket.read(reads).await {
+        let pull_request = match result {
             Ok(Some(pull_request)) => pull_request,
             Ok(None) => {
                 checks.insert(key, LinkCheck::Missing);
@@ -3089,9 +3273,10 @@ async fn check_links(
                 continue;
             }
         };
-        let tip_contained = match tip {
-            Some(tip) if !pull_request.state.is_open() && !all_set_by_hand => client
-                .tip_is_in_pull_request(&pull_request, tip, &token)
+        let all_set_by_hand = links.get(&key).copied().unwrap_or(true);
+        let tip_contained = match (tip, tokens.get(&key)) {
+            (Some(tip), Some(token)) if !pull_request.state.is_open() && !all_set_by_hand => client
+                .tip_is_in_pull_request(&pull_request, tip, token)
                 .await
                 .log_err(),
             _ => None,
