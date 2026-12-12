@@ -15,9 +15,13 @@
 //! Records are saved, so they outlive the Host process. An agent process
 //! runs only while it's needed: a request that needs the agent starts it
 //! with the launch the Thread was created with and resumes the session.
+//!
+//! A subagent's (child session's) traffic belongs to its root Thread: it goes
+//! to the root Thread's Attached clients and into its record.
 
 mod agent_process;
 mod agent_sessions;
+mod held_prompts;
 #[cfg(test)]
 mod host_tests;
 mod lifecycle;
@@ -28,6 +32,7 @@ mod usage_limit;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
+pub use held_prompts::{PROMPT_EXPIRY, PermissionWithdrawnNotification, SIGNED_IN_METHOD};
 pub use lifecycle::{ExitReason, ExitRules, IDLE_TIMEOUT, UNATTENDED_TIMEOUT};
 pub use notices::{HostNotice, HostNoticeNotification};
 pub use records::{
@@ -51,6 +56,7 @@ use futures::{
     channel::{mpsc, oneshot},
     future::{Either, Shared},
 };
+use held_prompts::{AwaitingSignIn, HeldPrompt};
 use lifecycle::{Activity, keeps_host_up};
 use parking_lot::{Mutex, MutexGuard};
 use records::{LogEntry, Records, ThreadRecord};
@@ -60,7 +66,7 @@ use std::{
     path::Path,
     sync::{Arc, Weak, atomic::AtomicBool},
 };
-use thread_log::{ReplayCursor, ThreadLog};
+use thread_log::{ReplayCursor, ThreadLog, announced_subagent};
 use usage_limit::UsageLimit;
 
 const ZED_EXTENSION_PREFIX: &str = "_zed/";
@@ -84,6 +90,8 @@ struct HostState {
     next_client_id: u64,
     next_agent_generation: u64,
     next_thread_number: u64,
+    /// Numbers held prompts and each time one is asked.
+    next_prompt_id: u64,
     clients: HashMap<ClientId, AttachedClient>,
     /// Running agent processes, by generation. An agent can run in several
     /// processes at once, one per launch its Threads were created with.
@@ -97,6 +105,8 @@ struct HostState {
     /// client's own id. An elicitation scoped to one of them goes to that
     /// client, under the client's id.
     forwarded_requests: HashMap<(u64, acp::RequestId), (ClientId, acp::RequestId)>,
+    /// The root Thread of every subagent session an agent announced.
+    subagent_roots: HashMap<ThreadKey, ThreadKey>,
     usage_endpoint: Option<Arc<ClaudeUsageEndpoint>>,
     /// Agent processes started and not ended yet.
     live_agents: usize,
@@ -129,11 +139,22 @@ struct Thread {
     log: ThreadLog,
     /// The agent process the session is live in, if any.
     session: Option<LiveSession>,
+    /// Permission prompts and elicitations no screen has answered yet, the
+    /// Thread's own and its subagents', oldest first.
+    prompts: Vec<HeldPrompt>,
+    sign_in: AwaitingSignIn,
     usage_limit: UsageLimit,
 }
 
 impl Thread {
     fn status_notification(&self, session_id: &acp::SessionId) -> ThreadStatusNotification {
+        // Waiting for a person outranks waiting for a usage reset.
+        if !self.prompts.is_empty() {
+            return ThreadStatusNotification::new(session_id.clone(), ThreadStatus::WaitingForYou);
+        }
+        if self.sign_in.is_needed() {
+            return ThreadStatusNotification::new(session_id.clone(), ThreadStatus::NeedsSignIn);
+        }
         let mut notification = ThreadStatusNotification::new(session_id.clone(), self.log.status());
         self.usage_limit.apply_to(&mut notification);
         notification
@@ -293,7 +314,11 @@ impl Host {
                 Handled::Yes
             }
             Dispatch::Notification(notification) => {
+                let stopped = self.stopped_thread(client_id, &notification);
                 self.forward_client_notification(client_id, notification);
+                if let Some(stopped) = stopped {
+                    self.cancel_held_prompts(&stopped);
+                }
                 Handled::Yes
             }
             response @ Dispatch::Response(..) => Handled::No {
@@ -459,10 +484,9 @@ impl Host {
         Activity {
             attached: !state.clients.is_empty(),
             working: waiting_for_usage_reset
-                || state
-                    .threads
-                    .values()
-                    .any(|thread| keeps_host_up(thread.log.status())),
+                || state.threads.iter().any(|(thread_key, thread)| {
+                    keeps_host_up(thread.status_notification(&thread_key.session_id).status)
+                }),
             live_agents: state.live_agents,
         }
     }
@@ -498,6 +522,7 @@ impl Host {
             let mut state = self.state();
             state.agents.remove(&generation);
             let mut stopped = Vec::new();
+            let mut unanswerable = Vec::new();
             for (thread_key, thread) in &mut state.threads {
                 if thread
                     .session
@@ -507,12 +532,19 @@ impl Host {
                     continue;
                 }
                 thread.session = None;
+                if !thread.prompts.is_empty() {
+                    unanswerable.push(thread_key.clone());
+                }
                 if thread.log.stop() {
                     stopped.push((
                         thread_key.clone(),
                         thread.log.current_state(&thread_key.session_id),
                     ));
                 }
+            }
+            // Nobody is left to take the answers.
+            for thread_key in unanswerable {
+                state.cancel_held_prompts(&thread_key, None);
             }
             stopped
                 .into_iter()
@@ -559,6 +591,11 @@ impl Host {
             );
             return;
         };
+        if request.method() == SIGNED_IN_METHOD {
+            self.signed_in(&agent_id);
+            respond(responder, Ok(json!({})));
+            return;
+        }
         if request.method().starts_with(ZED_EXTENSION_PREFIX) {
             if let Some(responder) = self.handle_record_request(&agent_id, &request, responder) {
                 respond(responder, Err(Error::method_not_found()));
@@ -652,9 +689,9 @@ impl Host {
         };
 
         let replayed_from_turn = cursor.map(|cursor| {
-            let (from_turn, history) = thread.log.replay(cursor);
-            for update in history {
-                send_update(update.clone());
+            let (from_turn, announcements, history) = thread.log.replay(cursor);
+            for update in announcements.into_iter().chain(history.iter().cloned()) {
+                send_update(update);
             }
             send_update(json!({
                 "sessionId": session_id,
@@ -676,6 +713,7 @@ impl Host {
         if !thread.attached.contains(&client_id) {
             thread.attached.push(client_id);
         }
+        state.ask_held_prompts(&self.0, thread_key, client_id);
         None
     }
 
@@ -712,9 +750,27 @@ impl Host {
                 return;
             }
         };
+        // A new message also tells that an agent whose sign-in Zed can't see
+        // is signed in, so what failed for want of sign-in goes first.
+        let kept = match &thread_key {
+            Some(thread_key) if request.method() == "session/prompt" => {
+                self.take_messages_kept_for_sign_in(thread_key)
+            }
+            _ => None,
+        };
         self.when_started(startup, move |host, agent| match agent {
-            Ok(agent) => host.send_client_request(client_id, &agent, request, responder),
-            Err(error) => respond(responder, Err(error)),
+            Ok(agent) => {
+                if let Some((thread_key, kept)) = kept {
+                    host.send_kept_messages(&agent, &thread_key, kept);
+                }
+                host.send_client_request(client_id, &agent, request, responder)
+            }
+            Err(error) => {
+                if let Some((thread_key, kept)) = kept {
+                    host.keep_for_sign_in(&thread_key, kept);
+                }
+                respond(responder, Err(error))
+            }
         });
     }
 
@@ -765,6 +821,7 @@ impl Host {
         }
         let location = session_location(request.params());
         let zed_thread_id = records::zed_thread_id(request.params());
+        let prompt = (method == "session/prompt").then(|| request.params().clone());
 
         let prepared = agent
             .connection
@@ -781,6 +838,13 @@ impl Host {
             async move |result| {
                 if let Some(host) = Host::upgrade(&weak_host) {
                     host.state().forwarded_requests.remove(&forwarded);
+                    match (&result, prompt) {
+                        (Err(error), Some(prompt)) => {
+                            host.message_failed(&agent.agent_id, prompt, error)
+                        }
+                        (Ok(_), _) if method == "auth/login" => host.signed_in(&agent.agent_id),
+                        _ => {}
+                    }
                     if method == "session/new"
                         && let Ok(response) = &result
                         && let Some(session_id) = session_id(response)
@@ -889,6 +953,9 @@ impl Host {
     fn detach(&self, client_id: ClientId, thread_key: &ThreadKey) {
         if let Some(thread) = self.state().threads.get_mut(thread_key) {
             thread.attached.retain(|attached| *attached != client_id);
+            for prompt in &mut thread.prompts {
+                prompt.withdraw_from(client_id);
+            }
         }
     }
 
@@ -898,6 +965,9 @@ impl Host {
             state.clients.remove(&client_id);
             for thread in state.threads.values_mut() {
                 thread.attached.retain(|attached| *attached != client_id);
+                for prompt in &mut thread.prompts {
+                    prompt.forget(client_id);
+                }
             }
         }
         self.refresh_idle_agents();
@@ -943,13 +1013,27 @@ impl Host {
                         agent_id: agent_id.clone(),
                         session_id,
                     };
+                    let root = state.root_of(&thread_key);
                     let mut status_change = None;
                     if notification.method() == SESSION_UPDATE_METHOD {
-                        let thread = state.thread_mut(thread_key.clone());
-                        let status = thread.status_notification(&thread_key.session_id);
-                        thread.log.record(notification.params());
+                        if let Some(subagent) = announced_subagent(notification.params()) {
+                            state.subagent_roots.insert(
+                                ThreadKey {
+                                    agent_id: agent_id.clone(),
+                                    session_id: subagent,
+                                },
+                                root.clone(),
+                            );
+                        }
+                        let thread = state.thread_mut(root.clone());
+                        let status = thread.status_notification(&root.session_id);
+                        if root == thread_key {
+                            thread.log.record(notification.params());
+                        } else {
+                            thread.log.record_subagent(notification.params());
+                        }
                         self.0.records.append(
-                            &thread_key,
+                            &root,
                             LogEntry::SessionUpdate,
                             notification.params(),
                             now,
@@ -957,14 +1041,16 @@ impl Host {
                         if let Some(record) = &mut thread.record {
                             record.updated_at = now;
                         }
-                        self.track_usage_limit(&mut state, &thread_key, notification.params());
-                        let thread = state.thread_mut(thread_key.clone());
-                        let new_status = thread.status_notification(&thread_key.session_id);
+                        if root == thread_key {
+                            self.track_usage_limit(&mut state, &thread_key, notification.params());
+                        }
+                        let thread = state.thread_mut(root.clone());
+                        let new_status = thread.status_notification(&root.session_id);
                         if new_status != status {
                             status_change = Some(new_status);
                         }
                     }
-                    (state.attached_clients(&thread_key), status_change)
+                    (state.attached_clients(&root), status_change)
                 }
                 None => (state.clients_of(agent_id), None),
             }
@@ -992,15 +1078,17 @@ impl Host {
         responder: Responder,
     ) {
         let recipient = {
-            let state = self.state();
+            let mut state = self.state();
             if let Some(session_id) = session_id(request.params()) {
-                state
-                    .attached_clients(&ThreadKey {
-                        agent_id: agent_id.clone(),
-                        session_id,
-                    })
-                    .into_iter()
-                    .next()
+                let root = state.root_of(&ThreadKey {
+                    agent_id: agent_id.clone(),
+                    session_id,
+                });
+                if let Some(kind) = held_prompts::PromptKind::of(&request) {
+                    state.hold_prompt(&self.0, root, kind, request, responder);
+                    return;
+                }
+                state.attached_clients(&root).into_iter().next()
             } else if let Some(request_id) = request
                 .params()
                 .get("requestId")
@@ -1048,6 +1136,43 @@ impl HostState {
     fn lifecycle_changed(&mut self) {
         self.lifecycle_watchers
             .retain(|watcher| watcher.unbounded_send(()).is_ok());
+    }
+
+    /// The Thread a session's traffic belongs to: its own, or for a
+    /// subagent, its root Thread's.
+    fn root_of(&self, thread_key: &ThreadKey) -> ThreadKey {
+        self.subagent_roots
+            .get(thread_key)
+            .unwrap_or(thread_key)
+            .clone()
+    }
+
+    fn thread_status(&self, thread_key: &ThreadKey) -> Option<ThreadStatusNotification> {
+        Some(
+            self.threads
+                .get(thread_key)?
+                .status_notification(&thread_key.session_id),
+        )
+    }
+
+    /// Tells the Thread's Attached clients its status, if it changed from
+    /// `before`.
+    fn send_status_if_changed(
+        &self,
+        thread_key: &ThreadKey,
+        before: Option<ThreadStatusNotification>,
+    ) {
+        let Some(notification) = self.thread_status(thread_key) else {
+            return;
+        };
+        if before.as_ref() == Some(&notification) {
+            return;
+        }
+        for connection in self.attached_clients(thread_key) {
+            if let Err(error) = connection.send_notification(notification.clone()) {
+                log::debug!("couldn't send a Thread's status: {error}");
+            }
+        }
     }
 
     fn thread_mut(&mut self, thread_key: ThreadKey) -> &mut Thread {

@@ -38,10 +38,11 @@ pub enum ExitReason {
 /// wait with no known reset time.
 pub(crate) fn keeps_host_up(status: ThreadStatus) -> bool {
     match status {
-        ThreadStatus::Running => true,
-        ThreadStatus::Stopped | ThreadStatus::WaitingForUsageReset | ThreadStatus::Unknown => {
-            false
-        }
+        ThreadStatus::Running | ThreadStatus::WaitingForYou => true,
+        ThreadStatus::NeedsSignIn
+        | ThreadStatus::Stopped
+        | ThreadStatus::WaitingForUsageReset
+        | ThreadStatus::Unknown => false,
     }
 }
 
