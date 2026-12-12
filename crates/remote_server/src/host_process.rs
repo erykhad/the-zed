@@ -11,7 +11,7 @@ use futures::{
 };
 use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
 use gpui_tokio::Tokio;
-use host::{AgentLauncher, AgentProcess, Host, LaunchDescription};
+use host::{AgentLauncher, AgentProcess, ExitRules, Host, HostNotice, LaunchDescription};
 use http_client::{HttpClient, read_no_proxy_from_env};
 use net::async_net::{UnixListener, UnixStream};
 use node_runtime::NodeRuntime;
@@ -40,11 +40,14 @@ const GEMINI_ID: &str = "gemini";
 
 const HOST_START_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Where this user's Host for this release channel keeps its lock and socket.
+/// Where this user's Host for this release channel keeps its lock, socket and
+/// records. The records hold agent launches, environment included, so they too
+/// must stay in the user-only folder.
 struct HostPaths {
     folder: PathBuf,
     lock_file: PathBuf,
     socket: PathBuf,
+    records_file: PathBuf,
     log_file: PathBuf,
 }
 
@@ -55,6 +58,7 @@ impl HostPaths {
         Self {
             lock_file: folder.join("host.lock"),
             socket: folder.join("host.sock"),
+            records_file: folder.join("threads.db"),
             log_file: paths::logs_dir().join(format!("host-{channel}.log")),
             folder,
         }
@@ -81,7 +85,10 @@ pub(crate) fn execute_host() -> Result<()> {
         .with_context(|| format!("listening on {:?}", paths.socket))?;
 
     #[cfg(target_os = "linux")]
-    if logind::kills_host() {
+    let logind_kills_host = logind::kills_host();
+    #[cfg(not(target_os = "linux"))]
+    let logind_kills_host = false;
+    if logind_kills_host {
         log::warn!(
             "logind ends this user's processes, the Host among them, when the last ssh session \
              ends. Run `loginctl enable-linger` to keep Threads running."
@@ -105,6 +112,7 @@ pub(crate) fn execute_host() -> Result<()> {
     let shell_env_loaded_rx: Option<oneshot::Receiver<()>> = None;
 
     let no_browser = !crate::is_wsl_interop();
+    let records_file = paths.records_file;
     app.run(move |cx| {
         settings::init(cx);
         let app_commit_sha = option_env!("ZED_COMMIT_SHA").map(|s| AppCommitSha::new(s.to_owned()));
@@ -143,12 +151,28 @@ pub(crate) fn execute_host() -> Result<()> {
             NodeRuntime::new(http_client.clone(), shell_env_loaded_rx, node_settings_rx);
         AgentRegistryStore::init_global(cx, fs.clone(), http_client.clone());
         let launcher = HostAgentLauncher::new(fs, http_client, node_runtime, None, no_browser, cx);
-        let host = Host::new(
-            cx.background_executor().scheduler_executor(),
-            Arc::new(launcher),
-        );
-
+        let executor = cx.background_executor().scheduler_executor();
         cx.spawn(async move |cx| {
+            let host = match Host::open(executor, Arc::new(launcher), &records_file).await {
+                Ok(host) => host,
+                Err(error) => {
+                    log::error!("failed to open the Host's records {records_file:?}: {error:#}");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+            };
+            if logind_kills_host {
+                host.add_notice(HostNotice::LogindKillsHost);
+            }
+            cx.spawn({
+                let host = host.clone();
+                async move |cx| {
+                    let reason = host.wait_for_exit(ExitRules::default()).await;
+                    log::info!("exiting: {reason:?}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
             loop {
                 match listener.accept().await {
                     Ok((stream, _)) => {

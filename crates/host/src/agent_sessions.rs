@@ -246,6 +246,7 @@ impl Host {
     pub(crate) fn refresh_idle_agents(&self) {
         let now = self.0.executor.now();
         let mut state = self.state();
+        state.lifecycle_changed();
         let busy = state.busy_agents();
         let mut newly_idle = Vec::new();
         for (generation, slot) in &mut state.agents {

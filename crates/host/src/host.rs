@@ -20,11 +20,15 @@ mod agent_process;
 mod agent_sessions;
 #[cfg(test)]
 mod host_tests;
+mod lifecycle;
+mod notices;
 mod records;
 mod thread_log;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
+pub use lifecycle::{ExitReason, ExitRules, IDLE_TIMEOUT, UNATTENDED_TIMEOUT};
+pub use notices::{HostNotice, HostNoticeNotification};
 pub use records::{
     ARCHIVE_THREAD_METHOD, ArchiveThreadRequest, RENAME_THREAD_METHOD, RenameThreadRequest,
     ThreadRecordNotification, ThreadRecordResponse,
@@ -42,12 +46,13 @@ use agent_sessions::{IdleSince, LiveSession};
 use collections::HashMap;
 use futures::{
     FutureExt as _,
-    channel::oneshot,
+    channel::{mpsc, oneshot},
     future::{Either, Shared},
 };
+use lifecycle::{Activity, keeps_host_up};
 use parking_lot::{Mutex, MutexGuard};
 use records::{LogEntry, Records, ThreadRecord};
-use scheduler::{BackgroundExecutor, Task};
+use scheduler::{BackgroundExecutor, Instant, Task};
 use serde_json::{Map, Value, json};
 use std::{
     path::Path,
@@ -66,6 +71,7 @@ struct HostInner {
     executor: BackgroundExecutor,
     launcher: Arc<dyn AgentLauncher>,
     records: Records,
+    created_at: Instant,
     state: Mutex<HostState>,
 }
 
@@ -87,6 +93,10 @@ struct HostState {
     /// client's own id. An elicitation scoped to one of them goes to that
     /// client, under the client's id.
     forwarded_requests: HashMap<(u64, acp::RequestId), (ClientId, acp::RequestId)>,
+    /// Agent processes started and not ended yet.
+    live_agents: usize,
+    lifecycle_watchers: Vec<mpsc::UnboundedSender<()>>,
+    notices: Vec<HostNotice>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -196,6 +206,7 @@ impl Host {
         records: Records,
     ) -> Self {
         Self(Arc::new(HostInner {
+            created_at: executor.now(),
             executor,
             launcher,
             records,
@@ -323,6 +334,7 @@ impl Host {
             // Attaching never starts an agent the Host has run before.
             if let Some(agent) = state.initialized_agents.get(&agent_id) {
                 respond(responder, Ok(agent.response.clone()));
+                notices::send_notices(&connection, &state.notices);
                 return;
             }
             self.agent_process(&mut state, &agent_id, None, Some(initialize))
@@ -335,10 +347,15 @@ impl Host {
             }
         };
         let weak_host = Arc::downgrade(&self.0);
+        let client = connection.clone();
         let spawned = connection.spawn(async move {
             let response = startup.await.map(|agent| agent.initialize_response.clone());
+            let initialized = response.is_ok();
             respond(responder, response);
             if let Some(host) = Host::upgrade(&weak_host) {
+                if initialized {
+                    notices::send_notices(&client, &host.state().notices);
+                }
                 host.refresh_idle_agents();
             }
             Ok(())
@@ -419,6 +436,41 @@ impl Host {
                 response: response.clone(),
             },
         );
+    }
+
+    fn activity(&self) -> Activity {
+        let state = self.state();
+        Activity {
+            attached: !state.clients.is_empty(),
+            working: state
+                .threads
+                .values()
+                .any(|thread| keeps_host_up(thread.log.status())),
+            live_agents: state.live_agents,
+        }
+    }
+
+    /// Stops every agent process, as the Host exits. Their Threads stop once
+    /// the processes have ended.
+    fn stop_agents(&self) {
+        let agents = std::mem::take(&mut self.state().agents);
+        for slot in agents.values() {
+            if let Some(agent) = slot.running() {
+                agent.stop();
+            }
+        }
+    }
+
+    fn agent_process_started(&self) {
+        let mut state = self.state();
+        state.live_agents += 1;
+        state.lifecycle_changed();
+    }
+
+    fn agent_process_ended(&self) {
+        let mut state = self.state();
+        state.live_agents = state.live_agents.saturating_sub(1);
+        state.lifecycle_changed();
     }
 
     /// Forgets an agent process that stopped or failed to start. Its
@@ -955,6 +1007,11 @@ impl Host {
 }
 
 impl HostState {
+    fn lifecycle_changed(&mut self) {
+        self.lifecycle_watchers
+            .retain(|watcher| watcher.unbounded_send(()).is_ok());
+    }
+
     fn thread_mut(&mut self, thread_key: ThreadKey) -> &mut Thread {
         let next_thread_number = &mut self.next_thread_number;
         self.threads.entry(thread_key).or_insert_with(|| {
@@ -1018,6 +1075,9 @@ async fn start_agent(
 
         let (connection_sender, connection) = oneshot::channel();
         let (stop, stopped) = oneshot::channel::<()>();
+        if let Some(host) = Host::upgrade(&weak_host) {
+            host.agent_process_started();
+        }
         executor
             .spawn({
                 let weak_host = weak_host.clone();
@@ -1060,6 +1120,7 @@ async fn start_agent(
                     drop(keep_alive);
                     if let Some(host) = Host::upgrade(&weak_host) {
                         host.forget_agent(generation);
+                        host.agent_process_ended();
                     }
                 }
             })
