@@ -20,6 +20,7 @@ use crate::ui::TerminalToolHeader;
 
 use agent_servers::CLAUDE_AGENT_ID;
 use chrono::{DateTime, TimeDelta, Utc};
+use gpui::AnyView;
 use gpui::List;
 use gpui::Stateful;
 use gpui::TaskExt;
@@ -598,6 +599,8 @@ pub struct ThreadView {
     pub(crate) code_span_resolver: AgentCodeSpanResolver,
     pub show_external_source_prompt_warning: bool,
     pub show_codex_windows_warning: bool,
+    /// Offers to archive the Thread once its pull requests have finished.
+    archive_offer: Option<AnyView>,
     pub multi_root_callout_dismissed: bool,
     pub generating_indicator_in_list: bool,
     pub(crate) thread_search_bar: Option<Entity<super::thread_search_bar::ThreadSearchBar>>,
@@ -1033,6 +1036,10 @@ impl ThreadView {
             .recoverable_submissions()
             .map(|(submission_id, _)| submission_id)
             .collect();
+        let archive_offer = parent_session_id
+            .is_none()
+            .then(|| crate::archive_offer::archive_offer_view(root_thread_id, window, cx))
+            .flatten();
         let mut this = Self {
             root_thread_id,
             session_id,
@@ -1089,6 +1096,7 @@ impl ThreadView {
             code_span_resolver,
             show_external_source_prompt_warning,
             show_codex_windows_warning,
+            archive_offer,
             multi_root_callout_dismissed: false,
             generating_indicator_in_list: false,
             thread_search_bar: None,
@@ -10480,6 +10488,10 @@ impl Render for ThreadView {
             .when(self.show_codex_windows_warning, |this| {
                 this.child(self.render_codex_windows_warning(cx))
             })
+            .when(
+                self.thread.read(cx).status() == ThreadStatus::Idle,
+                |this| this.children(self.archive_offer.clone()),
+            )
             .children(self.render_thread_retry_status_callout(cx))
             .children(self.render_thread_error(window, cx))
             .when_some(

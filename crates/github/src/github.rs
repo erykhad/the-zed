@@ -15,6 +15,8 @@ mod send_to_agent;
 pub mod test_support;
 
 #[cfg(test)]
+mod archive_offer_tests;
+#[cfg(test)]
 mod create_pull_request_tests;
 #[cfg(test)]
 mod freshness_tests;
