@@ -60,8 +60,9 @@ pub(crate) fn listed_pull_requests(cx: &App) -> HashMap<ThreadId, Vec<ThreadPull
                         }),
                         unresolved_review_conversations: pull_request
                             .unresolved_review_conversations,
-                        // Watching a pull request isn't built yet.
-                        watching: false,
+                        watching: store.watch_status(&pull_request.key).is_some_and(|watch| {
+                            watch.thread_id == metadata.thread_id && watch.stop_reason.is_none()
+                        }),
                         folder: linked.folder,
                     }
                 })

@@ -71,7 +71,7 @@ Starting a Thread in a remote Project needs the same connection as opening one o
 
 ## Pull requests on the phone
 
-If a Thread has [GitHub pull requests](../github-pull-requests.md), the phone shows them with the Thread: number, state, checks and how many Review Conversations are unresolved, updated as Zed sees them change. From a Thread, the phone can read the pull request's Review Conversations and PR Comments, and its checks with the end of each failed GitHub Actions job's log.
+If a Thread has [GitHub pull requests](../github-pull-requests.md), the phone shows them with the Thread: number, state, checks, how many Review Conversations are unresolved and whether the Thread [watches](../github-pull-requests.md#watch-a-pull-request) it, updated as Zed sees them change. From a Thread, the phone can read the pull request's Review Conversations and PR Comments, and its checks with the end of each failed GitHub Actions job's log.
 
 **Send to agent** and **Fix with Agent** on the phone put the same message Zed would prepare into the phone's message box, so you can read it, change it and send it. A Thread offers only its own pull requests.
 

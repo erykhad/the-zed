@@ -484,16 +484,16 @@ The Host shows a device the GitHub pull requests of its Threads, as the Thread's
 }
 ```
 
-| Field                           | Type             | Meaning                                                                                                   |
-| ------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `host`, `owner`, `name`         | string           | The GitHub host and repository the pull request is in. With `number`, they name it in the requests below. |
-| `number`                        | number           | The pull request's number.                                                                                |
-| `title`, `url`                  | string           | As on GitHub.                                                                                             |
-| `state`                         | string           | `draft`, `open`, `merged` or `closed`.                                                                    |
-| `checks`                        | string or `null` | The rollup of the head commit's checks: `pending`, `passing` or `failing`. `null` when it has no checks.  |
-| `unresolvedReviewConversations` | number           | How many Review Conversations are unresolved, outdated ones included, as on GitHub.                       |
-| `watching`                      | boolean          | Whether the Thread watches the pull request for new Review Conversations. Always `false` in this version. |
-| `folder`                        | string           | The Thread's folder the pull request belongs to. A Thread has at most one pull request per folder.        |
+| Field                           | Type             | Meaning                                                                                                    |
+| ------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------- |
+| `host`, `owner`, `name`         | string           | The GitHub host and repository the pull request is in. With `number`, they name it in the requests below.  |
+| `number`                        | number           | The pull request's number.                                                                                 |
+| `title`, `url`                  | string           | As on GitHub.                                                                                              |
+| `state`                         | string           | `draft`, `open`, `merged` or `closed`.                                                                     |
+| `checks`                        | string or `null` | The rollup of the head commit's checks: `pending`, `passing` or `failing`. `null` when it has no checks.   |
+| `unresolvedReviewConversations` | number           | How many Review Conversations are unresolved, outdated ones included, as on GitHub.                        |
+| `watching`                      | boolean          | Whether this Thread watches the pull request for new Review Conversations. `false` once the Watch stopped. |
+| `folder`                        | string           | The Thread's folder the pull request belongs to. A Thread has at most one pull request per folder.         |
 
 A Thread's pull requests come in its folders' order. Zed keeps them fresh as described in [Freshness](../github-pull-requests.md#freshness); a connected device counts as Zed being in use, so the timers don't pause.
 

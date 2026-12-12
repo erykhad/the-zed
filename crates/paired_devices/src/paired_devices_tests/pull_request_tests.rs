@@ -263,6 +263,24 @@ async fn test_pull_request_changes_reach_devices_for_listed_threads_only(cx: &mu
         Vec::new(),
         "nothing changed"
     );
+
+    host.store
+        .update(cx, |store, cx| {
+            store.watch_pull_request(thread_id, &key(12), cx)
+        })
+        .await
+        .expect("the Thread should watch its pull request");
+    cx.run_until_parked();
+    assert_eq!(
+        host.take_pull_request_notifications(),
+        vec![ThreadPullRequestsNotification {
+            session_id: session_id_of(thread_id),
+            pull_requests: vec![ThreadPullRequest {
+                watching: true,
+                ..entry(Some(ChecksRollup::Passing), 0)
+            }],
+        }]
+    );
 }
 
 #[gpui::test]
