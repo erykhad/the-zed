@@ -243,10 +243,28 @@ pub trait CredentialStore: Send + Sync {
     /// The macOS Keychain item that Claude Code keeps its credentials in, or
     /// `None` without one.
     fn read_keychain(&self) -> BoxFuture<'_, Result<Option<Vec<u8>>>>;
+
+    /// The configuration directory Claude Code was told to use instead of
+    /// its default one.
+    fn custom_config_directory(&self) -> Option<PathBuf> {
+        custom_config_directory()
+    }
 }
 
 /// This machine's files and Keychain.
-pub struct SystemCredentialStore;
+#[derive(Default)]
+pub struct SystemCredentialStore {
+    config_directory: Option<PathBuf>,
+}
+
+impl SystemCredentialStore {
+    /// Reads the credentials of a Claude Code that runs with
+    /// `CLAUDE_CONFIG_DIR` set to `config_directory`, or with this process's
+    /// `CLAUDE_CONFIG_DIR` when that's `None`.
+    pub fn new(config_directory: Option<PathBuf>) -> Self {
+        Self { config_directory }
+    }
+}
 
 impl CredentialStore for SystemCredentialStore {
     fn read_file<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
@@ -264,6 +282,13 @@ impl CredentialStore for SystemCredentialStore {
 
     fn read_keychain(&self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
         read_keychain_credentials().boxed()
+    }
+
+    fn custom_config_directory(&self) -> Option<PathBuf> {
+        self.config_directory
+            .clone()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .or_else(custom_config_directory)
     }
 }
 
@@ -325,7 +350,11 @@ fn custom_config_directory() -> Option<PathBuf> {
 }
 
 pub fn credentials_path() -> PathBuf {
-    custom_config_directory()
+    credentials_path_in(custom_config_directory())
+}
+
+fn credentials_path_in(custom_config_directory: Option<PathBuf>) -> PathBuf {
+    custom_config_directory
         .unwrap_or_else(|| util::paths::home_dir().join(".claude"))
         .join(".credentials.json")
 }
@@ -339,15 +368,16 @@ pub fn claude_config_path() -> PathBuf {
 
 /// Returns `None` when Claude Code isn't signed in with a Claude account.
 async fn load_credentials(store: &dyn CredentialStore) -> Result<Option<OauthCredentials>> {
+    let custom_config_directory = store.custom_config_directory();
     // Claude Code only uses the Keychain for its default configuration directory.
-    if custom_config_directory().is_none()
+    if custom_config_directory.is_none()
         && let Some(contents) = store.read_keychain().await?
     {
         return parse_credentials(&contents);
     }
 
     match store
-        .read_file(&credentials_path())
+        .read_file(&credentials_path_in(custom_config_directory))
         .await
         .context("Couldn't read Claude Code credentials")?
     {
@@ -591,6 +621,7 @@ mod tests {
     struct FakeCredentialStore {
         files: HashMap<PathBuf, Vec<u8>>,
         keychain: Option<Vec<u8>>,
+        config_directory: Option<PathBuf>,
     }
 
     impl CredentialStore for FakeCredentialStore {
@@ -600,6 +631,10 @@ mod tests {
 
         fn read_keychain(&self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
             futures::future::ready(Ok(self.keychain.clone())).boxed()
+        }
+
+        fn custom_config_directory(&self) -> Option<PathBuf> {
+            self.config_directory.clone().or_else(custom_config_directory)
         }
     }
 
@@ -649,6 +684,7 @@ mod tests {
                 credentials(now.timestamp_millis() - 1),
             )]),
             keychain: None,
+            config_directory: None,
         });
         assert!(expired.is_err());
         assert_eq!(request_count.load(Ordering::SeqCst), 0);
@@ -660,10 +696,24 @@ mod tests {
                     credentials(now.timestamp_millis() + 1),
                 )]),
                 keychain: None,
+                config_directory: None,
             },
             FakeCredentialStore {
                 files: HashMap::default(),
                 keychain: Some(credentials(now.timestamp_millis() + 1)),
+                config_directory: None,
+            },
+            // Claude Code doesn't use the Keychain with another configuration
+            // directory.
+            FakeCredentialStore {
+                files: HashMap::from_iter([(
+                    PathBuf::from("/agents/claude").join(".credentials.json"),
+                    credentials(now.timestamp_millis() + 1),
+                )]),
+                keychain: Some(
+                    br#"{"claudeAiOauth": {"accessToken": "keychain-token"}}"#.to_vec(),
+                ),
+                config_directory: Some(PathBuf::from("/agents/claude")),
             },
         ] {
             let usage = fetch(&store).expect("fetch succeeds").expect("signed in");
@@ -675,6 +725,6 @@ mod tests {
                 Some(42.)
             );
         }
-        assert_eq!(request_count.load(Ordering::SeqCst), 2);
+        assert_eq!(request_count.load(Ordering::SeqCst), 3);
     }
 }

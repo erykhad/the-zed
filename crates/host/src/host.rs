@@ -26,6 +26,7 @@ mod held_prompts;
 mod host_tests;
 mod records;
 mod thread_log;
+mod usage_limit;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
@@ -37,6 +38,7 @@ pub use records::{
 pub use thread_log::{
     LAST_TURNS_REPLAY_CURSOR, TURN_REPLAY_CURSOR, ThreadStatus, ThreadStatusNotification,
 };
+pub use usage_limit::ClaudeUsageEndpoint;
 
 use agent_client_protocol::{
     Agent, Client, ConnectTo, Dispatch, Error, ErrorCode, Handled, UntypedMessage,
@@ -60,6 +62,7 @@ use std::{
     sync::{Arc, Weak},
 };
 use thread_log::{ReplayCursor, ThreadLog, announced_subagent};
+use usage_limit::UsageLimit;
 
 const ZED_EXTENSION_PREFIX: &str = "_zed/";
 const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
@@ -97,6 +100,7 @@ struct HostState {
     forwarded_requests: HashMap<(u64, acp::RequestId), (ClientId, acp::RequestId)>,
     /// The root Thread of every subagent session an agent announced.
     subagent_roots: HashMap<ThreadKey, ThreadKey>,
+    usage_endpoint: Option<Arc<ClaudeUsageEndpoint>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -128,17 +132,21 @@ struct Thread {
     /// Thread's own and its subagents', oldest first.
     prompts: Vec<HeldPrompt>,
     sign_in: AwaitingSignIn,
+    usage_limit: UsageLimit,
 }
 
 impl Thread {
-    fn status(&self) -> ThreadStatus {
+    fn status_notification(&self, session_id: &acp::SessionId) -> ThreadStatusNotification {
+        // Waiting for a person outranks waiting for a usage reset.
         if !self.prompts.is_empty() {
-            ThreadStatus::WaitingForYou
-        } else if self.sign_in.is_needed() {
-            ThreadStatus::NeedsSignIn
-        } else {
-            self.log.status()
+            return ThreadStatusNotification::new(session_id.clone(), ThreadStatus::WaitingForYou);
         }
+        if self.sign_in.is_needed() {
+            return ThreadStatusNotification::new(session_id.clone(), ThreadStatus::NeedsSignIn);
+        }
+        let mut notification = ThreadStatusNotification::new(session_id.clone(), self.log.status());
+        self.usage_limit.apply_to(&mut notification);
+        notification
     }
 }
 
@@ -500,10 +508,10 @@ impl Host {
                 if let Err(error) = connection.send_notification(update) {
                     log::debug!("couldn't send a Thread's state: {error}");
                 }
-                if let Err(error) = connection.send_notification(ThreadStatusNotification {
-                    session_id: session_id.clone(),
-                    status: ThreadStatus::Stopped,
-                }) {
+                if let Err(error) = connection.send_notification(ThreadStatusNotification::new(
+                    session_id.clone(),
+                    ThreadStatus::Stopped,
+                )) {
                     log::debug!("couldn't send a Thread's status: {error}");
                 }
             }
@@ -553,6 +561,16 @@ impl Host {
             ("session/close", Some(thread_key)) => {
                 self.detach(client_id, &thread_key);
                 respond(responder, Ok(json!({})));
+            }
+            ("session/prompt", Some(thread_key)) => {
+                self.reset_automatic_continues(&thread_key);
+                self.forward_client_request(
+                    client_id,
+                    &agent_id,
+                    Some(thread_key),
+                    request,
+                    responder,
+                );
             }
             ("session/resume", Some(thread_key)) => {
                 if let Some(responder) =
@@ -630,10 +648,7 @@ impl Host {
             send_update(update);
         }
         send_update(thread.log.current_state(session_id));
-        if let Err(error) = connection.send_notification(ThreadStatusNotification {
-            session_id: session_id.clone(),
-            status: thread.status(),
-        }) {
+        if let Err(error) = connection.send_notification(thread.status_notification(session_id)) {
             log::debug!("couldn't send a Thread's status: {error}");
         }
         respond(
@@ -812,6 +827,20 @@ impl Host {
         {
             return;
         }
+        let client_agent_id = self
+            .state()
+            .clients
+            .get(&client_id)
+            .map(|client| client.agent_id.clone());
+        if notification.method() == "session/cancel"
+            && let Some(session_id) = session_id(notification.params())
+            && let Some(agent_id) = client_agent_id
+        {
+            self.cancel_usage_limit_wait(&ThreadKey {
+                agent_id,
+                session_id,
+            });
+        }
         let target = {
             let state = self.state();
             let Some(client) = state.clients.get(&client_id) else {
@@ -942,7 +971,7 @@ impl Host {
                             );
                         }
                         let thread = state.thread_mut(root.clone());
-                        let status = thread.status();
+                        let status = thread.status_notification(&root.session_id);
                         if root == thread_key {
                             thread.log.record(notification.params());
                         } else {
@@ -957,11 +986,13 @@ impl Host {
                         if let Some(record) = &mut thread.record {
                             record.updated_at = now;
                         }
-                        if thread.status() != status {
-                            status_change = Some(ThreadStatusNotification {
-                                session_id: root.session_id.clone(),
-                                status: thread.status(),
-                            });
+                        if root == thread_key {
+                            self.track_usage_limit(&mut state, &thread_key, notification.params());
+                        }
+                        let thread = state.thread_mut(root.clone());
+                        let new_status = thread.status_notification(&root.session_id);
+                        if new_status != status {
+                            status_change = Some(new_status);
                         }
                     }
                     (state.attached_clients(&root), status_change)
@@ -1056,23 +1087,27 @@ impl HostState {
             .clone()
     }
 
-    fn thread_status(&self, thread_key: &ThreadKey) -> Option<ThreadStatus> {
-        Some(self.threads.get(thread_key)?.status())
+    fn thread_status(&self, thread_key: &ThreadKey) -> Option<ThreadStatusNotification> {
+        Some(
+            self.threads
+                .get(thread_key)?
+                .status_notification(&thread_key.session_id),
+        )
     }
 
     /// Tells the Thread's Attached clients its status, if it changed from
     /// `before`.
-    fn send_status_if_changed(&self, thread_key: &ThreadKey, before: Option<ThreadStatus>) {
-        let Some(status) = self.thread_status(thread_key) else {
+    fn send_status_if_changed(
+        &self,
+        thread_key: &ThreadKey,
+        before: Option<ThreadStatusNotification>,
+    ) {
+        let Some(notification) = self.thread_status(thread_key) else {
             return;
         };
-        if before == Some(status) {
+        if before.as_ref() == Some(&notification) {
             return;
         }
-        let notification = ThreadStatusNotification {
-            session_id: thread_key.session_id.clone(),
-            status,
-        };
         for connection in self.attached_clients(thread_key) {
             if let Err(error) = connection.send_notification(notification.clone()) {
                 log::debug!("couldn't send a Thread's status: {error}");

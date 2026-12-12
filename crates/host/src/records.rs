@@ -464,7 +464,14 @@ pub(crate) fn session_entry(thread_key: &ThreadKey, thread: &Thread) -> Option<V
     session.insert("updatedAt".into(), json!(format_time(record.updated_at)));
     session.insert("archived".into(), json!(record.archived));
     let mut zed = Map::new();
-    zed.insert("status".into(), json!(thread.status()));
+    let status = thread.status_notification(&thread_key.session_id);
+    zed.insert("status".into(), json!(status.status));
+    if let Some(resets_at) = status.resets_at {
+        zed.insert("resetsAt".into(), json!(resets_at));
+    }
+    if status.reset_time_unknown {
+        zed.insert("resetTimeUnknown".into(), json!(true));
+    }
     if let Some(zed_thread_id) = &record.zed_thread_id {
         zed.insert("threadId".into(), json!(zed_thread_id));
     }
@@ -524,6 +531,7 @@ impl Host {
                     session: None,
                     prompts: Vec::new(),
                     sign_in: Default::default(),
+                    usage_limit: Default::default(),
                 },
             );
         }

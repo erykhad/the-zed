@@ -1,4 +1,5 @@
 use agent_client_protocol::{Error, JsonRpcNotification, v2::schema as acp};
+use chrono::{DateTime, Utc};
 use collections::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -21,6 +22,9 @@ pub enum ThreadStatus {
     /// screen signs in. This counts as stopped.
     NeedsSignIn,
     Stopped,
+    /// A Claude usage limit stopped the Thread, and the Host continues it
+    /// once the limit resets.
+    WaitingForUsageReset,
     #[serde(other)]
     Unknown,
 }
@@ -33,6 +37,25 @@ pub enum ThreadStatus {
 pub struct ThreadStatusNotification {
     pub session_id: acp::SessionId,
     pub status: ThreadStatus,
+    /// While waiting for the usage reset: when the limit resets, once the
+    /// Host knows. The Host continues the Thread a little after that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<DateTime<Utc>>,
+    /// While waiting for the usage reset: the Host couldn't find out when
+    /// the limit resets, so it won't continue the Thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset_time_unknown: bool,
+}
+
+impl ThreadStatusNotification {
+    pub fn new(session_id: acp::SessionId, status: ThreadStatus) -> Self {
+        Self {
+            session_id,
+            status,
+            resets_at: None,
+            reset_time_unknown: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,6 +322,11 @@ impl ThreadLog {
             None | Some("idle") => ThreadStatus::Stopped,
             Some(_) => ThreadStatus::Running,
         }
+    }
+
+    /// The latest value under `key` in the `_meta` of the usage updates.
+    pub(crate) fn usage_meta(&self, key: &str) -> Option<&Value> {
+        self.usage.as_ref()?.get("_meta")?.get(key)
     }
 
     /// Marks the Thread idle when no agent runs its session any more, such
