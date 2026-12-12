@@ -14,7 +14,7 @@ use settings::SettingsStore;
 use util::path;
 
 use crate::test_support::{
-    FakeGitHubDependencies, FakePullRequest, FakeRepository, FakeReviewConversation,
+    FakeGitHubDependencies, FakePullRequest, FakeRepository, FakeRequest, FakeReviewConversation,
 };
 use crate::{
     BranchPullRequest, ChecksStatus, GitHubRepository, Mergeability, PullRequestKey,
@@ -66,7 +66,7 @@ pub(crate) fn tracked_upstream(ref_name: &str) -> Upstream {
 
 /// Opens a project whose repository has `branch` checked out at `tip`, with
 /// the given remotes. The branch tracks `origin/<branch>` when `origin` exists.
-async fn open_project(
+pub(crate) async fn open_project(
     branch: Option<&str>,
     tip: &str,
     remotes: &[(&str, &str)],
@@ -105,6 +105,15 @@ async fn open_project(
             .clone()
     });
     (fs, project, repository)
+}
+
+/// The requests that read a pull request by number, leaving out its Review
+/// Conversations and PR Comments, which a view also reads.
+fn pull_request_reads(requests: Vec<FakeRequest>) -> Vec<FakeRequest> {
+    requests
+        .into_iter()
+        .filter(|request| request.operation.as_deref() == Some("PullRequestByNumber"))
+        .collect()
 }
 
 fn status(
@@ -383,7 +392,7 @@ async fn test_viewing_a_pull_request_follows_it_until_the_view_is_released(
         .expect("viewing should read the pull request");
     assert_eq!(pull_request.body, "First");
     assert_eq!(pull_request.unresolved_review_conversations, 1);
-    let requests = fakes.github.take_requests();
+    let requests = pull_request_reads(fakes.github.take_requests());
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests[0].variables,
@@ -403,7 +412,7 @@ async fn test_viewing_a_pull_request_follows_it_until_the_view_is_released(
         .expect("the pull request should still be followed");
     assert_eq!(pull_request.body, "Second");
     assert_eq!(pull_request.unresolved_review_conversations, 0);
-    assert_eq!(fakes.github.take_requests().len(), 1);
+    assert_eq!(pull_request_reads(fakes.github.take_requests()).len(), 1);
 
     // Released entities are dropped when effects flush, at the end of an update.
     cx.update(|_| drop(view));
