@@ -92,18 +92,23 @@ fn detach_head(fs: &Arc<FakeFs>, root: &str) {
     .unwrap();
 }
 
-async fn open_project(fs: &Arc<FakeFs>, roots: &[&str], cx: &mut TestAppContext) -> Entity<Project> {
-    let project = Project::test(
-        fs.clone(),
-        roots.iter().map(|root| Path::new(*root)),
-        cx,
-    )
-    .await;
+async fn open_project(
+    fs: &Arc<FakeFs>,
+    roots: &[&str],
+    cx: &mut TestAppContext,
+) -> Entity<Project> {
+    let project = Project::test(fs.clone(), roots.iter().map(|root| Path::new(*root)), cx).await;
     cx.run_until_parked();
     project
 }
 
-fn add_pull_request(fakes: &FakeGitHubDependencies, name: &str, number: u64, branch: &str, head: &str) {
+fn add_pull_request(
+    fakes: &FakeGitHubDependencies,
+    name: &str,
+    number: u64,
+    branch: &str,
+    head: &str,
+) {
     fakes.github.add_pull_request(
         "github.com",
         "octo",
@@ -150,7 +155,11 @@ fn send_message(thread_id: ThreadId, cx: &mut TestAppContext) {
                 .entry(thread_id)
                 .and_then(|metadata| metadata.interacted_at)
                 .unwrap_or_else(|| time(0));
-            store.update_interacted_at(&thread_id, interacted_at + chrono::Duration::minutes(1), cx);
+            store.update_interacted_at(
+                &thread_id,
+                interacted_at + chrono::Duration::minutes(1),
+                cx,
+            );
         })
     });
     cx.run_until_parked();
@@ -246,8 +255,14 @@ async fn test_new_thread_links_the_open_pull_request_of_its_branch(cx: &mut Test
     let _project = open_project(&fs, &[PROJECT], cx).await;
 
     let thread = create_thread(&[PROJECT], time(0), cx);
-    assert_eq!(thread_branch(&store, thread, PROJECT, cx).as_deref(), Some("feature"));
-    assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#12 Open, discovered"]);
+    assert_eq!(
+        thread_branch(&store, thread, PROJECT, cx).as_deref(),
+        Some("feature")
+    );
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#12 Open, discovered"]
+    );
 }
 
 #[gpui::test]
@@ -356,8 +371,14 @@ async fn test_thread_branch_is_kept_during_a_detached_head(cx: &mut TestAppConte
     cx.run_until_parked();
     send_message(thread, cx);
 
-    assert_eq!(thread_branch(&store, thread, PROJECT, cx).as_deref(), Some("feature"));
-    assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#12 Open, discovered"]);
+    assert_eq!(
+        thread_branch(&store, thread, PROJECT, cx).as_deref(),
+        Some("feature")
+    );
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#12 Open, discovered"]
+    );
 }
 
 #[gpui::test]
@@ -396,7 +417,10 @@ async fn test_merged_pull_request_stays_until_new_commits_exist(cx: &mut TestApp
     add_repository(&fs, PROJECT, "app", "feature", "head").await;
     let _project = open_project(&fs, &[PROJECT], cx).await;
     let thread = create_thread(&[PROJECT], time(0), cx);
-    assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#4 Open, discovered"]);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#4 Open, discovered"]
+    );
 
     fakes
         .github
@@ -421,7 +445,10 @@ async fn test_merged_pull_request_stays_until_new_commits_exist(cx: &mut TestApp
     });
     cx.update(|cx| store.update(cx, |store, cx| store.repository_pushed(&repository, cx)));
     cx.run_until_parked();
-    assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#9 Open, discovered"]);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#9 Open, discovered"]
+    );
 }
 
 #[gpui::test]
@@ -434,7 +461,10 @@ async fn test_links_survive_reopening_the_store(cx: &mut TestAppContext) {
     add_repository(&fs, PROJECT, "app", "feature", "tip").await;
     let _project = open_project(&fs, &[PROJECT], cx).await;
     let thread = create_thread(&[PROJECT], time(0), cx);
-    assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#12 Open, discovered"]);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#12 Open, discovered"]
+    );
 
     checkout(&fs, PROJECT, "other", "other-tip");
     cx.run_until_parked();
@@ -443,8 +473,14 @@ async fn test_links_survive_reopening_the_store(cx: &mut TestAppContext) {
 
     let store = start_store(&fakes, cx);
     cx.run_until_parked();
-    assert_eq!(thread_branch(&store, thread, PROJECT, cx).as_deref(), Some("feature"));
-    assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#12 Open, discovered"]);
+    assert_eq!(
+        thread_branch(&store, thread, PROJECT, cx).as_deref(),
+        Some("feature")
+    );
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#12 Open, discovered"]
+    );
     assert_eq!(pull_requests_read(&fakes), vec![12]);
 }
 
@@ -464,7 +500,10 @@ async fn test_thread_branch_change_survives_reopening_the_store(cx: &mut TestApp
 
     let store = start_store(&fakes, cx);
     cx.run_until_parked();
-    assert_eq!(thread_branch(&store, thread, PROJECT, cx).as_deref(), Some("second"));
+    assert_eq!(
+        thread_branch(&store, thread, PROJECT, cx).as_deref(),
+        Some("second")
+    );
 }
 
 #[gpui::test]
@@ -541,7 +580,10 @@ async fn test_closed_link_without_the_tip_is_dropped_and_searched_again(cx: &mut
     // The search follows and links an open pull request from the branch.
     add_pull_request(&fakes, "app", 31, "feature", "tip");
     focus(&store, cx);
-    assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#31 Open, discovered"]);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#31 Open, discovered"]
+    );
 }
 
 #[gpui::test]
@@ -615,7 +657,10 @@ async fn test_pull_request_is_finished_only_if_it_ended_after_the_thread_was_cre
 
     let earlier_thread = create_thread(&[PROJECT], time(0), cx);
     let later_thread = create_thread(&[PROJECT], time(10), cx);
-    assert_eq!(linked(&store, earlier_thread, cx), vec!["project: octo/app#8 Open, discovered"]);
+    assert_eq!(
+        linked(&store, earlier_thread, cx),
+        vec!["project: octo/app#8 Open, discovered"]
+    );
 
     fakes
         .github
@@ -649,7 +694,10 @@ async fn test_no_lookup_for_a_thread_on_the_default_branch(cx: &mut TestAppConte
     let _project = open_project(&fs, &[PROJECT], cx).await;
 
     let thread = create_thread(&[PROJECT], time(0), cx);
-    assert_eq!(thread_branch(&store, thread, PROJECT, cx).as_deref(), Some("main"));
+    assert_eq!(
+        thread_branch(&store, thread, PROJECT, cx).as_deref(),
+        Some("main")
+    );
     assert_eq!(linked(&store, thread, cx), Vec::<String>::new());
     assert_eq!(fakes.github.requests(), Vec::new());
 }
@@ -666,7 +714,10 @@ async fn test_archived_threads_are_never_looked_up(cx: &mut TestAppContext) {
     let thread = create_thread(&[PROJECT], time(0), cx);
     checkout(&fs, PROJECT, "other", "other-tip");
     cx.run_until_parked();
-    assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#12 Open, discovered"]);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#12 Open, discovered"]
+    );
 
     archive_thread(thread, cx);
     assert_eq!(linked(&store, thread, cx), Vec::<String>::new());
@@ -677,7 +728,16 @@ async fn test_archived_threads_are_never_looked_up(cx: &mut TestAppContext) {
         .github
         .requests()
         .iter()
-        .filter_map(|request| Some(request.variables.as_ref()?.get("head")?.as_str()?.to_string()))
+        .filter_map(|request| {
+            Some(
+                request
+                    .variables
+                    .as_ref()?
+                    .get("head")?
+                    .as_str()?
+                    .to_string(),
+            )
+        })
         .collect::<Vec<_>>();
     assert_eq!(requested_heads, vec!["other".to_string()]);
     assert_eq!(pull_requests_read(&fakes), Vec::<u64>::new());
@@ -693,15 +753,56 @@ async fn test_link_is_read_by_number_when_its_repository_is_not_open(cx: &mut Te
     add_repository(&fs, PROJECT, "app", "feature", "tip").await;
     let project = open_project(&fs, &[PROJECT], cx).await;
     let thread = create_thread(&[PROJECT], time(0), cx);
-    assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#12 Open, discovered"]);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#12 Open, discovered"]
+    );
 
     // Closing the project, as when the Thread's workspace closes.
     drop(project);
     cx.run_until_parked();
     fakes.github.take_requests();
     focus(&store, cx);
-    assert_eq!(linked(&store, thread, cx), vec!["project: octo/app#12 Open, discovered"]);
+    assert_eq!(
+        linked(&store, thread, cx),
+        vec!["project: octo/app#12 Open, discovered"]
+    );
     assert_eq!(pull_requests_read(&fakes), vec![12]);
+}
+
+#[gpui::test]
+async fn test_linked_threads_of_a_pull_request(cx: &mut TestAppContext) {
+    let fakes = init_thread_test(cx);
+    add_github_repository(&fakes, "octo", "app");
+    add_pull_request(&fakes, "app", 12, "feature", "tip");
+    let store = start_store(&fakes, cx);
+    let fs = FakeFs::new(cx.executor());
+    add_repository(&fs, PROJECT, "app", "feature", "tip").await;
+    let _project = open_project(&fs, &[PROJECT], cx).await;
+
+    let first = create_thread(&[PROJECT], time(0), cx);
+    let second = create_thread(&[PROJECT], time(1), cx);
+    let archived = create_thread(&[PROJECT], time(2), cx);
+    archive_thread(archived, cx);
+
+    let linked_threads = store.read_with(cx, |store, cx| {
+        store.linked_threads(&pull_request_key("app", 12), cx)
+    });
+    let thread_ids = linked_threads
+        .iter()
+        .map(|linked| linked.thread_id)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(linked_threads.len(), 2);
+    assert_eq!(thread_ids, [first, second].into_iter().collect());
+    for linked in &linked_threads {
+        assert_eq!(linked.title, "Thread");
+        assert_eq!(linked.folder, Path::new(PROJECT));
+    }
+    assert_eq!(
+        store.read_with(cx, |store, cx| store
+            .linked_threads(&pull_request_key("app", 13), cx)),
+        Vec::new()
+    );
 }
 
 #[gpui::test]

@@ -6280,6 +6280,7 @@ impl Sidebar {
                 ix,
                 store.linked_pull_requests(thread.metadata.thread_id, cx),
                 store.folders_without_pull_request(thread.metadata.thread_id, cx),
+                self.pull_request_opener(),
             )
         });
 
@@ -7492,6 +7493,24 @@ impl Sidebar {
             )
             .child(div().flex_1())
             .child(self.render_recent_projects_button(cx))
+    }
+
+    /// Opens a pull request's tab in the active workspace. The sidebar isn't
+    /// inside the workspace, so the action is dispatched from its focused pane.
+    fn pull_request_opener(&self) -> pull_request_badge::OpenPullRequest {
+        let multi_workspace = self.multi_workspace.clone();
+        Rc::new(move |key, window, cx| {
+            let Some(workspace) = multi_workspace
+                .upgrade()
+                .map(|multi_workspace| multi_workspace.read(cx).workspace().clone())
+            else {
+                return;
+            };
+            workspace
+                .read(cx)
+                .focus_handle(cx)
+                .dispatch_action(&key.open_action(), window, cx);
+        })
     }
 
     fn active_workspace(&self, cx: &App) -> Option<Entity<Workspace>> {

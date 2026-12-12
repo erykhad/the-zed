@@ -953,3 +953,22 @@ pub mod git_panel {
         ]
     );
 }
+
+pub mod github {
+    use gpui::{Action, SharedString};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    /// Opens a GitHub pull request in a tab, or focuses its tab if it is open.
+    #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema, Action)]
+    #[action(namespace = github)]
+    #[serde(deny_unknown_fields)]
+    pub struct OpenPullRequest {
+        /// The GitHub host, such as `github.com`.
+        pub host: SharedString,
+        pub owner: SharedString,
+        /// The repository name.
+        pub name: SharedString,
+        pub number: u64,
+    }
+}

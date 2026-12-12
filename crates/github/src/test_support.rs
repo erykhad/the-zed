@@ -143,6 +143,7 @@ pub struct FakeRepository {
 pub struct FakePullRequest {
     pub number: u64,
     pub title: String,
+    pub body: String,
     /// `OPEN`, `CLOSED` or `MERGED`.
     pub state: &'static str,
     pub is_draft: bool,
@@ -158,7 +159,26 @@ pub struct FakePullRequest {
     pub checks: Option<&'static str>,
     /// When it was merged or closed, in RFC 3339.
     pub closed_at: Option<String>,
+    pub review_conversations: Vec<FakeReviewConversation>,
 }
+
+#[derive(Clone, Debug, Default)]
+pub struct FakeReviewConversation {
+    pub is_resolved: bool,
+}
+
+impl FakeReviewConversation {
+    pub fn unresolved() -> Self {
+        Self { is_resolved: false }
+    }
+
+    pub fn resolved() -> Self {
+        Self { is_resolved: true }
+    }
+}
+
+/// How many Review Conversations the fake returns per page, as GitHub does for `first: 100`.
+const REVIEW_CONVERSATION_PAGE_SIZE: usize = 100;
 
 impl FakePullRequest {
     /// An open pull request from `head_owner/head_repository:head_ref_name`.
@@ -172,6 +192,7 @@ impl FakePullRequest {
         Self {
             number,
             title: format!("Pull request {number}"),
+            body: String::new(),
             state: "OPEN",
             is_draft: false,
             head_owner: head_owner.to_string(),
@@ -182,6 +203,7 @@ impl FakePullRequest {
             mergeable: "MERGEABLE",
             checks: None,
             closed_at: None,
+            review_conversations: Vec::new(),
         }
     }
 
@@ -257,6 +279,30 @@ impl FakeGitHub {
             .entry(repository_key(host, owner, name))
             .or_default()
             .push(pull_request);
+    }
+
+    /// Changes a pull request in `owner/name`.
+    pub fn update_pull_request(
+        &self,
+        host: &str,
+        owner: &str,
+        name: &str,
+        number: u64,
+        update: impl FnOnce(&mut FakePullRequest),
+    ) {
+        if let Some(pull_request) = self
+            .state
+            .lock()
+            .pull_requests
+            .get_mut(&repository_key(host, owner, name))
+            .and_then(|pull_requests| {
+                pull_requests
+                    .iter_mut()
+                    .find(|pull_request| pull_request.number == number)
+            })
+        {
+            update(pull_request);
+        }
     }
 
     /// Changes a pull request's state, such as to `MERGED`.
@@ -462,6 +508,41 @@ async fn handle_request(
                 repository_with_parent(&state, &host, &variable("owner"), &variable("name"));
             return json_response(200, response);
         }
+        if query.contains("query PullRequestReviewThreads(") {
+            let variables = variables.unwrap_or_default();
+            let variable = |name: &str| {
+                variables
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let number = variables
+                .get("number")
+                .and_then(Value::as_u64)
+                .unwrap_or_default();
+            let pull_request = state
+                .pull_requests
+                .get(&repository_key(
+                    &host,
+                    &variable("owner"),
+                    &variable("name"),
+                ))
+                .and_then(|pull_requests| {
+                    pull_requests
+                        .iter()
+                        .find(|pull_request| pull_request.number == number)
+                });
+            let response = match pull_request {
+                Some(pull_request) => json!({
+                    "data": { "repository": { "pullRequest": {
+                        "reviewThreads": review_threads_page(pull_request, Some(&variable("after"))),
+                    } } }
+                }),
+                None => json!({ "data": { "repository": { "pullRequest": null } } }),
+            };
+            return json_response(200, response);
+        }
         return json_response(200, json!({ "errors": [{ "message": "unknown query" }] }));
     }
 
@@ -569,6 +650,7 @@ fn pull_request_node(host: &str, owner: &str, name: &str, pull_request: &FakePul
     json!({
         "number": pull_request.number,
         "title": pull_request.title,
+        "body": pull_request.body,
         "url": format!("https://{host}/{owner}/{name}/pull/{}", pull_request.number),
         "state": pull_request.state,
         "isDraft": pull_request.is_draft,
@@ -581,6 +663,7 @@ fn pull_request_node(host: &str, owner: &str, name: &str, pull_request: &FakePul
         },
         "reviewDecision": pull_request.review_decision,
         "mergeable": pull_request.mergeable,
+        "reviewThreads": review_threads_page(pull_request, None),
         "commits": {
             "nodes": [{
                 "commit": {
@@ -588,6 +671,27 @@ fn pull_request_node(host: &str, owner: &str, name: &str, pull_request: &FakePul
                 }
             }]
         },
+    })
+}
+
+/// A page of Review Conversations. Cursors are the index of the first
+/// conversation on the next page.
+fn review_threads_page(pull_request: &FakePullRequest, after: Option<&str>) -> Value {
+    let start = after
+        .and_then(|after| after.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(pull_request.review_conversations.len());
+    let end = (start + REVIEW_CONVERSATION_PAGE_SIZE).min(pull_request.review_conversations.len());
+    let has_next_page = end < pull_request.review_conversations.len();
+    json!({
+        "pageInfo": {
+            "hasNextPage": has_next_page,
+            "endCursor": has_next_page.then(|| end.to_string()),
+        },
+        "nodes": pull_request.review_conversations[start..end]
+            .iter()
+            .map(|conversation| json!({ "isResolved": conversation.is_resolved }))
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -695,6 +799,7 @@ fn create_pull_request(
     let head_sha = format!("{head_ref_name}-tip");
     pull_requests.push(FakePullRequest {
         title: title.clone(),
+        body: field("body"),
         is_draft: draft,
         ..FakePullRequest::open(number, &head_owner, name, &head_ref_name, &head_sha)
     });
@@ -703,6 +808,7 @@ fn create_pull_request(
         json!({
             "number": number,
             "title": title,
+            "body": field("body"),
             "html_url": format!("https://{host}/{owner}/{name}/pull/{number}"),
             "draft": draft,
             "head": {
