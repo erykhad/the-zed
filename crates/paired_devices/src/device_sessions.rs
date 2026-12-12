@@ -23,11 +23,12 @@ use crate::{
     acp_endpoint::{
         AgentsResponse, ChangedFile, ChangedFilesRequest, ChangedFilesResponse, DeviceConnectionTo,
         DeviceRequest, MessageQueueNotification, PermissionWithdrawnNotification, ProjectsResponse,
-        QueuedMessage, ThreadStatusNotification,
+        PullRequestsResponse, QueuedMessage, ThreadPullRequest, ThreadPullRequestsNotification,
+        ThreadStatusNotification,
     },
     permissions,
     projects::{agent_by_id, available_agents},
-    session_config,
+    pull_requests, session_config,
     thread_mirror::ThreadMirror,
     threads::{
         OpenThreadError, OpenedThread, StartedThread, ThreadDirectory, ThreadDirectoryEvent,
@@ -40,7 +41,10 @@ pub(crate) struct DeviceSessions {
     directory: Entity<ThreadDirectory>,
     open_sessions: HashMap<ThreadId, OpenSession>,
     next_prompt_id: usize,
+    /// The listed Threads' pull requests as the device was last told, for Threads that have any.
+    pull_requests: HashMap<ThreadId, Vec<ThreadPullRequest>>,
     _directory_subscription: Subscription,
+    _pull_request_subscriptions: Vec<Subscription>,
 }
 
 struct OpenSession {
@@ -92,13 +96,58 @@ impl DeviceSessions {
             close_for_device(thread_ids, cx);
         })
         .detach();
+        // A Thread's pull requests change with the store, and a Thread becomes listed or stops
+        // being listed with its metadata.
+        let mut pull_request_subscriptions = Vec::new();
+        if let Some(store) = github::PullRequestStore::global(cx) {
+            pull_request_subscriptions
+                .push(cx.observe(&store, |this, _, cx| this.send_pull_request_changes(cx)));
+        }
+        if let Some(metadata) = agent_ui::thread_metadata_store::ThreadMetadataStore::try_global(cx)
+        {
+            pull_request_subscriptions
+                .push(cx.observe(&metadata, |this, _, cx| this.send_pull_request_changes(cx)));
+        }
+        let mut pull_requests = pull_requests::listed_pull_requests(cx);
+        pull_requests.retain(|_, list| !list.is_empty());
         Self {
             connection,
             directory,
             open_sessions: HashMap::default(),
             next_prompt_id: 0,
+            pull_requests,
             _directory_subscription: directory_subscription,
+            _pull_request_subscriptions: pull_request_subscriptions,
         }
+    }
+
+    /// Sends `_zed/thread_pull_requests` for each listed Thread whose pull requests changed.
+    fn send_pull_request_changes(&mut self, cx: &App) {
+        let mut listed = pull_requests::listed_pull_requests(cx);
+        let mut changed = listed
+            .iter()
+            .filter(|(thread_id, list)| {
+                self.pull_requests
+                    .get(thread_id)
+                    .map_or(!list.is_empty(), |sent| sent != *list)
+            })
+            .map(|(thread_id, list)| (*thread_id, list.clone()))
+            .collect::<Vec<_>>();
+        changed.sort_by_key(|(thread_id, _)| thread_id.to_key_string());
+        for (thread_id, pull_requests) in changed {
+            self.connection
+                .send_notification(ThreadPullRequestsNotification {
+                    session_id: session_id(thread_id),
+                    pull_requests,
+                })
+                .log_err();
+        }
+        listed.retain(|_, list| !list.is_empty());
+        self.pull_requests = listed;
+    }
+
+    fn pull_request_thread_id(&self, session_id: &acp::SessionId, cx: &App) -> Option<ThreadId> {
+        self.directory.read(cx).thread_id(session_id, cx)
     }
 
     pub(crate) fn handle_request(&mut self, request: DeviceRequest, cx: &mut Context<Self>) {
@@ -184,6 +233,49 @@ impl DeviceSessions {
             }
             DeviceRequest::SetConfigOption(request, responder) => {
                 self.set_config_option(request, responder, cx)
+            }
+            DeviceRequest::PullRequests(responder) => {
+                responder
+                    .respond(PullRequestsResponse {
+                        threads: pull_requests::pull_requests_response(cx),
+                    })
+                    .log_err();
+            }
+            DeviceRequest::PullRequestDiscussion(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => pull_requests::discussion(thread_id, request, responder, cx),
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
+            DeviceRequest::PullRequestChecks(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => pull_requests::checks(thread_id, request, responder, cx),
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
+            DeviceRequest::DiscussionMessage(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => {
+                        pull_requests::discussion_message(thread_id, request, responder, cx)
+                    }
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
+            }
+            DeviceRequest::FixChecksMessage(request, responder) => {
+                match self.pull_request_thread_id(&request.session_id, cx) {
+                    Some(thread_id) => {
+                        pull_requests::fix_checks_message(thread_id, request, responder, cx)
+                    }
+                    None => {
+                        responder.respond_with_error(not_found_error()).log_err();
+                    }
+                }
             }
         }
     }
@@ -835,6 +927,10 @@ async fn attach(
         cx.update(|cx| session_config::config_options(&thread, cx))
             .await,
     )
+}
+
+fn not_found_error() -> RpcError {
+    OpenThreadError::NotFound.to_rpc_error()
 }
 
 fn not_open_error() -> RpcError {

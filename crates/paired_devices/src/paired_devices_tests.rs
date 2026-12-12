@@ -49,9 +49,12 @@ use crate::{
     PAIRED_DEVICE_TAG, PAIRING_CODE_LIFETIME, PAIRING_PAYLOAD_VERSION, PairedDevicesDb,
     PairingError, PairingRequest, PairingResponse, PairingSession, PairingState,
     PermissionWithdrawnNotification, ProjectsRequest, QueuedMessage, REMOTE_PROJECT_UNAVAILABLE,
-    RemoteHost, RemoteKind, TailnetIdentity, TailscaleSetup, TailscaleStatus, ThreadStatus,
-    ThreadStatusNotification, UnavailableProject, UnavailableReason, projects::ProjectLocation,
+    RemoteHost, RemoteKind, TailnetIdentity, TailscaleSetup, TailscaleStatus,
+    ThreadPullRequestsNotification, ThreadStatus, ThreadStatusNotification, UnavailableProject,
+    UnavailableReason, projects::ProjectLocation,
 };
+
+mod pull_request_tests;
 
 fn identity() -> TailnetIdentity {
     TailnetIdentity {
@@ -156,6 +159,7 @@ enum DeviceNotification {
     ThreadStatus(ThreadStatusNotification),
     MessageQueue(MessageQueueNotification),
     PermissionWithdrawn(PermissionWithdrawnNotification),
+    PullRequests(ThreadPullRequestsNotification),
 }
 
 type PermissionPrompt = (
@@ -234,6 +238,18 @@ impl TestDevice {
                             notifications
                                 .lock()
                                 .push(DeviceNotification::PermissionWithdrawn(notification));
+                            Ok(())
+                        }
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .on_receive_notification(
+                    {
+                        let notifications = notifications.clone();
+                        async move |notification: ThreadPullRequestsNotification, _connection| {
+                            notifications
+                                .lock()
+                                .push(DeviceNotification::PullRequests(notification));
                             Ok(())
                         }
                     },

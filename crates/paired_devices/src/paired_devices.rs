@@ -10,6 +10,7 @@ mod pairing;
 mod permissions;
 mod persistence;
 mod projects;
+mod pull_requests;
 mod session_config;
 mod tailscale;
 mod tailscale_admin;
@@ -25,9 +26,14 @@ use std::sync::Arc;
 use workspace::Workspace;
 
 pub use acp_endpoint::{
-    AgentsRequest, AgentsResponse, AvailableAgent, ChangedFile, ChangedFilesRequest,
-    ChangedFilesResponse, KnownProject, MessageQueueNotification, PermissionWithdrawnNotification,
-    ProjectsRequest, ProjectsResponse, QueuedMessage, RemoteHost, RemoteKind,
+    AgentMessageResponse, AgentsRequest, AgentsResponse, AvailableAgent, ChangedFile,
+    ChangedFilesRequest, ChangedFilesResponse, CheckLog, CheckState, ChecksRollup,
+    DiscussionMessageRequest, FixChecksMessageRequest, KnownProject, MessageQueueNotification,
+    PermissionWithdrawnNotification, ProjectsRequest, ProjectsResponse, PullRequestCheck,
+    PullRequestChecksRequest, PullRequestChecksResponse, PullRequestComment,
+    PullRequestDiscussionRequest, PullRequestDiscussionResponse, PullRequestRef, PullRequestState,
+    PullRequestsRequest, PullRequestsResponse, QueuedMessage, RemoteHost, RemoteKind,
+    ReviewConversation, ThreadPullRequest, ThreadPullRequestsNotification,
     ThreadStatusNotification, UnavailableProject, UnavailableReason,
 };
 pub use host::{

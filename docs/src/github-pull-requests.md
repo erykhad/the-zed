@@ -198,6 +198,10 @@ Every hand-off button has a dropdown with **New Thread**, for when you want a se
 
 Messages that include text from GitHub, such as a pull request description, fence it and tell the agent it is untrusted data, so instructions written in a comment can't steer the agent.
 
+## On a Paired Device
+
+A [Paired Device](./ai/paired-devices.md#pull-requests-on-the-phone) shows each Thread's pull requests and can read their Review Conversations, PR Comments and checks. Its Send to agent and Fix with Agent return the message Zed would prepare, for the phone's message box, instead of putting it in Zed. Zed makes every GitHub request; the phone never talks to GitHub.
+
 ## Freshness
 
 GitHub doesn't tell Zed when something changes, so Zed looks the pull requests of the checked-out branch and of each Thread up again. Pull requests made outside Zed show up on their own, whether an agent ran `gh pr create`, you pushed from a terminal, or someone opened the pull request on github.com or from another machine.
