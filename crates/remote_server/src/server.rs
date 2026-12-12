@@ -109,13 +109,17 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
             stdin_socket,
             stdout_socket,
             stderr_socket,
-        } => execute_run(
-            log_file,
-            pid_file,
-            stdin_socket,
-            stdout_socket,
-            stderr_socket,
-        ),
+        } => {
+            let result = execute_run(
+                log_file,
+                pid_file.clone(),
+                stdin_socket.clone(),
+                stdout_socket.clone(),
+                stderr_socket.clone(),
+            );
+            remove_server_state(&pid_file, [&stdin_socket, &stdout_socket, &stderr_socket]);
+            result
+        }
         Commands::Proxy {
             identifier,
             reconnect,
@@ -846,8 +850,8 @@ pub enum ExecuteProxyError {
         path: PathBuf,
     },
 
-    #[error("Failed to kill existing server with pid '{pid}'")]
-    KillRunningServer { pid: u32 },
+    #[error("A server with this name is already running with pid '{pid}'")]
+    ServerAlreadyRunning { pid: u32 },
 
     #[error("failed to spawn server")]
     SpawnServer(#[source] SpawnServerError),
@@ -898,31 +902,9 @@ pub(crate) fn execute_proxy(
     ))
     .detach();
     log::info!("starting proxy process. PID: {}", std::process::id());
-    let server_pid = {
-        let server_pid = check_pid_file(&server_paths.pid_file).map_err(|source| {
-            ExecuteProxyError::CheckPidFile {
-                source,
-                path: server_paths.pid_file.clone(),
-            }
-        })?;
-        if is_reconnecting {
-            match server_pid {
-                None => {
-                    log::error!("attempted to reconnect, but no server running");
-                    return Err(ExecuteProxyError::ServerNotRunning(
-                        ProxyLaunchError::ServerNotRunning,
-                    ));
-                }
-                Some(server_pid) => server_pid,
-            }
-        } else {
-            if let Some(pid) = server_pid {
-                log::info!(
-                    "proxy found server already running with PID {}. Killing process and cleaning up files...",
-                    pid
-                );
-                kill_running_server(pid, &server_paths)?;
-            }
+    let server_pid = match server_to_attach(&server_paths, is_reconnecting)? {
+        Some(server_pid) => server_pid,
+        None => {
             gpui::block_on(spawn_server(&server_paths)).map_err(ExecuteProxyError::SpawnServer)?;
             std::fs::read_to_string(&server_paths.pid_file)
                 .and_then(|contents| {
@@ -1014,30 +996,47 @@ pub(crate) fn execute_proxy(
     Ok(())
 }
 
-fn kill_running_server(pid: u32, paths: &ServerPaths) -> Result<(), ExecuteProxyError> {
-    log::info!("killing existing server with PID {}", pid);
-    let system = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::nothing().with_processes(sysinfo::ProcessRefreshKind::nothing()),
-    );
+/// Returns the running server a proxy should forward to, or `None` when it should spawn one.
+///
+/// A fresh connection never takes over or kills a running server: its name is random, so a
+/// server with that name belongs to another connection.
+fn server_to_attach(
+    paths: &ServerPaths,
+    is_reconnecting: bool,
+) -> Result<Option<u32>, ExecuteProxyError> {
+    let server_pid =
+        check_pid_file(&paths.pid_file).map_err(|source| ExecuteProxyError::CheckPidFile {
+            source,
+            path: paths.pid_file.clone(),
+        })?;
+    match (server_pid, is_reconnecting) {
+        (Some(pid), true) => Ok(Some(pid)),
+        (None, true) => {
+            log::error!("attempted to reconnect, but no server running");
+            Err(ExecuteProxyError::ServerNotRunning(
+                ProxyLaunchError::ServerNotRunning,
+            ))
+        }
+        (Some(pid), false) => Err(ExecuteProxyError::ServerAlreadyRunning { pid }),
+        (None, false) => Ok(None),
+    }
+}
 
-    if let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) {
-        let killed = process.kill();
-        if !killed {
-            return Err(ExecuteProxyError::KillRunningServer { pid });
+/// Removes the pid file and sockets of an exiting server, then its state folder if nothing else
+/// is left in it.
+fn remove_server_state(pid_file: &Path, sockets: [&Path; 3]) {
+    for file in std::iter::once(pid_file).chain(sockets) {
+        if let Err(error) = std::fs::remove_file(file)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("failed to remove {file:?}: {error}");
         }
     }
-
-    for file in [
-        &paths.pid_file,
-        &paths.stdin_socket,
-        &paths.stdout_socket,
-        &paths.stderr_socket,
-    ] {
-        log::debug!("cleaning up file {:?} before starting new server", file);
-        std::fs::remove_file(file).ok();
+    if let Some(server_dir) = pid_file.parent()
+        && let Err(error) = std::fs::remove_dir(server_dir)
+    {
+        log::warn!("failed to remove server state folder {server_dir:?}: {error}");
     }
-
-    Ok(())
 }
 
 #[derive(Debug, Error)]
@@ -1404,6 +1403,104 @@ fn is_file_in_use(file_name: &OsStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn server_paths_in(state_dir: &Path, server_name: &str) -> ServerPaths {
+        let server_dir = state_dir.join(server_name);
+        std::fs::create_dir_all(&server_dir).expect("create server dir");
+        ServerPaths {
+            log_file: state_dir.join(format!("server-{server_name}.log")),
+            pid_file: server_dir.join("server.pid"),
+            stdin_socket: server_dir.join("stdin.sock"),
+            stdout_socket: server_dir.join("stdout.sock"),
+            stderr_socket: server_dir.join("stderr.sock"),
+        }
+    }
+
+    #[test]
+    fn fresh_connection_refuses_a_running_server_it_did_not_start() {
+        let state_dir = tempfile::tempdir().expect("create state dir");
+        let paths = server_paths_in(state_dir.path(), "0123456789abcdef");
+        let running_pid = std::process::id();
+        std::fs::write(&paths.pid_file, running_pid.to_string()).expect("write pid file");
+
+        let error = server_to_attach(&paths, false).expect_err("must not reuse the server");
+
+        assert!(
+            matches!(error, ExecuteProxyError::ServerAlreadyRunning { pid } if pid == running_pid),
+            "{error:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&paths.pid_file).expect("pid file kept"),
+            running_pid.to_string()
+        );
+    }
+
+    #[test]
+    fn fresh_connection_spawns_a_server_when_none_runs() {
+        let state_dir = tempfile::tempdir().expect("create state dir");
+        let paths = server_paths_in(state_dir.path(), "0123456789abcdef");
+
+        assert_eq!(server_to_attach(&paths, false).expect("spawn"), None);
+    }
+
+    #[test]
+    fn reconnect_attaches_to_the_running_server() {
+        let state_dir = tempfile::tempdir().expect("create state dir");
+        let paths = server_paths_in(state_dir.path(), "0123456789abcdef");
+        let running_pid = std::process::id();
+        std::fs::write(&paths.pid_file, running_pid.to_string()).expect("write pid file");
+
+        assert_eq!(
+            server_to_attach(&paths, true).expect("attach"),
+            Some(running_pid)
+        );
+    }
+
+    #[test]
+    fn reconnect_fails_when_the_server_is_gone() {
+        let state_dir = tempfile::tempdir().expect("create state dir");
+        let paths = server_paths_in(state_dir.path(), "0123456789abcdef");
+
+        let error = server_to_attach(&paths, true).expect_err("no server to attach to");
+
+        assert!(
+            matches!(
+                error,
+                ExecuteProxyError::ServerNotRunning(ProxyLaunchError::ServerNotRunning)
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn exiting_server_removes_only_its_own_state_folder() {
+        let state_dir = tempfile::tempdir().expect("create state dir");
+        let exiting = server_paths_in(state_dir.path(), "0123456789abcdef");
+        let other = server_paths_in(state_dir.path(), "fedcba9876543210");
+        for paths in [&exiting, &other] {
+            for file in [
+                &paths.pid_file,
+                &paths.stdin_socket,
+                &paths.stdout_socket,
+                &paths.stderr_socket,
+            ] {
+                std::fs::write(file, "").expect("create state file");
+            }
+        }
+
+        remove_server_state(
+            &exiting.pid_file,
+            [
+                &exiting.stdin_socket,
+                &exiting.stdout_socket,
+                &exiting.stderr_socket,
+            ],
+        );
+
+        assert!(!state_dir.path().join("0123456789abcdef").exists());
+        assert!(other.pid_file.exists());
+        assert!(other.stdin_socket.exists());
+    }
 
     #[cfg(unix)]
     mod unix {
