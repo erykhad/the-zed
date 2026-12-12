@@ -1613,11 +1613,38 @@ impl PullRequestStore {
         items: &[DiscussionItem],
         cx: &App,
     ) -> String {
-        let repository_name = self
-            .repository_for_path(folder)
-            .map(|repository| repository.read(cx).display_name())
-            .unwrap_or_else(|| key.repository.name.clone());
+        let repository_name = self.repository_name(key, folder, cx);
         discussion_message(&repository_name, folder, key, items)
+    }
+
+    /// The name of the local repository at `folder`, else of the pull
+    /// request's repository on GitHub.
+    fn repository_name(&self, key: &PullRequestKey, folder: &Path, cx: &App) -> SharedString {
+        self.repository_for_path(folder)
+            .map(|repository| repository.read(cx).display_name())
+            .unwrap_or_else(|| key.repository.name.clone())
+    }
+
+    /// The Thread's folder that has the pull request as its Linked Pull
+    /// Request. Fails with a message for the user when none has.
+    pub fn linked_folder(
+        &self,
+        thread_id: ThreadId,
+        key: &PullRequestKey,
+        cx: &App,
+    ) -> Result<PathBuf> {
+        self.linked_pull_requests(thread_id, cx)
+            .into_iter()
+            .find(|linked| linked.pull_request.key == *key)
+            .map(|linked| linked.folder)
+            .ok_or_else(|| {
+                anyhow!(
+                    "{}/{}#{} isn't linked to this Thread.",
+                    key.repository.owner,
+                    key.repository.name,
+                    key.number
+                )
+            })
     }
 
     /// The "Send to agent" message for the unresolved Review Conversations of
@@ -1628,18 +1655,9 @@ impl PullRequestStore {
         key: &PullRequestKey,
         cx: &mut Context<Self>,
     ) -> Task<Result<String>> {
-        let Some(folder) = self
-            .linked_pull_requests(thread_id, cx)
-            .into_iter()
-            .find(|linked| linked.pull_request.key == *key)
-            .map(|linked| linked.folder)
-        else {
-            return Task::ready(Err(anyhow!(
-                "{}/{}#{} isn't linked to this Thread.",
-                key.repository.owner,
-                key.repository.name,
-                key.number
-            )));
+        let folder = match self.linked_folder(thread_id, key, cx) {
+            Ok(folder) => folder,
+            Err(error) => return Task::ready(Err(error)),
         };
         let discussion = self.read_discussion(key, cx);
         let key = key.clone();
@@ -1692,6 +1710,125 @@ impl PullRequestStore {
                 )
             })
         })
+    }
+
+    /// The "Send to agent" message for chosen Review Conversations and PR
+    /// Comments of one of a Thread's Linked Pull Requests, by ID. They come
+    /// in the order the PR tab lists them: Review Conversations by file, then
+    /// PR Comments. Fails when an ID isn't on the pull request.
+    pub fn discussion_items_message(
+        &mut self,
+        thread_id: ThreadId,
+        key: &PullRequestKey,
+        review_conversation_ids: Vec<SharedString>,
+        pr_comment_ids: Vec<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String>> {
+        let folder = match self.linked_folder(thread_id, key, cx) {
+            Ok(folder) => folder,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let discussion = self.read_discussion(key, cx);
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let discussion = discussion.await?;
+            let conversations = discussion
+                .review_conversations_by_file()
+                .into_iter()
+                .flat_map(|file| file.review_conversations)
+                .filter(|conversation| review_conversation_ids.contains(&conversation.id));
+            let comments = discussion
+                .pr_comments
+                .iter()
+                .filter(|comment| pr_comment_ids.contains(&comment.id))
+                .cloned();
+            let items = conversations
+                .map(DiscussionItem::ReviewConversation)
+                .chain(comments.map(DiscussionItem::PrComment))
+                .collect::<Vec<_>>();
+            let missing = review_conversation_ids
+                .iter()
+                .find(|id| {
+                    !discussion
+                        .review_conversations
+                        .iter()
+                        .any(|conversation| conversation.id == **id)
+                })
+                .or_else(|| {
+                    pr_comment_ids.iter().find(|id| {
+                        !discussion
+                            .pr_comments
+                            .iter()
+                            .any(|comment| comment.id == **id)
+                    })
+                });
+            if let Some(id) = missing {
+                anyhow::bail!(
+                    "{}/{}#{} has nothing with the ID {id}. It may have been deleted.",
+                    key.repository.owner,
+                    key.repository.name,
+                    key.number
+                );
+            }
+            anyhow::ensure!(
+                !items.is_empty(),
+                "Choose Review Conversations or PR Comments to send."
+            );
+            this.read_with(cx, |this, cx| {
+                this.send_to_agent_message(&key, &folder, &items, cx)
+            })
+        })
+    }
+
+    /// The checks of a pull request: the ones a view follows, else read from
+    /// GitHub now, with the log tails of failed GitHub Actions jobs.
+    pub fn read_checks(
+        &self,
+        key: &PullRequestKey,
+        cx: &Context<Self>,
+    ) -> Task<Result<PullRequestChecks>> {
+        if let Some(checks) = self.checks(key) {
+            return Task::ready(Ok(checks.clone()));
+        }
+        if !self.enabled {
+            return Task::ready(Err(anyhow!("The GitHub integration is turned off.")));
+        }
+        let client = self.client.clone();
+        let key = key.clone();
+        cx.spawn(async move |_, cx| {
+            let host = key.repository.host.clone();
+            let token = client
+                .token(&host, cx)
+                .await
+                .with_context(|| format!("Zed has no GitHub token for {host}."))?;
+            client
+                .checks(&key, &token)
+                .await
+                .context("Couldn't read the checks from GitHub")?
+                .with_context(|| {
+                    format!(
+                        "GitHub has no pull request {}/{}#{} that your token can see.",
+                        key.repository.owner, key.repository.name, key.number
+                    )
+                })
+        })
+    }
+
+    /// The "Fix with agent" message for one of a Thread's Linked Pull
+    /// Requests, naming the Thread's folder, as Fix with Agent hands it off.
+    pub fn thread_fix_checks_message(
+        &self,
+        thread_id: ThreadId,
+        key: &PullRequestKey,
+        cx: &Context<Self>,
+    ) -> Task<Result<String>> {
+        let folder = match self.linked_folder(thread_id, key, cx) {
+            Ok(folder) => folder,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let repository_name = self.repository_name(key, &folder, cx);
+        let hand_off = self.fix_checks_hand_off(key, repository_name, folder, cx);
+        cx.background_spawn(async move { Ok(hand_off.await?.message) })
     }
 
     /// The "Write description with agent" hand-off for the pull request the
