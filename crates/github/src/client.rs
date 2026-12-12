@@ -15,8 +15,9 @@ use util::ResultExt as _;
 
 use crate::GitHubDependencies;
 use crate::pull_request::{
-    ChecksStatus, CreatePullRequestError, GitHubRepository, Mergeability, NewPullRequest,
-    PullRequest, PullRequestKey, PullRequestState, ReviewDecision,
+    ChecksStatus, Comment, CreatePullRequestError, GitHubRepository, Mergeability,
+    NewPullRequest, PullRequest, PullRequestDiscussion, PullRequestKey, PullRequestState,
+    ReviewConversation, ReviewDecision,
 };
 
 const GH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -570,6 +571,196 @@ impl Client {
         Ok(contained)
     }
 
+    /// Reads every Review Conversation, with all its comments, and every PR
+    /// Comment of a pull request, page by page.
+    pub async fn discussion(
+        &self,
+        key: &PullRequestKey,
+        token: &str,
+    ) -> Result<PullRequestDiscussion> {
+        let host = &key.repository.host;
+        let pull_request_variables = |after: Option<String>| {
+            json!({
+                "owner": key.repository.owner,
+                "name": key.repository.name,
+                "number": key.number,
+                "after": after,
+            })
+        };
+
+        let mut review_conversations = Vec::new();
+        let mut cursor = None;
+        loop {
+            let data: DiscussionData<ReviewConversationsPage> = self
+                .graphql(
+                    host,
+                    token,
+                    &format!("{REVIEW_CONVERSATIONS_QUERY}{REVIEW_CONVERSATION_FIELDS_FRAGMENT}"),
+                    pull_request_variables(cursor.take()),
+                )
+                .await?;
+            let Some(page) = data.into_page() else {
+                break;
+            };
+            for node in page.review_threads.nodes.into_iter().flatten() {
+                review_conversations.push(self.complete_conversation(host, node, token).await?);
+            }
+            cursor = page.review_threads.page_info.next_page();
+            if cursor.is_none() {
+                break;
+            }
+        }
+
+        let mut pr_comments = Vec::new();
+        loop {
+            let data: DiscussionData<PrCommentsPage> = self
+                .graphql(
+                    host,
+                    token,
+                    PR_COMMENTS_QUERY,
+                    pull_request_variables(cursor.take()),
+                )
+                .await?;
+            let Some(page) = data.into_page() else {
+                break;
+            };
+            pr_comments.extend(
+                page.comments
+                    .nodes
+                    .into_iter()
+                    .flatten()
+                    .map(CommentNode::into_comment),
+            );
+            cursor = page.comments.page_info.next_page();
+            if cursor.is_none() {
+                break;
+            }
+        }
+
+        Ok(PullRequestDiscussion {
+            review_conversations,
+            pr_comments,
+        })
+    }
+
+    /// Reads the comments of a Review Conversation after the first page.
+    async fn complete_conversation(
+        &self,
+        host: &SharedString,
+        node: ReviewConversationNode,
+        token: &str,
+    ) -> Result<ReviewConversation> {
+        let mut cursor = node.comments.page_info.next_page();
+        let mut conversation = node.into_review_conversation();
+        while let Some(after) = cursor.take() {
+            let data: ConversationCommentsData = self
+                .graphql(
+                    host,
+                    token,
+                    CONVERSATION_COMMENTS_QUERY,
+                    json!({ "id": conversation.id, "after": after }),
+                )
+                .await?;
+            let Some(node) = data.node else {
+                break;
+            };
+            conversation.comments.extend(
+                node.comments
+                    .nodes
+                    .into_iter()
+                    .flatten()
+                    .map(CommentNode::into_comment),
+            );
+            cursor = node.comments.page_info.next_page();
+        }
+        Ok(conversation)
+    }
+
+    /// Adds a comment to a Review Conversation.
+    pub async fn reply_to_review_conversation(
+        &self,
+        host: &SharedString,
+        conversation_id: &str,
+        body: &str,
+        token: &str,
+    ) -> Result<()> {
+        self.mutate(
+            host,
+            token,
+            "reply to",
+            ADD_REPLY_MUTATION,
+            json!({ "threadId": conversation_id, "body": body }),
+        )
+        .await
+    }
+
+    pub async fn set_review_conversation_resolved(
+        &self,
+        host: &SharedString,
+        conversation_id: &str,
+        resolved: bool,
+        token: &str,
+    ) -> Result<()> {
+        let (verb, mutation) = if resolved {
+            ("resolve", RESOLVE_MUTATION)
+        } else {
+            ("unresolve", UNRESOLVE_MUTATION)
+        };
+        self.mutate(
+            host,
+            token,
+            verb,
+            mutation,
+            json!({ "threadId": conversation_id }),
+        )
+        .await
+    }
+
+    /// Sends a mutation on a Review Conversation. Any error GitHub reports
+    /// fails it, with a message for the user.
+    async fn mutate(
+        &self,
+        host: &SharedString,
+        token: &str,
+        verb: &str,
+        mutation: &str,
+        variables: serde_json::Value,
+    ) -> Result<()> {
+        let body = serde_json::to_vec(&json!({ "query": mutation, "variables": variables }))?;
+        let response = self
+            .send(host, token, Method::POST, "graphql", Some(body))
+            .await?;
+        if response.status == StatusCode::FORBIDDEN {
+            bail!(
+                "You don't have permission to {verb} this Review Conversation: {}",
+                String::from_utf8_lossy(&response.body)
+            );
+        }
+        if !response.status.is_success() {
+            bail!(
+                "GitHub couldn't {verb} the Review Conversation ({}): {}",
+                response.status,
+                String::from_utf8_lossy(&response.body)
+            );
+        }
+        let response: GraphQlResponse<serde_json::Value> = serde_json::from_slice(&response.body)
+            .with_context(|| format!("failed to parse GitHub's response from {host}"))?;
+        let Some(error) = response.errors.into_iter().next() else {
+            return Ok(());
+        };
+        match error.kind.as_deref() {
+            Some("NOT_FOUND") => bail!("This Review Conversation no longer exists on GitHub."),
+            Some("FORBIDDEN") => bail!(
+                "You don't have permission to {verb} this Review Conversation: {}",
+                error.message
+            ),
+            _ => bail!(
+                "GitHub couldn't {verb} the Review Conversation: {}",
+                error.message
+            ),
+        }
+    }
+
     /// Reads the repository's default branch and its fork parent, if any.
     /// `None` when GitHub has no such repository, or it isn't visible with this token.
     pub async fn repository_with_parent(
@@ -961,6 +1152,16 @@ struct PageInfo {
     end_cursor: Option<String>,
 }
 
+impl PageInfo {
+    fn next_page(&self) -> Option<String> {
+        if self.has_next_page {
+            self.end_cursor.clone()
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReviewThreadNode {
@@ -1310,5 +1511,216 @@ impl PullRequestNode {
             }),
         };
         (pull_request, next_review_threads_page)
+    }
+}
+
+const REVIEW_CONVERSATIONS_QUERY: &str = "
+query PullRequestReviewConversations($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ...ReviewConversationFields }
+      }
+    }
+  }
+}
+";
+
+const REVIEW_CONVERSATION_FIELDS_FRAGMENT: &str = "
+fragment ReviewConversationFields on PullRequestReviewThread {
+  id
+  isResolved
+  isOutdated
+  path
+  line
+  startLine
+  originalLine
+  originalStartLine
+  diffSide
+  resolvedBy { login }
+  viewerCanReply
+  viewerCanResolve
+  viewerCanUnresolve
+  comments(first: 100) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id author { login } body createdAt url diffHunk }
+  }
+}
+";
+
+const CONVERSATION_COMMENTS_QUERY: &str = "
+query ReviewConversationComments($id: ID!, $after: String!) {
+  node(id: $id) {
+    ... on PullRequestReviewThread {
+      comments(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id author { login } body createdAt url diffHunk }
+      }
+    }
+  }
+}
+";
+
+const PR_COMMENTS_QUERY: &str = "
+query PullRequestComments($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      comments(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id author { login } body createdAt url }
+      }
+    }
+  }
+}
+";
+
+const ADD_REPLY_MUTATION: &str = "
+mutation AddReviewConversationReply($threadId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $threadId, body: $body}) {
+    comment { id }
+  }
+}
+";
+
+const RESOLVE_MUTATION: &str = "
+mutation ResolveReviewConversation($threadId: ID!) {
+  resolveReviewThread(input: {threadId: $threadId}) { thread { id isResolved } }
+}
+";
+
+const UNRESOLVE_MUTATION: &str = "
+mutation UnresolveReviewConversation($threadId: ID!) {
+  unresolveReviewThread(input: {threadId: $threadId}) { thread { id isResolved } }
+}
+";
+
+#[derive(Deserialize)]
+struct DiscussionData<T> {
+    repository: Option<DiscussionRepositoryNode<T>>,
+}
+
+impl<T> DiscussionData<T> {
+    fn into_page(self) -> Option<T> {
+        self.repository?.pull_request
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscussionRepositoryNode<T> {
+    pull_request: Option<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewConversationsPage {
+    review_threads: Connection<ReviewConversationNode>,
+}
+
+#[derive(Deserialize)]
+struct PrCommentsPage {
+    comments: Connection<CommentNode>,
+}
+
+#[derive(Deserialize)]
+struct ConversationCommentsData {
+    node: Option<ConversationCommentsNode>,
+}
+
+#[derive(Deserialize)]
+struct ConversationCommentsNode {
+    comments: Connection<CommentNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Connection<T> {
+    page_info: PageInfo,
+    nodes: Vec<Option<T>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewConversationNode {
+    id: String,
+    is_resolved: bool,
+    is_outdated: bool,
+    path: String,
+    line: Option<u32>,
+    start_line: Option<u32>,
+    original_line: Option<u32>,
+    original_start_line: Option<u32>,
+    diff_side: Option<String>,
+    resolved_by: Option<OwnerNode>,
+    viewer_can_reply: bool,
+    viewer_can_resolve: bool,
+    viewer_can_unresolve: bool,
+    comments: Connection<CommentNode>,
+}
+
+impl ReviewConversationNode {
+    fn into_review_conversation(self) -> ReviewConversation {
+        // Outdated ones have no current line, so they show where they were left.
+        let (line, start_line) = match self.line {
+            Some(line) => (Some(line), self.start_line),
+            None => (self.original_line, self.original_start_line),
+        };
+        let lines = line.map(|end| start_line.filter(|start| *start <= end).unwrap_or(end)..=end);
+        let comments = self
+            .comments
+            .nodes
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        let diff_hunk = comments
+            .first()
+            .and_then(|comment| comment.diff_hunk.clone())
+            .unwrap_or_default();
+        ReviewConversation {
+            id: self.id.into(),
+            path: self.path.into(),
+            lines,
+            on_old_side: self.diff_side.as_deref() == Some("LEFT"),
+            is_resolved: self.is_resolved,
+            is_outdated: self.is_outdated,
+            resolved_by: self.resolved_by.map(|login| login.login.into()),
+            can_reply: self.viewer_can_reply,
+            can_resolve: self.viewer_can_resolve,
+            can_unresolve: self.viewer_can_unresolve,
+            diff_hunk: diff_hunk.into(),
+            comments: comments.into_iter().map(CommentNode::into_comment).collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentNode {
+    id: String,
+    author: Option<OwnerNode>,
+    #[serde(default)]
+    body: String,
+    created_at: Option<String>,
+    #[serde(default)]
+    url: String,
+    diff_hunk: Option<String>,
+}
+
+impl CommentNode {
+    fn into_comment(self) -> Comment {
+        Comment {
+            id: self.id.into(),
+            author: self
+                .author
+                .map_or_else(|| "ghost".into(), |author| author.login.into()),
+            body: self.body.into(),
+            created_at: self.created_at.and_then(|created_at| {
+                DateTime::parse_from_rfc3339(&created_at)
+                    .map(|created_at| created_at.with_timezone(&Utc))
+                    .log_err()
+            }),
+            url: self.url.into(),
+        }
     }
 }

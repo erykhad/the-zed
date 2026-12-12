@@ -10,14 +10,14 @@ use crate::hand_off::{
 use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder};
 use crate::pull_request::{
     BranchPullRequest, CreatePullRequestError, GitHubRepository, LinkSource, LinkedPullRequest,
-    LinkedThread, NewPullRequest, PullRequest, PullRequestDefaults, PullRequestKey,
-    PullRequestTarget,
+    LinkedThread, NewPullRequest, PullRequest, PullRequestDefaults, PullRequestDiscussion,
+    PullRequestKey, PullRequestTarget,
 };
 use crate::{GitHubDependencies, GitHubSettings};
 use acp_thread::{AcpThread, AcpThreadEvent};
 use agent_ui::ThreadId;
 use agent_ui::thread_metadata_store::{ThreadMetadata, ThreadMetadataStore};
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use askpass::AskPassDelegate;
 use chrono::Utc;
 use collections::{HashMap, HashSet};
@@ -175,6 +175,8 @@ struct PushedState {
 #[derive(Default)]
 struct LinkLookup {
     pull_request: Option<PullRequest>,
+    /// Read only while a view shows the pull request.
+    discussion: Option<PullRequestDiscussion>,
     refresh: Option<Task<()>>,
     timer: Option<Task<()>>,
     timer_due: bool,
@@ -253,6 +255,15 @@ enum RefreshReason {
     Pushed,
     /// A token was saved or deleted. Replaces a running lookup, which may use the old token.
     TokenChanged,
+    /// Zed changed the pull request, such as resolving a Review Conversation.
+    /// Replaces a running lookup, which may predate the change.
+    Edited,
+}
+
+/// A change to a Review Conversation made from Zed.
+enum ReviewConversationEdit {
+    Reply(String),
+    SetResolved(bool),
 }
 
 enum Resolution {
@@ -541,6 +552,151 @@ impl PullRequestStore {
             .collect::<Vec<_>>();
         linked_threads.sort_by(|a, b| a.title.cmp(&b.title).then(a.folder.cmp(&b.folder)));
         linked_threads
+    }
+
+    /// The Review Conversations and PR Comments of a pull request a view
+    /// follows, once read. Refreshed with the pull request.
+    pub fn discussion(&self, key: &PullRequestKey) -> Option<&PullRequestDiscussion> {
+        self.link_lookups.get(key)?.discussion.as_ref()
+    }
+
+    /// Posts a reply to a Review Conversation, then reads the pull request
+    /// again. Fails with a message for the user, such as when the
+    /// conversation is gone or the token isn't allowed to reply.
+    pub fn reply_to_review_conversation(
+        &mut self,
+        key: &PullRequestKey,
+        conversation_id: SharedString,
+        body: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let body = body.trim().to_string();
+        if body.is_empty() {
+            return Task::ready(Err(anyhow!("The reply is empty.")));
+        }
+        self.edit_review_conversation(
+            key.clone(),
+            conversation_id,
+            ReviewConversationEdit::Reply(body),
+            cx,
+        )
+    }
+
+    /// Resolves or unresolves a Review Conversation, then reads the pull
+    /// request again, which updates its unresolved count everywhere.
+    pub fn set_review_conversation_resolved(
+        &mut self,
+        key: &PullRequestKey,
+        conversation_id: SharedString,
+        resolved: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.edit_review_conversation(
+            key.clone(),
+            conversation_id,
+            ReviewConversationEdit::SetResolved(resolved),
+            cx,
+        )
+    }
+
+    fn edit_review_conversation(
+        &mut self,
+        key: PullRequestKey,
+        conversation_id: SharedString,
+        edit: ReviewConversationEdit,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        if !self.enabled {
+            return Task::ready(Err(anyhow!("The GitHub integration is turned off.")));
+        }
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let host = key.repository.host.clone();
+            let token = client
+                .token(&host, cx)
+                .await
+                .with_context(|| format!("Zed has no GitHub token for {host}."))?;
+            let result = match edit {
+                ReviewConversationEdit::Reply(body) => {
+                    client
+                        .reply_to_review_conversation(&host, &conversation_id, &body, &token)
+                        .await
+                }
+                ReviewConversationEdit::SetResolved(resolved) => {
+                    client
+                        .set_review_conversation_resolved(&host, &conversation_id, resolved, &token)
+                        .await
+                }
+            };
+            // Also after an error: the conversation may be gone or changed on GitHub.
+            this.update(cx, |this, cx| this.pull_request_edited(&key, cx))?;
+            result
+        })
+    }
+
+    fn pull_request_edited(&mut self, key: &PullRequestKey, cx: &mut Context<Self>) {
+        self.start_link_refresh(key.clone(), RefreshReason::Edited, cx);
+        let branch_keys = self
+            .branch_lookups
+            .iter()
+            .filter(|(_, lookup)| {
+                lookup
+                    .status
+                    .pull_request()
+                    .is_some_and(|pull_request| pull_request.key == *key)
+                    || lookup.links.contains_key(key)
+            })
+            .map(|(branch_key, _)| branch_key.clone())
+            .collect::<Vec<_>>();
+        for branch_key in branch_keys {
+            self.start_refresh(branch_key, RefreshReason::Edited, cx);
+        }
+    }
+
+    /// The open repositories the pull request belongs to: those whose branch
+    /// has it, then those with a remote on its repository or its head
+    /// repository. Files of its Review Conversations open there.
+    pub fn repositories_for(&self, key: &PullRequestKey, cx: &App) -> Vec<Entity<Repository>> {
+        let head_repository = self
+            .pull_request(key)
+            .and_then(|pull_request| pull_request.head_repository);
+        let belongs = |repository: &GitHubRepository| {
+            repository.same_as(&key.repository)
+                || head_repository
+                    .as_ref()
+                    .is_some_and(|head_repository| head_repository.same_as(repository))
+        };
+        let registry = GitHostingProviderRegistry::try_global(cx);
+        let mut found = Vec::new();
+        for (repository_id, tracked) in &self.repositories {
+            let Some(repository) = tracked.repository.upgrade() else {
+                continue;
+            };
+            let has_it = self.branch_lookups.iter().any(|(branch_key, lookup)| {
+                branch_key.repository_id == *repository_id
+                    && (lookup
+                        .status
+                        .pull_request()
+                        .is_some_and(|pull_request| pull_request.key == *key)
+                        || lookup.links.contains_key(key))
+            });
+            let snapshot = repository.read(cx);
+            let has_remote = tracked
+                .remote_urls
+                .iter()
+                .flat_map(|remote_urls| remote_urls.by_name.values().cloned())
+                .chain(snapshot.remote_origin_url.clone())
+                .chain(snapshot.remote_upstream_url.clone())
+                .any(|url| {
+                    github_repository(&url, registry.clone())
+                        .is_some_and(|repository| belongs(&repository))
+                });
+            if has_it || has_remote {
+                found.push((has_it, repository));
+            }
+        }
+        found.sort_by_key(|(has_it, _)| !*has_it);
+        found.into_iter().map(|(_, repository)| repository).collect()
     }
 
     /// The Thread's Thread Branch in one of its folders.
@@ -2160,11 +2316,16 @@ impl PullRequestStore {
         lookup.refresh = Some(cx.spawn({
             let key = key.clone();
             async move |this, cx| {
-                let (client, enabled) =
-                    match this.read_with(cx, |this, _| (this.client.clone(), this.enabled)) {
-                        Ok(result) => result,
-                        Err(_) => return,
-                    };
+                let (client, enabled, viewed) = match this.read_with(cx, |this, _| {
+                    (
+                        this.client.clone(),
+                        this.enabled,
+                        this.viewers.contains_key(&key),
+                    )
+                }) {
+                    Ok(result) => result,
+                    Err(_) => return,
+                };
                 let pull_request = if enabled {
                     match check_links(
                         &client,
@@ -2181,6 +2342,10 @@ impl PullRequestStore {
                     }
                 } else {
                     Some(None)
+                };
+                let discussion = match &pull_request {
+                    Some(Some(_)) if viewed => read_discussion(&client, &key, cx).await,
+                    _ => None,
                 };
                 this.update(cx, |this, cx| {
                     let Some(lookup) = this.link_lookups.get_mut(&key) else {
@@ -2202,16 +2367,45 @@ impl PullRequestStore {
                                     .ok();
                             })
                         });
+                        if pull_request.is_none() && lookup.discussion.take().is_some() {
+                            cx.notify();
+                        }
                         if lookup.pull_request != pull_request {
                             lookup.pull_request = pull_request;
                             cx.notify();
                         }
+                    }
+                    if let Some(discussion) = discussion
+                        && lookup.discussion.as_ref() != Some(&discussion)
+                    {
+                        lookup.discussion = Some(discussion);
+                        cx.notify();
                     }
                 })
                 .ok();
             }
         }));
     }
+}
+
+/// Reads a pull request's Review Conversations and PR Comments. `None` when
+/// there is no token or reading failed.
+async fn read_discussion(
+    client: &Client,
+    key: &PullRequestKey,
+    cx: &AsyncApp,
+) -> Option<PullRequestDiscussion> {
+    let token = client.token(&key.repository.host, cx).await?;
+    client
+        .discussion(key, &token)
+        .await
+        .with_context(|| {
+            format!(
+                "failed to read the Review Conversations of {}/{}#{}",
+                key.repository.owner, key.repository.name, key.number
+            )
+        })
+        .log_err()
 }
 
 /// Reads each linked pull request by number. For a merged or closed one that

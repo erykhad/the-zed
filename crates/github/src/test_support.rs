@@ -126,6 +126,8 @@ pub struct FakeRequest {
     pub method: String,
     pub url: String,
     pub authorization: Option<String>,
+    /// The GraphQL operation name, such as `PullRequestByNumber`, for GraphQL requests.
+    pub operation: Option<String>,
     /// The GraphQL variables, for GraphQL requests.
     pub variables: Option<Value>,
     /// The JSON body, for REST requests that send one.
@@ -160,20 +162,83 @@ pub struct FakePullRequest {
     /// When it was merged or closed, in RFC 3339.
     pub closed_at: Option<String>,
     pub review_conversations: Vec<FakeReviewConversation>,
+    pub pr_comments: Vec<FakeComment>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct FakeReviewConversation {
+    /// The node ID. Empty means `<number>-<index>`, from the pull request and its position.
+    pub id: String,
     pub is_resolved: bool,
+    pub is_outdated: bool,
+    pub path: String,
+    pub line: Option<u32>,
+    pub start_line: Option<u32>,
+    pub original_line: Option<u32>,
+    pub original_start_line: Option<u32>,
+    pub resolved_by: Option<String>,
+    /// Whether the signed-in user can't reply, resolve or unresolve.
+    pub read_only: bool,
+    pub comments: Vec<FakeComment>,
 }
 
 impl FakeReviewConversation {
     pub fn unresolved() -> Self {
-        Self { is_resolved: false }
+        Self::default()
     }
 
     pub fn resolved() -> Self {
-        Self { is_resolved: true }
+        Self {
+            is_resolved: true,
+            ..Self::default()
+        }
+    }
+
+    /// An unresolved Review Conversation on `line` of `path`.
+    pub fn on(id: &str, path: &str, line: u32) -> Self {
+        Self {
+            id: id.to_string(),
+            path: path.to_string(),
+            line: Some(line),
+            original_line: Some(line),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_comment(mut self, author: &str, body: &str) -> Self {
+        let index = self.comments.len();
+        self.comments.push(FakeComment {
+            id: format!("{}-comment-{index}", self.id),
+            author: Some(author.to_string()),
+            body: body.to_string(),
+            created_at: format!("2026-01-01T00:{:02}:00Z", index % 60),
+            diff_hunk: format!("@@ -1,1 +1,1 @@ {}", self.path),
+        });
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FakeComment {
+    pub id: String,
+    /// `None` for a deleted account.
+    pub author: Option<String>,
+    pub body: String,
+    /// In RFC 3339.
+    pub created_at: String,
+    /// The diff hunk a review comment was left on. Unused for PR Comments.
+    pub diff_hunk: String,
+}
+
+impl FakeComment {
+    pub fn new(id: &str, author: &str, body: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            author: Some(author.to_string()),
+            body: body.to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            diff_hunk: String::new(),
+        }
     }
 }
 
@@ -204,6 +269,7 @@ impl FakePullRequest {
             checks: None,
             closed_at: None,
             review_conversations: Vec::new(),
+            pr_comments: Vec::new(),
         }
     }
 
@@ -227,6 +293,8 @@ struct FakeGitHubState {
     comparisons: HashMap<(String, String, String, String, String), String>,
     rate_limits: VecDeque<u64>,
     requests: Vec<FakeRequest>,
+    /// The login of the token's user, who writes replies.
+    viewer_login: String,
     /// Repositories where creating a pull request is forbidden.
     read_only: HashSet<(String, String, String)>,
 }
@@ -247,7 +315,9 @@ fn repository_key(host: &str, owner: &str, name: &str) -> (String, String, Strin
 
 impl FakeGitHub {
     pub fn new() -> Self {
-        Self::default()
+        let github = Self::default();
+        github.state.lock().viewer_login = "me".to_string();
+        github
     }
 
     pub fn http_client(&self) -> Arc<dyn HttpClient> {
@@ -395,6 +465,43 @@ impl FakeGitHub {
     pub fn take_requests(&self) -> Vec<FakeRequest> {
         std::mem::take(&mut self.state.lock().requests)
     }
+
+    /// The GraphQL operations received so far, in order, such as `PullRequestByNumber`.
+    pub fn operations(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .requests
+            .iter()
+            .filter_map(|request| request.operation.clone())
+            .collect()
+    }
+
+    /// The Review Conversation with node ID `id`, on any pull request.
+    pub fn review_conversation(&self, id: &str) -> Option<FakeReviewConversation> {
+        let state = self.state.lock();
+        state.pull_requests.values().flatten().find_map(|pull_request| {
+            pull_request
+                .review_conversations
+                .iter()
+                .enumerate()
+                .find(|(index, conversation)| {
+                    review_conversation_id(pull_request, *index, conversation) == id
+                })
+                .map(|(_, conversation)| conversation.clone())
+        })
+    }
+}
+
+fn review_conversation_id(
+    pull_request: &FakePullRequest,
+    index: usize,
+    conversation: &FakeReviewConversation,
+) -> String {
+    if conversation.id.is_empty() {
+        format!("{}-{index}", pull_request.number)
+    } else {
+        conversation.id.clone()
+    }
 }
 
 async fn handle_request(
@@ -415,11 +522,24 @@ async fn handle_request(
         .as_ref()
         .and_then(|body| body.get("variables").cloned());
 
+    let query = body
+        .as_ref()
+        .and_then(|body| body.get("query"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let operation = query
+        .split_whitespace()
+        .skip_while(|word| *word != "query" && *word != "mutation")
+        .nth(1)
+        .map(|name| name.split('(').next().unwrap_or(name).to_string());
+
     let mut state = state.lock();
     state.requests.push(FakeRequest {
         method: method.clone(),
         url: url.clone(),
         authorization,
+        operation,
         variables: variables.clone(),
         body: body.clone().filter(|_| variables.is_none()),
     });
@@ -450,11 +570,10 @@ async fn handle_request(
     };
 
     if endpoint == "graphql" && method == "POST" {
-        let query = body
-            .as_ref()
-            .and_then(|body| body.get("query"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        if let Some(response) = handle_discussion_request(&mut state, &host, &query, variables.clone())
+        {
+            return json_response(200, response);
+        }
         if query.contains("query BranchPullRequests(") {
             let variables = variables.unwrap_or_default();
             let variable = |name: &str| {
@@ -720,9 +839,202 @@ fn review_threads_page(pull_request: &FakePullRequest, after: Option<&str>) -> V
         },
         "nodes": pull_request.review_conversations[start..end]
             .iter()
-            .map(|conversation| json!({ "isResolved": conversation.is_resolved }))
+            .enumerate()
+            .map(|(offset, conversation)| {
+                review_conversation_node(pull_request, start + offset, conversation)
+            })
             .collect::<Vec<_>>(),
     })
+}
+
+fn review_conversation_node(
+    pull_request: &FakePullRequest,
+    index: usize,
+    conversation: &FakeReviewConversation,
+) -> Value {
+    let (line, start_line) = if conversation.is_outdated {
+        (None, None)
+    } else {
+        (conversation.line, conversation.start_line)
+    };
+    json!({
+        "id": review_conversation_id(pull_request, index, conversation),
+        "isResolved": conversation.is_resolved,
+        "isOutdated": conversation.is_outdated,
+        "path": conversation.path,
+        "line": line,
+        "startLine": start_line,
+        "originalLine": conversation.original_line,
+        "originalStartLine": conversation.original_start_line,
+        "diffSide": "RIGHT",
+        "resolvedBy": conversation.resolved_by.as_ref().map(|login| json!({ "login": login })),
+        "viewerCanReply": !conversation.read_only,
+        "viewerCanResolve": !conversation.read_only && !conversation.is_resolved,
+        "viewerCanUnresolve": !conversation.read_only && conversation.is_resolved,
+        "comments": comments_page(&conversation.comments, None),
+    })
+}
+
+/// How many comments the fake returns per page, as GitHub does for `first: 100`.
+const COMMENT_PAGE_SIZE: usize = 100;
+
+/// A page of comments. Cursors are the index of the first comment on the next page.
+fn comments_page(comments: &[FakeComment], after: Option<&str>) -> Value {
+    let start = after
+        .and_then(|after| after.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(comments.len());
+    let end = (start + COMMENT_PAGE_SIZE).min(comments.len());
+    let has_next_page = end < comments.len();
+    json!({
+        "pageInfo": {
+            "hasNextPage": has_next_page,
+            "endCursor": has_next_page.then(|| end.to_string()),
+        },
+        "nodes": comments[start..end]
+            .iter()
+            .map(|comment| json!({
+                "id": comment.id,
+                "author": comment.author.as_ref().map(|login| json!({ "login": login })),
+                "body": comment.body,
+                "createdAt": comment.created_at,
+                "url": format!("https://github.com/comment/{}", comment.id),
+                "diffHunk": comment.diff_hunk,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Answers the queries and mutations of Review Conversations and PR Comments.
+fn handle_discussion_request(
+    state: &mut FakeGitHubState,
+    host: &str,
+    query: &str,
+    variables: Option<Value>,
+) -> Option<Value> {
+    let variables = variables.unwrap_or_default();
+    let variable = |name: &str| {
+        variables
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let number = variables
+        .get("number")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let pull_request = |state: &FakeGitHubState| {
+        state
+            .pull_requests
+            .get(&repository_key(
+                host,
+                &variable("owner").unwrap_or_default(),
+                &variable("name").unwrap_or_default(),
+            ))
+            .and_then(|pull_requests| {
+                pull_requests
+                    .iter()
+                    .find(|pull_request| pull_request.number == number)
+            })
+            .cloned()
+    };
+
+    if query.contains("query PullRequestReviewConversations(") {
+        let after = variable("after");
+        return Some(match pull_request(state) {
+            Some(pull_request) => json!({ "data": { "repository": { "pullRequest": {
+                "reviewThreads": review_threads_page(&pull_request, after.as_deref()),
+            } } } }),
+            None => json!({ "data": { "repository": { "pullRequest": null } } }),
+        });
+    }
+    if query.contains("query PullRequestComments(") {
+        let after = variable("after");
+        return Some(match pull_request(state) {
+            Some(pull_request) => json!({ "data": { "repository": { "pullRequest": {
+                "comments": comments_page(&pull_request.pr_comments, after.as_deref()),
+            } } } }),
+            None => json!({ "data": { "repository": { "pullRequest": null } } }),
+        });
+    }
+
+    let id = variable("id").or_else(|| variable("threadId"))?;
+    let viewer_login = state.viewer_login.clone();
+    let conversation = state
+        .pull_requests
+        .values_mut()
+        .flatten()
+        .find_map(|pull_request| {
+            let number = pull_request.number;
+            pull_request
+                .review_conversations
+                .iter_mut()
+                .enumerate()
+                .find(|(index, conversation)| {
+                    conversation.id == id
+                        || (conversation.id.is_empty() && format!("{number}-{index}") == id)
+                })
+                .map(|(_, conversation)| conversation)
+        });
+
+    if query.contains("query ReviewConversationComments(") {
+        let after = variable("after");
+        return Some(match conversation {
+            Some(conversation) => json!({ "data": { "node": {
+                "comments": comments_page(&conversation.comments, after.as_deref()),
+            } } }),
+            None => json!({ "data": { "node": null } }),
+        });
+    }
+
+    let field = if query.contains("mutation AddReviewConversationReply(") {
+        "addPullRequestReviewThreadReply"
+    } else if query.contains("mutation ResolveReviewConversation(") {
+        "resolveReviewThread"
+    } else if query.contains("mutation UnresolveReviewConversation(") {
+        "unresolveReviewThread"
+    } else {
+        return None;
+    };
+    let Some(conversation) = conversation else {
+        return Some(json!({
+            "data": { field: null },
+            "errors": [{
+                "type": "NOT_FOUND",
+                "path": [field],
+                "message": format!("Could not resolve to a node with the global id of '{id}'"),
+            }],
+        }));
+    };
+    if conversation.read_only {
+        return Some(json!({
+            "data": { field: null },
+            "errors": [{
+                "type": "FORBIDDEN",
+                "path": [field],
+                "message": "Resource not accessible by personal access token",
+            }],
+        }));
+    }
+    match field {
+        "addPullRequestReviewThreadReply" => {
+            let index = conversation.comments.len();
+            conversation.comments.push(FakeComment {
+                id: format!("{id}-reply-{index}"),
+                author: Some(viewer_login),
+                body: variable("body").unwrap_or_default(),
+                created_at: "2026-01-02T00:00:00Z".to_string(),
+                diff_hunk: String::new(),
+            });
+            Some(json!({ "data": { field: { "comment": { "id": format!("{id}-reply-{index}") } } } }))
+        }
+        _ => {
+            let resolved = field == "resolveReviewThread";
+            conversation.is_resolved = resolved;
+            conversation.resolved_by = resolved.then_some(viewer_login);
+            Some(json!({ "data": { field: { "thread": { "id": id, "isResolved": resolved } } } }))
+        }
+    }
 }
 
 fn json_response(status: u16, body: Value) -> Result<Response<AsyncBody>> {
