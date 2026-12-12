@@ -1,10 +1,21 @@
-use github::{PullRequest, PullRequestKey, PullRequestStore};
-use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString,
-    Subscription, Window,
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use collections::{HashMap, HashSet};
+use editor::{Editor, scroll::Autoscroll};
+use git::repository::RepoPath;
+use github::{
+    Comment, PullRequest, PullRequestDiscussion, PullRequestKey, PullRequestStore,
+    ReviewConversation, ReviewConversationFile,
 };
+use gpui::{
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString,
+    Subscription, WeakEntity, Window,
+};
+use language::LanguageRegistry;
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
-use ui::{Headline, HeadlineSize, Tooltip, prelude::*};
+use time::OffsetDateTime;
+use ui::{Disclosure, Headline, HeadlineSize, Tooltip, prelude::*};
 use workspace::{
     Workspace,
     item::{Item, ItemEvent, TabTooltipContent},
@@ -21,13 +32,29 @@ pub(crate) fn register(workspace: &mut Workspace) {
     });
 }
 
+/// How many lines of an outdated Review Conversation's diff hunk to show,
+/// counted back from the line it was left on, as GitHub does.
+const OUTDATED_HUNK_LINES: usize = 8;
+
 /// A GitHub pull request in an editor tab, one per pull request. Its Summary
-/// shows what GitHub reports, and links to github.com for what Zed leaves there.
+/// shows what GitHub reports, and links to github.com for what Zed leaves
+/// there. Its Review Conversations can be replied to and resolved.
 pub struct PullRequestView {
     key: PullRequestKey,
     store: Entity<PullRequestStore>,
+    workspace: WeakEntity<Workspace>,
+    language_registry: Arc<LanguageRegistry>,
     description: Entity<Markdown>,
     description_source: SharedString,
+    /// Rendered comment bodies by comment ID, with the source they were made from.
+    comment_bodies: HashMap<SharedString, (SharedString, Entity<Markdown>)>,
+    /// Review Conversations shown the other way than by default: resolved
+    /// and outdated ones start collapsed, the others expanded.
+    toggled_conversations: HashSet<SharedString>,
+    reply_editors: HashMap<SharedString, Entity<Editor>>,
+    /// Review Conversations with a reply, resolve or unresolve in flight.
+    pending_conversations: HashSet<SharedString>,
+    conversation_errors: HashMap<SharedString, SharedString>,
     focus_handle: FocusHandle,
     _store_subscription: Subscription,
 }
@@ -51,7 +78,16 @@ impl PullRequestView {
             return;
         }
         let language_registry = workspace.project().read(cx).languages().clone();
-        let view = cx.new(|cx| Self::new(key.clone(), store.clone(), language_registry, cx));
+        let workspace_handle = cx.weak_entity();
+        let view = cx.new(|cx| {
+            Self::new(
+                key.clone(),
+                store.clone(),
+                workspace_handle,
+                language_registry,
+                cx,
+            )
+        });
         store.update(cx, |store, cx| store.view_pull_request(key, &view, cx));
         workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
     }
@@ -59,7 +95,8 @@ impl PullRequestView {
     fn new(
         key: PullRequestKey,
         store: Entity<PullRequestStore>,
-        language_registry: std::sync::Arc<language::LanguageRegistry>,
+        workspace: WeakEntity<Workspace>,
+        language_registry: Arc<LanguageRegistry>,
         cx: &mut Context<Self>,
     ) -> Self {
         let description_source = store
@@ -70,7 +107,7 @@ impl PullRequestView {
         let description = cx.new(|cx| {
             Markdown::new(
                 description_source.clone(),
-                Some(language_registry),
+                Some(language_registry.clone()),
                 None,
                 cx,
             )
@@ -84,16 +121,236 @@ impl PullRequestView {
                     description.replace(pull_request.body, cx)
                 });
             }
+            this.sync_comment_bodies(cx);
             cx.notify();
         });
-        Self {
+        let mut this = Self {
             key,
             store,
+            workspace,
+            language_registry,
             description,
             description_source,
+            comment_bodies: HashMap::default(),
+            toggled_conversations: HashSet::default(),
+            reply_editors: HashMap::default(),
+            pending_conversations: HashSet::default(),
+            conversation_errors: HashMap::default(),
             focus_handle: cx.focus_handle(),
             _store_subscription: store_subscription,
+        };
+        this.sync_comment_bodies(cx);
+        this
+    }
+
+    /// Keeps a rendered body for every comment in the discussion, and only those.
+    fn sync_comment_bodies(&mut self, cx: &mut Context<Self>) {
+        let Some(discussion) = self.store.read(cx).discussion(&self.key).cloned() else {
+            return;
+        };
+        let comments = discussion
+            .review_conversations
+            .iter()
+            .flat_map(|conversation| conversation.comments.iter())
+            .chain(discussion.pr_comments.iter())
+            .collect::<Vec<_>>();
+        let ids = comments
+            .iter()
+            .map(|comment| comment.id.clone())
+            .collect::<HashSet<_>>();
+        self.comment_bodies.retain(|id, _| ids.contains(id));
+        for comment in comments {
+            match self.comment_bodies.get_mut(&comment.id) {
+                Some((source, _)) if *source == comment.body => {}
+                Some((source, markdown)) => {
+                    *source = comment.body.clone();
+                    markdown.update(cx, |markdown, cx| markdown.replace(comment.body.clone(), cx));
+                }
+                None => {
+                    let markdown = cx.new(|cx| {
+                        Markdown::new(
+                            comment.body.clone(),
+                            Some(self.language_registry.clone()),
+                            None,
+                            cx,
+                        )
+                    });
+                    self.comment_bodies
+                        .insert(comment.id.clone(), (comment.body.clone(), markdown));
+                }
+            }
         }
+    }
+
+    fn is_expanded(&self, conversation: &ReviewConversation) -> bool {
+        let expanded_by_default = !conversation.is_resolved && !conversation.is_outdated;
+        expanded_by_default != self.toggled_conversations.contains(&conversation.id)
+    }
+
+    fn toggle_conversation(&mut self, id: SharedString, cx: &mut Context<Self>) {
+        if !self.toggled_conversations.remove(&id) {
+            self.toggled_conversations.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn start_reply(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self
+            .reply_editors
+            .entry(id)
+            .or_insert_with(|| {
+                cx.new(|cx| {
+                    let mut editor = Editor::auto_height(2, 12, window, cx);
+                    editor.set_placeholder_text("Reply…", window, cx);
+                    editor
+                })
+            })
+            .clone();
+        window.focus(&editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn cancel_reply(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        self.reply_editors.remove(id);
+        self.conversation_errors.remove(id);
+        cx.notify();
+    }
+
+    fn send_reply(&mut self, id: SharedString, cx: &mut Context<Self>) {
+        let Some(editor) = self.reply_editors.get(&id) else {
+            return;
+        };
+        let body = editor.read(cx).text(cx);
+        let task = self.store.update(cx, |store, cx| {
+            store.reply_to_review_conversation(&self.key, id.clone(), body, cx)
+        });
+        self.finish_edit(id, task, true, cx);
+    }
+
+    fn set_resolved(&mut self, id: SharedString, resolved: bool, cx: &mut Context<Self>) {
+        let task = self.store.update(cx, |store, cx| {
+            store.set_review_conversation_resolved(&self.key, id.clone(), resolved, cx)
+        });
+        self.finish_edit(id, task, false, cx);
+    }
+
+    /// Shows the edit as pending until it finishes, then its error, if any,
+    /// on the Review Conversation.
+    fn finish_edit(
+        &mut self,
+        id: SharedString,
+        task: gpui::Task<anyhow::Result<()>>,
+        is_reply: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_conversations.insert(id.clone());
+        self.conversation_errors.remove(&id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.pending_conversations.remove(&id);
+                match result {
+                    Ok(()) => {
+                        if is_reply {
+                            this.reply_editors.remove(&id);
+                        }
+                    }
+                    Err(error) => {
+                        this.conversation_errors
+                            .insert(id, format!("{error:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Opens the Review Conversation's file at its first line, in a
+    /// repository of this workspace that the pull request belongs to.
+    fn open_conversation(
+        &mut self,
+        conversation: &ReviewConversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.try_open_conversation(conversation, window, cx) {
+            self.conversation_errors
+                .insert(conversation.id.clone(), format!("{error:#}").into());
+            cx.notify();
+        }
+    }
+
+    fn try_open_conversation(
+        &mut self,
+        conversation: &ReviewConversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let workspace = self
+            .workspace
+            .upgrade()
+            .context("The workspace was closed.")?;
+        let project_repositories = workspace
+            .read(cx)
+            .project()
+            .read(cx)
+            .git_store()
+            .read(cx)
+            .repositories()
+            .values()
+            .map(|repository| repository.entity_id())
+            .collect::<HashSet<_>>();
+        let repository = self
+            .store
+            .read(cx)
+            .repositories_for(&self.key, cx)
+            .into_iter()
+            .find(|repository| project_repositories.contains(&repository.entity_id()))
+            .with_context(|| {
+                format!(
+                    "No repository of {}/{} is open in this window.",
+                    self.key.repository.owner, self.key.repository.name
+                )
+            })?;
+        let repo_path = RepoPath::new(conversation.path.as_ref())?;
+        let project_path = repository
+            .read(cx)
+            .repo_path_to_project_path(&repo_path, cx)
+            .with_context(|| format!("{} isn't in this project.", conversation.path))?;
+        let row = conversation
+            .lines
+            .as_ref()
+            .map(|lines| lines.start().saturating_sub(1));
+        let open = workspace.update(cx, |workspace, cx| {
+            workspace.open_path(project_path, None, true, window, cx)
+        });
+        let conversation_id = conversation.id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let item = match open.await {
+                Ok(item) => item,
+                Err(error) => {
+                    return this.update(cx, |this, cx| {
+                        this.conversation_errors
+                            .insert(conversation_id, format!("{error:#}").into());
+                        cx.notify();
+                    });
+                }
+            };
+            let (Some(row), Some(editor)) = (row, item.downcast::<Editor>()) else {
+                return Ok(());
+            };
+            editor.update_in(cx, |editor, window, cx| {
+                if let Some(buffer) = editor.buffer().read(cx).as_singleton() {
+                    let point = buffer.read(cx).snapshot().point_from_external_input(row, 0);
+                    editor.go_to_singleton_buffer_point(point, window, cx);
+                    editor.request_autoscroll(Autoscroll::center(), cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+        Ok(())
     }
 
     fn pull_request(&self, cx: &App) -> Option<PullRequest> {
@@ -287,6 +544,389 @@ impl PullRequestView {
     }
 }
 
+impl PullRequestView {
+    fn render_section_header(title: &'static str, detail: Option<String>) -> impl IntoElement {
+        h_flex()
+            .gap_2()
+            .pt_2()
+            .child(Headline::new(title).size(HeadlineSize::Small))
+            .when_some(detail, |this, detail| {
+                this.child(Label::new(detail).color(Color::Muted))
+            })
+    }
+
+    fn render_discussion(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(discussion) = self.store.read(cx).discussion(&self.key).cloned() else {
+            return v_flex()
+                .gap_2()
+                .child(Self::render_section_header("Review Conversations", None))
+                .child(
+                    Label::new("Loading Review Conversations and PR Comments…")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element();
+        };
+        let PullRequestDiscussion {
+            review_conversations,
+            pr_comments,
+        } = &discussion;
+        let files = discussion.review_conversations_by_file();
+        v_flex()
+            .gap_2()
+            .child(Self::render_section_header(
+                "Review Conversations",
+                (!review_conversations.is_empty())
+                    .then(|| format!("{} unresolved", discussion.unresolved_count())),
+            ))
+            .when(review_conversations.is_empty(), |this| {
+                this.child(
+                    Label::new("No Review Conversations.")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+            })
+            .children(
+                files
+                    .into_iter()
+                    .map(|file| self.render_file(file, window, cx)),
+            )
+            .child(Self::render_section_header(
+                "PR Comments",
+                (!pr_comments.is_empty()).then(|| pr_comments.len().to_string()),
+            ))
+            .when(pr_comments.is_empty(), |this| {
+                this.child(
+                    Label::new("No PR Comments.")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+            })
+            .children(pr_comments.iter().map(|comment| {
+                div()
+                    .border_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .rounded_md()
+                    .p_2()
+                    .child(self.render_comment(comment, window, cx))
+            }))
+            .into_any_element()
+    }
+
+    fn render_file(
+        &self,
+        file: ReviewConversationFile,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let unresolved = file.unresolved_count();
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Icon::new(IconName::File)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(Label::new(file.path.clone()).buffer_font(cx))
+                    .when(unresolved > 0, |this| {
+                        this.child(
+                            Label::new(format!("{unresolved} unresolved"))
+                                .size(LabelSize::Small)
+                                .color(Color::Warning),
+                        )
+                    }),
+            )
+            .children(
+                file.review_conversations
+                    .iter()
+                    .map(|conversation| self.render_conversation(conversation, window, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_conversation(
+        &self,
+        conversation: &ReviewConversation,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = conversation.id.clone();
+        let is_expanded = self.is_expanded(conversation);
+        let is_pending = self.pending_conversations.contains(&id);
+        let border_color = cx.theme().colors().border_variant;
+        let location: SharedString = match &conversation.lines {
+            Some(lines) if lines.start() == lines.end() => format!("Line {}", lines.start()),
+            Some(lines) => format!("Lines {}–{}", lines.start(), lines.end()),
+            None => "File".to_string(),
+        }
+        .into();
+        let open_tooltip: SharedString = match &conversation.lines {
+            Some(lines) => format!("Open {} at line {}", conversation.path, lines.start()),
+            None => format!("Open {}", conversation.path),
+        }
+        .into();
+
+        let header = h_flex()
+            .gap_1()
+            .justify_between()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Disclosure::new(element_id("toggle-conversation", &id), is_expanded)
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, _, _, cx| this.toggle_conversation(id.clone(), cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(element_id("open-conversation", &id), location)
+                            .style(ButtonStyle::Transparent)
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .tooltip(Tooltip::text(open_tooltip))
+                            .on_click(cx.listener({
+                                let conversation = conversation.clone();
+                                move |this, _, window, cx| {
+                                    this.open_conversation(&conversation, window, cx)
+                                }
+                            })),
+                    )
+                    .when_some(conversation.comments.first(), |this, comment| {
+                        this.child(
+                            Label::new(comment.author.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                    })
+                    .when(conversation.comments.len() > 1, |this| {
+                        this.child(
+                            Label::new(format!("{} comments", conversation.comments.len()))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                    })
+                    .when(conversation.is_outdated, |this| {
+                        this.child(
+                            Label::new("Outdated")
+                                .size(LabelSize::Small)
+                                .color(Color::Warning),
+                        )
+                    })
+                    .when(conversation.is_resolved, |this| {
+                        this.child(
+                            Label::new(match &conversation.resolved_by {
+                                Some(login) => format!("Resolved by {login}"),
+                                None => "Resolved".to_string(),
+                            })
+                            .size(LabelSize::Small)
+                            .color(Color::Success),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .when(
+                        conversation.can_reply && !self.reply_editors.contains_key(&id),
+                        |this| {
+                            this.child(
+                                Button::new(element_id("reply", &id), "Reply")
+                                    .style(ButtonStyle::Subtle)
+                                    .size(ButtonSize::Compact)
+                                    .label_size(LabelSize::Small)
+                                    .disabled(is_pending)
+                                    .on_click(cx.listener({
+                                        let id = id.clone();
+                                        move |this, _, window, cx| {
+                                            if !this.is_expanded_id(&id, cx) {
+                                                this.toggle_conversation(id.clone(), cx);
+                                            }
+                                            this.start_reply(id.clone(), window, cx)
+                                        }
+                                    })),
+                            )
+                        },
+                    )
+                    .when(
+                        conversation.can_resolve || conversation.can_unresolve,
+                        |this| {
+                            let resolve = !conversation.is_resolved;
+                            this.child(
+                                Button::new(
+                                    element_id("resolve", &id),
+                                    if resolve { "Resolve" } else { "Unresolve" },
+                                )
+                                .style(ButtonStyle::Outlined)
+                                .size(ButtonSize::Compact)
+                                .label_size(LabelSize::Small)
+                                .disabled(is_pending)
+                                .on_click(cx.listener({
+                                    let id = id.clone();
+                                    move |this, _, _, cx| this.set_resolved(id.clone(), resolve, cx)
+                                })),
+                            )
+                        },
+                    ),
+            );
+
+        v_flex()
+            .id(element_id("review-conversation", &id))
+            .gap_1()
+            .p_2()
+            .border_1()
+            .border_color(border_color)
+            .rounded_md()
+            .when(conversation.is_outdated, |this| this.opacity(0.6))
+            .child(header)
+            .when(is_expanded, |this| {
+                this.when(conversation.is_outdated, |this| {
+                    this.child(Self::render_hunk(&conversation.diff_hunk, cx))
+                })
+                .children(conversation.comments.iter().map(|comment| {
+                    div()
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(border_color)
+                        .child(self.render_comment(comment, window, cx))
+                }))
+                .when_some(self.reply_editors.get(&id).cloned(), |this, editor| {
+                    this.child(self.render_reply_box(id.clone(), editor, is_pending, cx))
+                })
+            })
+            .when_some(self.conversation_errors.get(&id).cloned(), |this, error| {
+                this.child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Icon::new(IconName::Warning)
+                                .size(IconSize::Small)
+                                .color(Color::Error),
+                        )
+                        .child(Label::new(error).size(LabelSize::Small).color(Color::Error)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn is_expanded_id(&self, id: &SharedString, cx: &App) -> bool {
+        self.store
+            .read(cx)
+            .discussion(&self.key)
+            .and_then(|discussion| {
+                discussion
+                    .review_conversations
+                    .iter()
+                    .find(|conversation| conversation.id == *id)
+            })
+            .is_some_and(|conversation| self.is_expanded(conversation))
+    }
+
+    fn render_reply_box(
+        &self,
+        id: SharedString,
+        editor: Entity<Editor>,
+        is_pending: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .p_1()
+                    .border_1()
+                    .border_color(cx.theme().colors().border)
+                    .rounded_sm()
+                    .child(editor),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .justify_end()
+                    .child(
+                        Button::new(element_id("cancel-reply", &id), "Cancel")
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, _, _, cx| this.cancel_reply(&id, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(element_id("send-reply", &id), "Reply")
+                            .style(ButtonStyle::Filled)
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .disabled(is_pending)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.send_reply(id.clone(), cx)
+                            })),
+                    ),
+            )
+    }
+
+    /// The end of the diff hunk an outdated Review Conversation was left on.
+    fn render_hunk(hunk: &SharedString, cx: &App) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let lines = hunk.lines().collect::<Vec<_>>();
+        let start = lines.len().saturating_sub(OUTDATED_HUNK_LINES);
+        v_flex()
+            .p_1()
+            .rounded_sm()
+            .bg(colors.editor_background)
+            .border_1()
+            .border_color(colors.border_variant)
+            .children(lines[start..].iter().map(|line| {
+                let color = if line.starts_with('+') {
+                    Color::Created
+                } else if line.starts_with('-') {
+                    Color::Deleted
+                } else {
+                    Color::Muted
+                };
+                Label::new(SharedString::from(line.to_string()))
+                    .size(LabelSize::Small)
+                    .buffer_font(cx)
+                    .color(color)
+            }))
+    }
+
+    fn render_comment(&self, comment: &Comment, window: &Window, cx: &App) -> impl IntoElement {
+        let time = comment.created_at.and_then(|created_at| {
+            let timestamp = OffsetDateTime::from_unix_timestamp(created_at.timestamp()).ok()?;
+            Some(time_format::format_local_timestamp(
+                timestamp,
+                OffsetDateTime::now_utc(),
+                time_format::TimestampFormat::Relative,
+            ))
+        });
+        v_flex()
+            .gap_0p5()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Label::new(comment.author.clone()).size(LabelSize::Small))
+                    .when_some(time, |this, time| {
+                        this.child(Label::new(time).size(LabelSize::Small).color(Color::Muted))
+                    }),
+            )
+            .when_some(self.comment_bodies.get(&comment.id), |this, (_, body)| {
+                this.child(div().text_ui(cx).child(MarkdownElement::new(
+                    body.clone(),
+                    MarkdownStyle::themed(MarkdownFont::Agent, window, cx),
+                )))
+            })
+    }
+}
+
+fn element_id(name: &'static str, id: &SharedString) -> ElementId {
+    ElementId::from((ElementId::from(name), id.clone()))
+}
+
 impl EventEmitter<ItemEvent> for PullRequestView {}
 
 impl Focusable for PullRequestView {
@@ -390,7 +1030,8 @@ impl Render for PullRequestView {
                                 cx,
                             ))
                             .child(Self::render_links(pull_request))
-                            .child(self.render_description(window, cx)),
+                            .child(self.render_description(window, cx))
+                            .child(self.render_discussion(window, cx)),
                         None => this.child(
                             Label::new(format!(
                                 "Waiting for GitHub. If this stays, check that Zed has a token \

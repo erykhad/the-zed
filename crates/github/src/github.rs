@@ -22,6 +22,8 @@ mod linked_pull_request_tests;
 mod merge_tests;
 #[cfg(test)]
 mod pull_request_store_tests;
+#[cfg(test)]
+mod review_conversation_tests;
 
 use std::sync::Arc;
 

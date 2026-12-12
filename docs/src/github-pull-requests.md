@@ -27,8 +27,26 @@ Each pull request opens in its own editor tab, so you can read it next to the ag
 - the state, the review decision, whether it can be merged, the checks and the number of unresolved review conversations, counted the way GitHub counts them, outdated ones included
 - the description, rendered as Markdown and framed as content from GitHub
 - **Open on GitHub**, **Submit a Review on GitHub** and **Edit Reviewers and Labels on GitHub**. Formal reviews, reviewers and labels stay on github.com.
+- its Review Conversations and PR Comments, described below
 
 The tab updates whenever Zed reads the pull request again. While the tab is open and the pull request is open, Zed reads it every 2 minutes, even after you switch to another branch.
+
+### Review Conversations
+
+A Review Conversation is a discussion anchored to lines of a file, which can be resolved. The tab lists every one of them, with all their comments:
+
+- They are grouped by file. Files with unresolved Review Conversations come first, then by path.
+- In a file, unresolved ones come before resolved ones. Within each, current ones come before outdated ones, then by line.
+- Each shows its line or range of lines, the author of each comment, and who resolved it.
+- Outdated ones, whose lines changed since they were left, are greyed out and collapsed, like resolved ones. Expand one to see the end of the diff hunk it was left on.
+
+Click a Review Conversation's line to open the file at that line. This works in local and remote projects; the file opens from the repository of this window that the pull request belongs to. An outdated Review Conversation opens at the line it was left on, which may have moved since.
+
+Use **Reply** to post a reply, and **Resolve** or **Unresolve** to change its state. Zed reads the pull request again right after, so the tab, the unresolved count and the badges update without a refresh. When GitHub refuses, for example because your token isn't allowed to resolve it, or because it was deleted, the error shows under the Review Conversation. The buttons only show when GitHub says you can use them.
+
+### PR Comments
+
+PR Comments are the general comments on the pull request, not anchored to code. They are listed under the Review Conversations, oldest first. To reply to one, use **Open on GitHub**.
 
 ## Merge a pull request
 

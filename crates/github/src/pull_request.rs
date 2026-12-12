@@ -1,3 +1,4 @@
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use agent_ui::ThreadId;
@@ -194,6 +195,115 @@ impl BranchPullRequest {
             _ => None,
         }
     }
+}
+
+/// The discussion on a pull request: its **Review Conversations** and **PR Comments**.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PullRequestDiscussion {
+    /// In the order GitHub returns them, oldest first.
+    pub review_conversations: Vec<ReviewConversation>,
+    /// Oldest first.
+    pub pr_comments: Vec<Comment>,
+}
+
+impl PullRequestDiscussion {
+    /// The Review Conversations grouped by file. Files with unresolved ones
+    /// come first, then by path. In a file, unresolved ones come before
+    /// resolved ones, current ones before outdated ones, then by line.
+    pub fn review_conversations_by_file(&self) -> Vec<ReviewConversationFile> {
+        let mut files = Vec::<ReviewConversationFile>::new();
+        for conversation in &self.review_conversations {
+            match files
+                .iter_mut()
+                .find(|file| file.path == conversation.path)
+            {
+                Some(file) => file.review_conversations.push(conversation.clone()),
+                None => files.push(ReviewConversationFile {
+                    path: conversation.path.clone(),
+                    review_conversations: vec![conversation.clone()],
+                }),
+            }
+        }
+        for file in &mut files {
+            // A stable sort keeps conversations on the same line in GitHub's order.
+            file.review_conversations.sort_by_key(|conversation| {
+                (
+                    conversation.is_resolved,
+                    conversation.is_outdated,
+                    conversation.lines.as_ref().map(|lines| *lines.start()),
+                )
+            });
+        }
+        files.sort_by(|a, b| {
+            b.unresolved_count()
+                .min(1)
+                .cmp(&a.unresolved_count().min(1))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        files
+    }
+
+    pub fn unresolved_count(&self) -> usize {
+        self.review_conversations
+            .iter()
+            .filter(|conversation| !conversation.is_resolved)
+            .count()
+    }
+}
+
+/// The Review Conversations on one file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewConversationFile {
+    pub path: SharedString,
+    pub review_conversations: Vec<ReviewConversation>,
+}
+
+impl ReviewConversationFile {
+    pub fn unresolved_count(&self) -> usize {
+        self.review_conversations
+            .iter()
+            .filter(|conversation| !conversation.is_resolved)
+            .count()
+    }
+}
+
+/// A **Review Conversation**: comments anchored to lines of a file in the
+/// pull request's diff, which can be resolved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewConversation {
+    /// GitHub's node ID, which replies and resolving use.
+    pub id: SharedString,
+    /// The file's path in the repository.
+    pub path: SharedString,
+    /// The 1-based lines it is on, in the file as of the pull request's head.
+    /// For an outdated one, the lines it was left on. `None` when it is on
+    /// the whole file.
+    pub lines: Option<RangeInclusive<u32>>,
+    /// Whether it is on the old side of the diff, on removed lines.
+    pub on_old_side: bool,
+    pub is_resolved: bool,
+    /// Whether the lines it was left on changed since.
+    pub is_outdated: bool,
+    /// Who resolved it, while it is resolved.
+    pub resolved_by: Option<SharedString>,
+    pub can_reply: bool,
+    pub can_resolve: bool,
+    pub can_unresolve: bool,
+    /// The diff hunk it was left on, as of the first comment.
+    pub diff_hunk: SharedString,
+    pub comments: Vec<Comment>,
+}
+
+/// A comment in a Review Conversation, or a **PR Comment**.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comment {
+    pub id: SharedString,
+    /// The author's login. `ghost` for a deleted account, as on GitHub.
+    pub author: SharedString,
+    /// In GitHub-flavored Markdown.
+    pub body: SharedString,
+    pub created_at: Option<DateTime<Utc>>,
+    pub url: SharedString,
 }
 
 /// A repository the Create PR dialog can open a pull request in.
