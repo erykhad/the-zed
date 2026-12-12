@@ -153,6 +153,7 @@ impl Domain for HostDb {
             paused INTEGER NOT NULL,
             next_id INTEGER NOT NULL,
             messages TEXT NOT NULL,
+            needs_sign_in INTEGER NOT NULL,
             PRIMARY KEY(agent_id, session_id)
         ) STRICT;
     ",
@@ -326,7 +327,12 @@ impl Records {
             if kind == LogEntry::SessionResponse.as_str() {
                 thread.log.record_session_response(&params);
             } else {
-                thread.log.record(&params);
+                // A subagent's updates are saved with its root Thread's.
+                if crate::session_id(&params).as_ref() == Some(&thread.thread_key.session_id) {
+                    thread.log.record(&params);
+                } else {
+                    thread.log.record_subagent(&params);
+                }
                 let recorded_at = parse_time(&recorded_at)?;
                 thread.record.updated_at = thread.record.updated_at.max(recorded_at);
             }
@@ -515,6 +521,15 @@ impl Host {
             );
         }
         for saved in threads {
+            for subagent in saved.log.subagents() {
+                state.subagent_roots.insert(
+                    ThreadKey {
+                        agent_id: saved.thread_key.agent_id.clone(),
+                        session_id: subagent,
+                    },
+                    saved.thread_key.clone(),
+                );
+            }
             let mut log = saved.log;
             // No agent runs the session after a restart.
             log.stop();
@@ -527,6 +542,8 @@ impl Host {
                     record: Some(saved.record),
                     log,
                     session: None,
+                    prompts: Vec::new(),
+                    sign_in: Default::default(),
                     usage_limit: Default::default(),
                 },
             );

@@ -24,10 +24,10 @@ const RECORDED_INTERNAL_LIMIT_MESSAGE: &str =
 /// A recorded failure that isn't a usage limit.
 const RECORDED_OTHER_ERROR_MESSAGE: &str = "Internal error: API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
 /// The message Zed's own auto-continue sends.
-const ZED_CONTINUE_MESSAGE: &str = "Your claude.ai usage limit has reset. Continue the task you \
+pub(super) const ZED_CONTINUE_MESSAGE: &str = "Your claude.ai usage limit has reset. Continue the task you \
     were working on when the limit was reached; do not repeat work that is already complete.";
 
-const TWO_HOURS_BEFORE_THE_RESET: &str = "2026-12-05T18:00:00Z";
+pub(super) const TWO_HOURS_BEFORE_THE_RESET: &str = "2026-12-05T18:00:00Z";
 /// Claude Code continues a little after the reset, and so do Zed and the Host.
 const CONTINUE_DELAY: Duration = Duration::from_secs(90);
 
@@ -418,7 +418,7 @@ async fn start_turn(agent: &FakeAgent, client: &FakeClient, session_id: &str) {
     prompt.await.expect("prompt response");
 }
 
-fn timestamp(text: &str) -> DateTime<Utc> {
+pub(super) fn timestamp(text: &str) -> DateTime<Utc> {
     text.parse().expect("valid timestamp")
 }
 
@@ -428,7 +428,7 @@ fn recorded_rate_limit_info() -> Value {
 
 /// `claude-agent-acp`'s "Quota exceeded" for a limit that came with rate
 /// limit info, around the recorded text and info.
-fn quota_exceeded() -> acp::SessionUpdate {
+pub(super) fn quota_exceeded() -> acp::SessionUpdate {
     turn_error(acp::Error::new(-32003, RECORDED_LIMIT_MESSAGE).data(json!({
         "poolId": "plan",
         "meterId": "five_hour",

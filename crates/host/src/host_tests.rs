@@ -11,6 +11,7 @@ use scheduler::{BackgroundExecutor, Task, TestScheduler};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
+mod held_prompts_tests;
 mod message_queue_tests;
 mod records_tests;
 mod usage_limit_tests;
@@ -160,10 +161,10 @@ fn permission_request_round_trips_through_the_host() {
 
         let (relayed, responder) = client.next_request().await;
         assert_eq!(relayed.method(), "session/request_permission");
-        assert_eq!(
-            relayed.params(),
-            &serde_json::to_value(&request).expect("serialize permission request")
-        );
+        let mut expected = serde_json::to_value(&request).expect("serialize permission request");
+        expected["_meta"] =
+            json!({"zed": {"requestId": relayed.params()["_meta"]["zed"]["requestId"]}});
+        assert_eq!(relayed.params(), &expected);
         responder
             .respond(
                 serde_json::to_value(acp::RequestPermissionResponse::new(
@@ -247,11 +248,11 @@ fn elicitations_reach_the_client_that_can_answer_them() {
         assert_eq!(relayed.method(), "elicitation/create");
         assert_eq!(relayed.params()["sessionId"], json!("session-1"));
         responder
-            .respond(json!({"action": "cancel"}))
+            .respond(json!({"action": "decline"}))
             .expect("answer question");
         assert_eq!(
             question.await.expect("question answer").action,
-            acp::ElicitationAction::Cancel
+            acp::ElicitationAction::Decline
         );
     });
 }
@@ -1045,6 +1046,10 @@ struct FakeClient {
     executor: BackgroundExecutor,
     requests: async_channel::Receiver<(UntypedMessage, Responder)>,
     notifications: async_channel::Receiver<UntypedMessage>,
+    /// What reached the client, in order: `request <method>`,
+    /// `notification <method>`, and the responses `request_in_order` waits
+    /// for as `response <method>`.
+    received: Arc<Mutex<Vec<String>>>,
     _task: Task<()>,
     _host_task: Task<()>,
 }
@@ -1056,43 +1061,53 @@ impl FakeClient {
         let (request_sender, requests) = async_channel::unbounded();
         let (notification_sender, notifications) = async_channel::unbounded();
         let (connection_sender, connection) = oneshot::channel();
-        let task = executor.spawn(async move {
-            let result = Client
-                .v2()
-                .on_receive_dispatch(
-                    async move |dispatch: v2::Dispatch, _: v2::ConnectionTo<Agent>| {
-                        match dispatch {
-                            Dispatch::Request(request, responder) => {
-                                request_sender
-                                    .try_send((request, responder))
-                                    .expect("request receiver");
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let task = executor.spawn({
+            let received = received.clone();
+            async move {
+                let result = Client
+                    .v2()
+                    .on_receive_dispatch(
+                        async move |dispatch: v2::Dispatch, _: v2::ConnectionTo<Agent>| {
+                            match dispatch {
+                                Dispatch::Request(request, responder) => {
+                                    received
+                                        .lock()
+                                        .push(format!("request {}", request.method()));
+                                    request_sender
+                                        .try_send((request, responder))
+                                        .expect("request receiver");
+                                }
+                                Dispatch::Notification(notification) => {
+                                    received
+                                        .lock()
+                                        .push(format!("notification {}", notification.method()));
+                                    notification_sender
+                                        .try_send(notification)
+                                        .expect("notification receiver");
+                                }
+                                response @ Dispatch::Response(..) => {
+                                    return Ok(Handled::No {
+                                        message: response,
+                                        retry: false,
+                                    });
+                                }
                             }
-                            Dispatch::Notification(notification) => {
-                                notification_sender
-                                    .try_send(notification)
-                                    .expect("notification receiver");
-                            }
-                            response @ Dispatch::Response(..) => {
-                                return Ok(Handled::No {
-                                    message: response,
-                                    retry: false,
-                                });
-                            }
-                        }
-                        Ok(Handled::Yes)
-                    },
-                    agent_client_protocol::on_receive_dispatch!(),
-                )
-                .connect_with(client_end, async move |connection| {
-                    connection_sender
-                        .send(connection.clone())
-                        .map_err(|_| Error::internal_error())?;
-                    connection.incoming_closed().await;
-                    Ok(())
-                })
-                .await;
-            if let Err(error) = result {
-                log::info!("fake client stopped: {error}");
+                            Ok(Handled::Yes)
+                        },
+                        agent_client_protocol::on_receive_dispatch!(),
+                    )
+                    .connect_with(client_end, async move |connection| {
+                        connection_sender
+                            .send(connection.clone())
+                            .map_err(|_| Error::internal_error())?;
+                        connection.incoming_closed().await;
+                        Ok(())
+                    })
+                    .await;
+                if let Err(error) = result {
+                    log::info!("fake client stopped: {error}");
+                }
             }
         });
         Self {
@@ -1100,6 +1115,7 @@ impl FakeClient {
             executor: executor.clone(),
             requests,
             notifications,
+            received,
             _task: task,
             _host_task: host_task,
         }
@@ -1152,6 +1168,24 @@ impl FakeClient {
             .connection
             .send_request(UntypedMessage::new(method, params).expect("message"));
         self.executor.spawn(request.block_task())
+    }
+
+    /// Like `request`, but notes the response in `received` before the
+    /// client handles anything that arrives after it.
+    fn request_in_order(&self, method: &str, params: Value) -> Task<Result<Value, Error>> {
+        let (sender, response) = oneshot::channel();
+        let received = self.received.clone();
+        let response_name = format!("response {method}");
+        self.connection
+            .prepare_request(UntypedMessage::new(method, params).expect("message"))
+            .on_receiving_result(async move |result| {
+                received.lock().push(response_name);
+                sender.send(result).ok();
+                Ok(())
+            })
+            .expect("send request");
+        self.executor
+            .spawn(async move { response.await.expect("response") })
     }
 
     fn notify(&self, method: &str, params: Value) {

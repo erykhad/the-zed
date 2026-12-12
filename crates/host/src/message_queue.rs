@@ -7,9 +7,14 @@
 //! Paired Devices API. The queue is saved with the Thread's record, and a
 //! restarted Host restores every queue paused, so that it never sends a
 //! message by itself after a crash.
+//!
+//! A message the agent refuses because it needs sign-in goes back to the
+//! front of the queue, which pauses, and the Thread needs sign-in until a
+//! client signs in, resumes the queue or sends another message.
 
 use crate::{
-    ClientId, Host, HostState, RunningAgent, ThreadKey, records::Records, respond, session_id,
+    AgentId, ClientId, Host, HostState, RunningAgent, ThreadKey, records::Records, respond,
+    session_id,
 };
 use agent_client_protocol::{
     Error, ErrorCode, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, UntypedMessage,
@@ -25,6 +30,26 @@ pub const MESSAGE_QUEUE_METHOD: &str = "_zed/message_queue";
 pub const EDIT_QUEUED_MESSAGE_METHOD: &str = "_zed/edit_queued_message";
 pub const REMOVE_QUEUED_MESSAGE_METHOD: &str = "_zed/remove_queued_message";
 pub const RESUME_MESSAGE_QUEUE_METHOD: &str = "_zed/resume_message_queue";
+
+/// `_zed/signed_in`: the client finished an agent's sign-in the Host can't
+/// see, such as a login command run in a terminal. The queues of the
+/// agent's Threads that need sign-in resume.
+pub const SIGNED_IN_METHOD: &str = "_zed/signed_in";
+
+const AUTH_REQUIRED: i32 = -32000;
+
+/// Whether a Thread's queue waits because the agent refused a message for
+/// want of sign-in.
+#[derive(Default)]
+pub(crate) struct AwaitingSignIn {
+    needed: bool,
+}
+
+impl AwaitingSignIn {
+    pub(crate) fn is_needed(&self) -> bool {
+        self.needed
+    }
+}
 
 /// `_zed/message_queue`: the messages waiting in a Thread's queue. Sent to a
 /// client that Attaches, before the resume response, and to every Attached
@@ -194,6 +219,29 @@ impl HostState {
             .is_some_and(|thread| thread.record.is_some())
     }
 
+    fn start_needing_sign_in(&mut self, thread_key: &ThreadKey) {
+        self.set_needs_sign_in(thread_key, true);
+    }
+
+    /// Returns whether the Thread needed sign-in.
+    fn stop_needing_sign_in(&mut self, thread_key: &ThreadKey) -> bool {
+        self.set_needs_sign_in(thread_key, false)
+    }
+
+    /// Returns whether the Thread needed sign-in before. The caller saves
+    /// the queue, which keeps the flag.
+    fn set_needs_sign_in(&mut self, thread_key: &ThreadKey, needed: bool) -> bool {
+        let before = self.thread_status(thread_key);
+        let Some(thread) = self.threads.get_mut(thread_key) else {
+            return false;
+        };
+        let was_needed = std::mem::replace(&mut thread.sign_in.needed, needed);
+        if was_needed != needed {
+            self.send_status_if_changed(thread_key, before);
+        }
+        was_needed
+    }
+
     /// The `_zed/message_queue` a client gets when it Attaches.
     pub(crate) fn message_queue_notification(&self, thread_key: &ThreadKey) -> UntypedMessage {
         match self.message_queues.get(thread_key) {
@@ -231,10 +279,17 @@ impl Host {
                 return Some((request, responder));
             }
             let idle = state.agent_idle(&thread_key);
+            // The message the agent refused for want of sign-in goes first:
+            // a new message tells that a sign-in the Host can't see is done.
+            let signed_in = state.stop_needing_sign_in(&thread_key);
             let queue = state.message_queues.entry(thread_key.clone()).or_default();
             // Sending a message is engaging with the Thread again, so it
             // resumes a paused queue.
-            if idle && queue.in_flight.is_none() && (queue.paused || queue.messages.is_empty()) {
+            if idle
+                && !signed_in
+                && queue.in_flight.is_none()
+                && (queue.paused || queue.messages.is_empty())
+            {
                 queue.in_flight = Some(InFlight {
                     queued: None,
                     saw_work: false,
@@ -411,6 +466,9 @@ impl Host {
                     );
                     queue.put_back(prompt);
                     queue.paused = true;
+                    if error.code == ErrorCode::from(AUTH_REQUIRED) {
+                        state.start_needing_sign_in(thread_key);
+                    }
                     self.message_queue_changed(state, thread_key);
                     false
                 }
@@ -498,8 +556,9 @@ impl Host {
     /// Resumes a Thread's paused queue, and sends its next message if the
     /// Thread is idle.
     pub(crate) fn resume_message_queue(&self, thread_key: &ThreadKey) -> Result<(), Error> {
+        let signed_in = self.state().stop_needing_sign_in(thread_key);
         self.change_message_queue(thread_key, |queue| {
-            let changed = queue.paused;
+            let changed = queue.paused || signed_in;
             queue.paused = false;
             Ok(changed)
         })?;
@@ -589,7 +648,13 @@ impl Host {
         let Some(queue) = state.message_queues.get(thread_key) else {
             return;
         };
-        self.0.records.save_message_queue(thread_key, queue);
+        let needs_sign_in = state
+            .threads
+            .get(thread_key)
+            .is_some_and(|thread| thread.sign_in.is_needed());
+        self.0
+            .records
+            .save_message_queue(thread_key, queue, needs_sign_in);
         let notification = queue.notification(&thread_key.session_id);
         for connection in state.attached_clients(thread_key) {
             if let Err(error) = connection.send_notification(notification.clone()) {
@@ -598,16 +663,68 @@ impl Host {
         }
     }
 
+    /// Puts a client's message the agent refused for want of sign-in at the
+    /// front of its Thread's queue, and pauses the queue until a client signs
+    /// in.
+    pub(crate) fn message_failed(&self, agent_id: &AgentId, prompt: Value, error: &Error) {
+        if error.code != ErrorCode::from(AUTH_REQUIRED) {
+            return;
+        }
+        let Some(session_id) = session_id(&prompt) else {
+            return;
+        };
+        let mut state = self.state();
+        let state = &mut *state;
+        let thread_key = state.root_of(&ThreadKey {
+            agent_id: agent_id.clone(),
+            session_id,
+        });
+        if !state.knows_thread(&thread_key) {
+            return;
+        }
+        let queue = state.message_queues.entry(thread_key.clone()).or_default();
+        let id = queue.next_id;
+        queue.next_id += 1;
+        queue
+            .messages
+            .push_front(QueuedPrompt { id, params: prompt });
+        queue.paused = true;
+        state.start_needing_sign_in(&thread_key);
+        self.message_queue_changed(state, &thread_key);
+    }
+
+    /// Resumes the queue of each of the agent's Threads that needs sign-in.
+    pub(crate) fn signed_in(&self, agent_id: &AgentId) {
+        let waiting = self
+            .state()
+            .threads
+            .iter()
+            .filter(|(thread_key, thread)| {
+                &thread_key.agent_id == agent_id && thread.sign_in.is_needed()
+            })
+            .map(|(thread_key, _)| thread_key.clone())
+            .collect::<Vec<_>>();
+        for thread_key in waiting {
+            self.resume_message_queue(&thread_key).log_err();
+        }
+    }
+
     /// Restores the saved queues of the Host's Threads. Every Thread's queue
     /// starts paused, so that nothing a restarted Host does by itself sends a
     /// message.
-    pub(crate) fn restore_message_queues(&self, queues: Vec<(ThreadKey, MessageQueue)>) {
+    pub(crate) fn restore_message_queues(&self, queues: Vec<(ThreadKey, MessageQueue, bool)>) {
         let mut state = self.state();
         let state = &mut *state;
-        for (thread_key, queue) in queues {
-            if state.knows_thread(&thread_key) {
-                state.message_queues.insert(thread_key, queue);
-            }
+        for (thread_key, queue, needs_sign_in) in queues {
+            let Some(thread) = state
+                .threads
+                .get_mut(&thread_key)
+                .filter(|thread| thread.record.is_some())
+            else {
+                continue;
+            };
+            thread.sign_in.needed = needs_sign_in;
+            state.message_queues.insert(thread_key, queue);
         }
         for thread_key in state.threads.keys() {
             state
@@ -625,7 +742,12 @@ fn parse<T: serde::de::DeserializeOwned>(request: &UntypedMessage) -> Result<T, 
 }
 
 impl Records {
-    pub(crate) fn save_message_queue(&self, thread_key: &ThreadKey, queue: &MessageQueue) {
+    pub(crate) fn save_message_queue(
+        &self,
+        thread_key: &ThreadKey,
+        queue: &MessageQueue,
+        needs_sign_in: bool,
+    ) {
         if self.database.is_none() {
             return;
         }
@@ -638,41 +760,49 @@ impl Records {
             queue.paused,
             queue.next_id,
             messages,
+            needs_sign_in,
         );
         self.write("a Thread's message queue", move |connection| {
             connection.exec_bound(
-                "INSERT INTO host_message_queues(agent_id, session_id, paused, next_id, messages)
-                VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO host_message_queues(agent_id, session_id, paused, next_id, messages,
+                    needs_sign_in)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                 ON CONFLICT(agent_id, session_id) DO UPDATE SET
                     paused = excluded.paused,
                     next_id = excluded.next_id,
-                    messages = excluded.messages",
+                    messages = excluded.messages,
+                    needs_sign_in = excluded.needs_sign_in",
             )?(row)
         });
     }
 
-    pub(crate) fn load_message_queues(&self) -> Result<Vec<(ThreadKey, MessageQueue)>> {
+    /// Each saved queue, with whether its Thread needs sign-in.
+    pub(crate) fn load_message_queues(&self) -> Result<Vec<(ThreadKey, MessageQueue, bool)>> {
         let Some(database) = &self.database else {
             return Ok(Vec::new());
         };
-        database.select::<(String, String, bool, u64, String)>(
-            "SELECT agent_id, session_id, paused, next_id, messages FROM host_message_queues",
+        database.select::<(String, String, bool, u64, String, bool)>(
+            "SELECT agent_id, session_id, paused, next_id, messages, needs_sign_in
+            FROM host_message_queues",
         )?()?
         .into_iter()
-        .map(|(agent_id, session_id, paused, next_id, messages)| {
-            Ok((
-                ThreadKey {
-                    agent_id: crate::AgentId::from(agent_id.as_str()),
-                    session_id: acp::SessionId::new(session_id),
-                },
-                MessageQueue {
-                    messages: serde_json::from_str(&messages)?,
-                    paused,
-                    next_id,
-                    ..MessageQueue::default()
-                },
-            ))
-        })
+        .map(
+            |(agent_id, session_id, paused, next_id, messages, needs_sign_in)| {
+                Ok((
+                    ThreadKey {
+                        agent_id: crate::AgentId::from(agent_id.as_str()),
+                        session_id: acp::SessionId::new(session_id),
+                    },
+                    MessageQueue {
+                        messages: serde_json::from_str(&messages)?,
+                        paused,
+                        next_id,
+                        ..MessageQueue::default()
+                    },
+                    needs_sign_in,
+                ))
+            },
+        )
         .collect()
     }
 }

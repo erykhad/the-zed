@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 
 #[test]
 fn messages_queued_during_a_turn_are_sent_in_order_after_it_ends_with_nothing_attached() {
@@ -238,7 +239,7 @@ fn a_turn_ending_in_an_error_holds_back_the_queue_until_a_client_resumes_it() {
 }
 
 #[test]
-fn a_paused_queue_and_a_message_put_back_after_a_failed_send_survive_a_host_restart() {
+fn a_paused_queue_and_a_message_put_back_for_sign_in_survive_a_host_restart() {
     let database = tempfile::tempdir().expect("temporary folder");
     let database = database.path().join("host.db");
     TestScheduler::once(async |scheduler| {
@@ -260,7 +261,7 @@ fn a_paused_queue_and_a_message_put_back_after_a_failed_send_survive_a_host_rest
         let (request, responder) = agent.next_request().await;
         assert_eq!(request.params(), &prompt_params(&session_id, "second"));
         responder
-            .respond_with_error(Error::internal_error().data("not signed in"))
+            .respond_with_error(Error::new(-32000, "Authentication required"))
             .expect("fail the prompt");
         scheduler.run();
         assert_eq!(
@@ -270,7 +271,7 @@ fn a_paused_queue_and_a_message_put_back_after_a_failed_send_survive_a_host_rest
                 &[(0, "second"), (1, "third")],
                 true
             )),
-            "a message that fails goes back to the front and pauses the queue"
+            "a message refused for want of sign-in goes back to the front and pauses the queue"
         );
 
         drop(client);
@@ -286,14 +287,13 @@ fn a_paused_queue_and_a_message_put_back_after_a_failed_send_survive_a_host_rest
             .resume(&session_id, Value::Null)
             .await
             .expect("resume");
-        assert_eq!(
-            client.take_queue_updates(),
-            vec![message_queue(
-                &session_id,
-                &[(0, "second"), (1, "third")],
-                true
-            )]
-        );
+        let notifications = client.take_notifications();
+        assert!(notifications.contains(&thread_status(&session_id, "needs_sign_in")));
+        assert!(notifications.contains(&message_queue(
+            &session_id,
+            &[(0, "second"), (1, "third")],
+            true
+        )));
     });
 }
 
@@ -353,6 +353,62 @@ fn a_queue_running_when_the_host_crashed_mid_turn_is_restored_paused() {
         let (request, responder) = agent.next_request().await;
         assert_eq!(request.method(), "session/resume");
         responder.respond(json!({})).expect("resume response");
+        let (request, _responder) = agent.next_request().await;
+        assert_eq!(request.params(), &prompt_params(&session_id, "queued"));
+    });
+}
+
+#[test]
+fn messages_queued_before_a_usage_limit_go_after_the_continued_turn() {
+    TestScheduler::once(async |scheduler| {
+        scheduler.clock().set_utc_now(usage_limit_tests::timestamp(
+            usage_limit_tests::TWO_HOURS_BEFORE_THE_RESET,
+        ));
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        start_turn(&client, &agent, &session_id, "first").await;
+        client
+            .request("session/prompt", prompt_params(&session_id, "queued"))
+            .await
+            .expect("queued");
+        scheduler.run();
+        client.take_notifications();
+
+        agent.send_update(&session_id, usage_limit_tests::quota_exceeded());
+        scheduler.run();
+        assert_eq!(
+            client.take_queue_updates(),
+            vec![message_queue(&session_id, &[(0, "queued")], true)],
+            "the queue waits with the Thread"
+        );
+
+        scheduler.advance_clock(Duration::from_secs(2 * 60 * 60 + 90));
+        scheduler.run();
+        let (request, responder) = agent.next_request().await;
+        assert_eq!(
+            request.params()["prompt"][0]["text"],
+            json!(usage_limit_tests::ZED_CONTINUE_MESSAGE)
+        );
+        responder
+            .respond(json!({"messageId": "continue-1"}))
+            .expect("prompt receipt");
+        agent.send_update(&session_id, running());
+        scheduler.run();
+        assert_eq!(
+            client.take_queue_updates(),
+            vec![message_queue(&session_id, &[(0, "queued")], false)]
+        );
+        assert!(
+            agent.requests.is_empty(),
+            "the queued message goes after the continued turn"
+        );
+
+        agent.send_update(&session_id, idle(acp::StopReason::EndTurn));
         let (request, _responder) = agent.next_request().await;
         assert_eq!(request.params(), &prompt_params(&session_id, "queued"));
     });

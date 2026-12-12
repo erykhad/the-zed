@@ -47,10 +47,13 @@ pub(crate) struct IdleSince(Instant);
 /// waiting for a usage reset doesn't: the continue message relaunches it.
 fn keeps_agent_running(status: ThreadStatus) -> bool {
     match status {
-        ThreadStatus::Running => true,
+        ThreadStatus::Running | ThreadStatus::WaitingForYou => true,
         // The Host continues the Thread after the reset, which relaunches the
         // agent, so the agent can stop meanwhile.
-        ThreadStatus::Stopped | ThreadStatus::WaitingForUsageReset | ThreadStatus::Unknown => false,
+        ThreadStatus::NeedsSignIn
+        | ThreadStatus::Stopped
+        | ThreadStatus::WaitingForUsageReset
+        | ThreadStatus::Unknown => false,
     }
 }
 
@@ -313,10 +316,12 @@ impl HostState {
             .keys()
             .map(|(generation, _)| *generation)
             .collect::<HashSet<_>>();
-        for thread in self.threads.values() {
+        for (thread_key, thread) in &self.threads {
             if let Some(session) = &thread.session
                 && (!thread.attached.is_empty()
-                    || keeps_agent_running(thread.log.status())
+                    || keeps_agent_running(
+                        thread.status_notification(&thread_key.session_id).status,
+                    )
                     || session.ready.peek().is_none())
             {
                 busy.insert(session.generation);
