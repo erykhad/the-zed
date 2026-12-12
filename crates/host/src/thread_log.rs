@@ -15,6 +15,11 @@ pub const LAST_TURNS_REPLAY_CURSOR: &str = "_zed/last_turns";
 #[serde(rename_all = "snake_case")]
 pub enum ThreadStatus {
     Running,
+    /// A permission prompt or a question waits for a screen to answer it.
+    WaitingForYou,
+    /// A message failed because the agent needs sign-in. It's sent once a
+    /// screen signs in. This counts as stopped.
+    NeedsSignIn,
     Stopped,
     #[serde(other)]
     Unknown,
@@ -81,6 +86,8 @@ pub(crate) struct ThreadLog {
     usage: Option<Map<String, Value>>,
     session_info: Option<Map<String, Value>>,
     plans: Vec<(Value, Value)>,
+    /// Where each `subagent_update` is in `history`.
+    subagent_updates: Vec<usize>,
 }
 
 impl ThreadLog {
@@ -112,6 +119,7 @@ impl ThreadLog {
                     self.plans.retain(|(id, _)| id != plan_id);
                 }
             }
+            Some("subagent_update") => self.subagent_updates.push(self.history.len()),
             Some("user_message" | "user_message_chunk") => {
                 if let Some(message_id) = update.get("messageId").and_then(Value::as_str)
                     && self.user_message_ids.insert(message_id.to_string())
@@ -122,6 +130,20 @@ impl ThreadLog {
             }
             _ => {}
         }
+        self.push(notification);
+    }
+
+    /// Records the params of one `session/update` of a subagent of this
+    /// Thread. It's history in the Thread's current turn, and says nothing
+    /// about the Thread's own state.
+    pub(crate) fn record_subagent(&mut self, notification: &Value) {
+        if announced_subagent(notification).is_some() {
+            self.subagent_updates.push(self.history.len());
+        }
+        self.push(notification);
+    }
+
+    fn push(&mut self, notification: &Value) {
         if self.turn_starts.is_empty() {
             self.turn_starts.push(0);
         }
@@ -150,8 +172,10 @@ impl ThreadLog {
     }
 
     /// The turn a replay from `cursor` starts at, and the notifications it
-    /// replays.
-    pub(crate) fn replay(&self, cursor: ReplayCursor) -> (usize, &[Value]) {
+    /// replays: first the announcements of subagents that were announced
+    /// before that turn and whose traffic the replay includes, then the
+    /// history from that turn.
+    pub(crate) fn replay(&self, cursor: ReplayCursor) -> (usize, Vec<Value>, &[Value]) {
         let turn_count = self.turn_count();
         let from_turn = match cursor {
             ReplayCursor::Turn(turn) => turn.min(turn_count),
@@ -162,7 +186,65 @@ impl ThreadLog {
             .get(from_turn)
             .copied()
             .unwrap_or(self.history.len());
-        (from_turn, &self.history[start..])
+        let history = &self.history[start..];
+        (from_turn, self.subagent_announcements(start, history), history)
+    }
+
+    /// A client drops a subagent's traffic unless the subagent was announced
+    /// first, so a replay that starts after an announcement repeats it, with
+    /// every change made to it before the replay's start.
+    fn subagent_announcements(&self, start: usize, history: &[Value]) -> Vec<Value> {
+        let earlier_updates = self
+            .subagent_updates
+            .iter()
+            .take_while(|index| **index < start)
+            .filter_map(|index| {
+                let notification = self.history.get(*index)?;
+                Some((notification.pointer("/update/sessionId")?, notification))
+            })
+            .collect::<Vec<_>>();
+        // A nested subagent's announcement is traffic of its parent, which
+        // must be announced too.
+        let mut needed = history
+            .iter()
+            .filter_map(|notification| notification.get("sessionId"))
+            .collect::<HashSet<_>>();
+        loop {
+            let parents = earlier_updates
+                .iter()
+                .filter(|(subagent, _)| needed.contains(subagent))
+                .filter_map(|(_, notification)| notification.get("sessionId"))
+                .filter(|parent| !needed.contains(parent))
+                .collect::<Vec<_>>();
+            if parents.is_empty() {
+                break;
+            }
+            needed.extend(parents);
+        }
+
+        let mut announcements: Vec<(Value, Value)> = Vec::new();
+        for (subagent, notification) in earlier_updates {
+            if !needed.contains(subagent) {
+                continue;
+            }
+            match announcements.iter_mut().find(|(id, _)| *id == *subagent) {
+                Some((_, announcement)) => {
+                    if let (Some(stored), Some(update)) = (
+                        announcement
+                            .get_mut("update")
+                            .and_then(Value::as_object_mut),
+                        notification.get("update"),
+                    ) {
+                        patch(stored, update);
+                    }
+                }
+                None => announcements.push((subagent.clone(), notification.clone())),
+            }
+        }
+        announcements
+            .into_iter()
+            .map(|(_, announcement)| announcement)
+            .collect()
     }
 
     /// The latest config options (which include the mode), available
@@ -235,6 +317,16 @@ impl ThreadLog {
         }
         Value::Object(response)
     }
+}
+
+/// The subagent session a `session/update`'s params announce or update.
+pub(crate) fn announced_subagent(notification: &Value) -> Option<acp::SessionId> {
+    let update = notification.get("update")?;
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("subagent_update") {
+        return None;
+    }
+    let session_id = update.get("sessionId").and_then(Value::as_str)?;
+    Some(acp::SessionId::new(session_id))
 }
 
 /// Applies an upsert update: each field replaces the stored one, and `_meta`

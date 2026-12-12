@@ -11,7 +11,7 @@ use scheduler::{BackgroundExecutor, Task, TestScheduler};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
-const AGENT_ID: &str = "claude-acp";
+pub(crate) const AGENT_ID: &str = "claude-acp";
 
 #[test]
 fn prompt_turn_relays_updates_in_order() {
@@ -154,10 +154,9 @@ fn permission_request_round_trips_through_the_host() {
 
         let (relayed, responder) = client.next_request().await;
         assert_eq!(relayed.method(), "session/request_permission");
-        assert_eq!(
-            relayed.params(),
-            &serde_json::to_value(&request).expect("serialize permission request")
-        );
+        let mut expected = serde_json::to_value(&request).expect("serialize permission request");
+        expected["_meta"] = json!({"zed": {"requestId": relayed.params()["_meta"]["zed"]["requestId"]}});
+        assert_eq!(relayed.params(), &expected);
         responder
             .respond(
                 serde_json::to_value(acp::RequestPermissionResponse::new(
@@ -241,11 +240,11 @@ fn elicitations_reach_the_client_that_can_answer_them() {
         assert_eq!(relayed.method(), "elicitation/create");
         assert_eq!(relayed.params()["sessionId"], json!("session-1"));
         responder
-            .respond(json!({"action": "cancel"}))
+            .respond(json!({"action": "decline"}))
             .expect("answer question");
         assert_eq!(
             question.await.expect("question answer").action,
-            acp::ElicitationAction::Cancel
+            acp::ElicitationAction::Decline
         );
     });
 }
@@ -778,7 +777,7 @@ fn a_page_of_history_keeps_the_state_set_before_it() {
     });
 }
 
-fn mode_option(current: &str) -> Value {
+pub(crate) fn mode_option(current: &str) -> Value {
     json!({
         "configId": "mode",
         "name": "Mode",
@@ -790,7 +789,7 @@ fn mode_option(current: &str) -> Value {
 }
 
 /// What `FakeAgent::play_turn` sends that a replay includes.
-fn turn_updates(session_id: &str, turn: usize) -> Vec<(String, Value)> {
+pub(crate) fn turn_updates(session_id: &str, turn: usize) -> Vec<(String, Value)> {
     vec![
         update(
             session_id,
@@ -800,7 +799,7 @@ fn turn_updates(session_id: &str, turn: usize) -> Vec<(String, Value)> {
     ]
 }
 
-fn test_launch() -> LaunchDescription {
+pub(crate) fn test_launch() -> LaunchDescription {
     LaunchDescription {
         command: PathBuf::from("/opt/agents/claude-agent-acp"),
         args: vec!["--stdio".into()],
@@ -817,47 +816,47 @@ fn test_launch() -> LaunchDescription {
     }
 }
 
-fn running() -> acp::SessionUpdate {
+pub(crate) fn running() -> acp::SessionUpdate {
     acp::SessionUpdate::StateUpdate(acp::StateUpdate::Running(acp::RunningStateUpdate::new()))
 }
 
-fn idle(stop_reason: acp::StopReason) -> acp::SessionUpdate {
+pub(crate) fn idle(stop_reason: acp::StopReason) -> acp::SessionUpdate {
     acp::SessionUpdate::StateUpdate(acp::StateUpdate::Idle(
         acp::IdleStateUpdate::new().stop_reason(stop_reason),
     ))
 }
 
-fn agent_text(text: &str) -> acp::SessionUpdate {
+pub(crate) fn agent_text(text: &str) -> acp::SessionUpdate {
     acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(text.into(), "reply-1"))
 }
 
-fn user_message(message_id: &str, text: &str) -> acp::SessionUpdate {
+pub(crate) fn user_message(message_id: &str, text: &str) -> acp::SessionUpdate {
     acp::SessionUpdate::UserMessage(acp::UserMessage::new(message_id).content(vec![text.into()]))
 }
 
-fn replay_complete() -> acp::SessionUpdate {
+pub(crate) fn replay_complete() -> acp::SessionUpdate {
     acp::SessionUpdate::ReplayComplete(acp::ReplayComplete::new())
 }
 
-fn update(session_id: &str, update: acp::SessionUpdate) -> (String, Value) {
+pub(crate) fn update(session_id: &str, update: acp::SessionUpdate) -> (String, Value) {
     ("session/update".into(), update_json(session_id, update))
 }
 
-fn update_raw(session_id: &str, update: Value) -> (String, Value) {
+pub(crate) fn update_raw(session_id: &str, update: Value) -> (String, Value) {
     (
         "session/update".into(),
         json!({"sessionId": session_id, "update": update}),
     )
 }
 
-fn thread_status(session_id: &str, status: &str) -> (String, Value) {
+pub(crate) fn thread_status(session_id: &str, status: &str) -> (String, Value) {
     (
         "_zed/thread_status".into(),
         json!({"sessionId": session_id, "status": status}),
     )
 }
 
-fn update_json(session_id: &str, update: acp::SessionUpdate) -> Value {
+pub(crate) fn update_json(session_id: &str, update: acp::SessionUpdate) -> Value {
     serde_json::to_value(acp::UpdateSessionNotification::new(
         session_id.to_string(),
         update,
@@ -865,14 +864,14 @@ fn update_json(session_id: &str, update: acp::SessionUpdate) -> Value {
     .expect("serialize update")
 }
 
-struct TestLauncher {
-    agents: Mutex<VecDeque<AgentProcess>>,
-    resolved: Mutex<Vec<AgentId>>,
-    started: Mutex<Vec<LaunchDescription>>,
+pub(crate) struct TestLauncher {
+    pub(crate) agents: Mutex<VecDeque<AgentProcess>>,
+    pub(crate) resolved: Mutex<Vec<AgentId>>,
+    pub(crate) started: Mutex<Vec<LaunchDescription>>,
 }
 
 impl TestLauncher {
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             agents: Mutex::default(),
             resolved: Mutex::default(),
@@ -897,16 +896,16 @@ impl AgentLauncher for TestLauncher {
 }
 
 /// A scripted ACP v2 agent. The test answers every request it receives.
-struct FakeAgent {
-    connection: v2::ConnectionTo<Client>,
-    requests: async_channel::Receiver<(UntypedMessage, Responder)>,
-    notifications: async_channel::Receiver<UntypedMessage>,
+pub(crate) struct FakeAgent {
+    pub(crate) connection: v2::ConnectionTo<Client>,
+    pub(crate) requests: async_channel::Receiver<(UntypedMessage, Responder)>,
+    pub(crate) notifications: async_channel::Receiver<UntypedMessage>,
     _task: Task<()>,
 }
 
 impl FakeAgent {
     /// Creates the agent and queues it as the next process `launcher` starts.
-    async fn launch(launcher: &TestLauncher, executor: &BackgroundExecutor) -> Self {
+    pub(crate) async fn launch(launcher: &TestLauncher, executor: &BackgroundExecutor) -> Self {
         let (host_end, agent_end) = Channel::duplex();
         let (request_sender, requests) = async_channel::unbounded();
         let (notification_sender, notifications) = async_channel::unbounded();
@@ -973,15 +972,15 @@ impl FakeAgent {
         }
     }
 
-    async fn next_request(&self) -> (UntypedMessage, Responder) {
+    pub(crate) async fn next_request(&self) -> (UntypedMessage, Responder) {
         self.requests.recv().await.expect("agent request")
     }
 
-    async fn next_notification(&self) -> UntypedMessage {
+    pub(crate) async fn next_notification(&self) -> UntypedMessage {
         self.notifications.recv().await.expect("agent notification")
     }
 
-    fn send_update(&self, session_id: &str, update: acp::SessionUpdate) {
+    pub(crate) fn send_update(&self, session_id: &str, update: acp::SessionUpdate) {
         self.connection
             .send_notification(acp::UpdateSessionNotification::new(
                 session_id.to_string(),
@@ -990,13 +989,13 @@ impl FakeAgent {
             .expect("send update");
     }
 
-    fn notify(&self, method: &str, params: Value) {
+    pub(crate) fn notify(&self, method: &str, params: Value) {
         self.connection
             .send_notification(UntypedMessage::new(method, params).expect("message"))
             .expect("send notification");
     }
 
-    fn send_raw_update(&self, session_id: &str, update: Value) {
+    pub(crate) fn send_raw_update(&self, session_id: &str, update: Value) {
         self.notify(
             "session/update",
             json!({"sessionId": session_id, "update": update}),
@@ -1005,7 +1004,7 @@ impl FakeAgent {
 
     /// Sends one whole turn, as `turn_updates` and the state updates around
     /// it.
-    fn play_turn(&self, session_id: &str, turn: usize) {
+    pub(crate) fn play_turn(&self, session_id: &str, turn: usize) {
         self.send_update(
             session_id,
             user_message(&format!("user-{turn}"), &format!("Question {turn}")),
@@ -1017,34 +1016,45 @@ impl FakeAgent {
 }
 
 /// A client Attached to the Host, playing Zed.
-struct FakeClient {
-    connection: v2::ConnectionTo<Agent>,
-    executor: BackgroundExecutor,
-    requests: async_channel::Receiver<(UntypedMessage, Responder)>,
-    notifications: async_channel::Receiver<UntypedMessage>,
+pub(crate) struct FakeClient {
+    pub(crate) connection: v2::ConnectionTo<Agent>,
+    pub(crate) executor: BackgroundExecutor,
+    pub(crate) requests: async_channel::Receiver<(UntypedMessage, Responder)>,
+    pub(crate) notifications: async_channel::Receiver<UntypedMessage>,
+    /// What reached the client, in order: `request <method>`,
+    /// `notification <method>`, and the responses `request_in_order` waits
+    /// for as `response <method>`.
+    pub(crate) received: Arc<Mutex<Vec<String>>>,
     _task: Task<()>,
     _host_task: Task<()>,
 }
 
 impl FakeClient {
-    async fn attach(host: &Host, executor: &BackgroundExecutor) -> Self {
+    pub(crate) async fn attach(host: &Host, executor: &BackgroundExecutor) -> Self {
         let (host_end, client_end) = Channel::duplex();
         let host_task = host.serve_client(host_end);
         let (request_sender, requests) = async_channel::unbounded();
         let (notification_sender, notifications) = async_channel::unbounded();
         let (connection_sender, connection) = oneshot::channel();
-        let task = executor.spawn(async move {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let task = executor.spawn({
+            let received = received.clone();
+            async move {
             let result = Client
                 .v2()
                 .on_receive_dispatch(
                     async move |dispatch: v2::Dispatch, _: v2::ConnectionTo<Agent>| {
                         match dispatch {
                             Dispatch::Request(request, responder) => {
+                                received.lock().push(format!("request {}", request.method()));
                                 request_sender
                                     .try_send((request, responder))
                                     .expect("request receiver");
                             }
                             Dispatch::Notification(notification) => {
+                                received
+                                    .lock()
+                                    .push(format!("notification {}", notification.method()));
                                 notification_sender
                                     .try_send(notification)
                                     .expect("notification receiver");
@@ -1071,18 +1081,20 @@ impl FakeClient {
             if let Err(error) = result {
                 log::info!("fake client stopped: {error}");
             }
+            }
         });
         Self {
             connection: connection.await.expect("fake client connection"),
             executor: executor.clone(),
             requests,
             notifications,
+            received,
             _task: task,
             _host_task: host_task,
         }
     }
 
-    async fn initialize(&self, agent_id: &str) -> Result<acp::InitializeResponse, Error> {
+    pub(crate) async fn initialize(&self, agent_id: &str) -> Result<acp::InitializeResponse, Error> {
         let mut meta = acp::Meta::new();
         meta.insert("zed".into(), json!({"agent": agent_id}));
         let request = acp::InitializeRequest::new(
@@ -1101,16 +1113,16 @@ impl FakeClient {
         }
     }
 
-    async fn new_session(&self, agent: &FakeAgent) -> String {
+    pub(crate) async fn new_session(&self, agent: &FakeAgent) -> String {
         self.new_session_with_id(agent, "session-1").await
     }
 
-    async fn new_session_with_id(&self, agent: &FakeAgent, session_id: &str) -> String {
+    pub(crate) async fn new_session_with_id(&self, agent: &FakeAgent, session_id: &str) -> String {
         self.new_session_with_response(agent, json!({"sessionId": session_id}))
             .await
     }
 
-    async fn new_session_with_response(&self, agent: &FakeAgent, agent_response: Value) -> String {
+    pub(crate) async fn new_session_with_response(&self, agent: &FakeAgent, agent_response: Value) -> String {
         let response = self.request("session/new", json!({"cwd": "/project", "mcpServers": []}));
         let (request, responder) = agent.next_request().await;
         assert_eq!(request.method(), "session/new");
@@ -1124,20 +1136,38 @@ impl FakeClient {
             .to_string()
     }
 
-    fn request(&self, method: &str, params: Value) -> Task<Result<Value, Error>> {
+    pub(crate) fn request(&self, method: &str, params: Value) -> Task<Result<Value, Error>> {
         let request = self
             .connection
             .send_request(UntypedMessage::new(method, params).expect("message"));
         self.executor.spawn(request.block_task())
     }
 
-    fn notify(&self, method: &str, params: Value) {
+    /// Like `request`, but notes the response in `received` before the
+    /// client handles anything that arrives after it.
+    pub(crate) fn request_in_order(&self, method: &str, params: Value) -> Task<Result<Value, Error>> {
+        let (sender, response) = oneshot::channel();
+        let received = self.received.clone();
+        let response_name = format!("response {method}");
+        self.connection
+            .prepare_request(UntypedMessage::new(method, params).expect("message"))
+            .on_receiving_result(async move |result| {
+                received.lock().push(response_name);
+                sender.send(result).ok();
+                Ok(())
+            })
+            .expect("send request");
+        self.executor
+            .spawn(async move { response.await.expect("response") })
+    }
+
+    pub(crate) fn notify(&self, method: &str, params: Value) {
         self.connection
             .send_notification(UntypedMessage::new(method, params).expect("message"))
             .expect("send notification");
     }
 
-    fn resume(&self, session_id: &str, replay_from: Value) -> Task<Result<Value, Error>> {
+    pub(crate) fn resume(&self, session_id: &str, replay_from: Value) -> Task<Result<Value, Error>> {
         self.request(
             "session/resume",
             json!({"sessionId": session_id, "cwd": "/project", "replayFrom": replay_from}),
@@ -1145,7 +1175,7 @@ impl FakeClient {
     }
 
     /// Every notification the client has received and not taken yet.
-    fn take_notifications(&self) -> Vec<(String, Value)> {
+    pub(crate) fn take_notifications(&self) -> Vec<(String, Value)> {
         let mut notifications = Vec::new();
         while let Ok(notification) = self.notifications.try_recv() {
             notifications.push(notification.into_parts());
@@ -1153,11 +1183,11 @@ impl FakeClient {
         notifications
     }
 
-    async fn next_request(&self) -> (UntypedMessage, Responder) {
+    pub(crate) async fn next_request(&self) -> (UntypedMessage, Responder) {
         self.requests.recv().await.expect("client request")
     }
 
-    async fn next_notification(&self) -> (String, Value) {
+    pub(crate) async fn next_notification(&self) -> (String, Value) {
         let notification = self
             .notifications
             .recv()
@@ -1168,7 +1198,7 @@ impl FakeClient {
 
     /// The next `count` session updates, skipping the Host's Thread status
     /// notifications in between.
-    async fn next_updates(&self, count: usize) -> Vec<Value> {
+    pub(crate) async fn next_updates(&self, count: usize) -> Vec<Value> {
         let mut updates = Vec::new();
         while updates.len() < count {
             let (method, params) = self.next_notification().await;
