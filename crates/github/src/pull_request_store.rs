@@ -1,7 +1,9 @@
 mod archive_offer;
 mod merge_actions;
+mod watch;
 
 pub use archive_offer::{ArchiveOffer, ArchiveWarning};
+pub use watch::WatchThreadLoader;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +15,9 @@ use crate::hand_off::{
     write_description_message,
 };
 use crate::merge::UnpushedCommits;
-use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder, UnlinkedPullRequest};
+use crate::persistence::{
+    GitHubDb, Link, StoredFolder, ThreadFolder, UnlinkedPullRequest, WatchRecord,
+};
 use crate::pull_request::{
     BranchPullRequest, CreatePullRequestError, GitHubRepository, LinkFolder, LinkSource,
     LinkedPullRequest, LinkedThread, NewPullRequest, PullRequest, PullRequestChoice,
@@ -109,6 +113,12 @@ pub struct PullRequestStore {
     declined_archive_offers: HashMap<ThreadId, Vec<PullRequestKey>>,
     /// The Thread last chosen for each hand-off subject, by subject key.
     hand_off_threads: HashMap<String, ThreadId>,
+    /// One Watch per pull request, watching or stopped.
+    watches: HashMap<PullRequestKey, watch::Watch>,
+    /// Automatic Watch messages in a row, per Thread.
+    watch_wakes: HashMap<ThreadId, u32>,
+    /// Root Threads loaded anywhere, for Watch messages.
+    acp_threads: Vec<WeakEntity<AcpThread>>,
     _db_writer: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -126,6 +136,9 @@ enum DbWrite {
     DeleteThread(ThreadId),
     SaveHandOffThread(String, ThreadId),
     SaveUnlinked(ThreadId, PathBuf, Vec<PullRequestKey>),
+    SaveWatch(WatchRecord),
+    DeleteWatch(PullRequestKey),
+    SaveWatchWakes(ThreadId, u32),
 }
 
 struct TrackedGitStore {
@@ -353,13 +366,21 @@ impl PullRequestStore {
                 let store = store.clone();
                 cx.defer(move |cx| {
                     store
-                        .update(cx, |_, cx| {
-                            cx.subscribe(&thread, |this, thread, event, cx| {
-                                if let AcpThreadEvent::Stopped { .. } = event {
+                        .update(cx, |this, cx| {
+                            this.acp_threads.push(thread.downgrade());
+                            cx.subscribe(&thread, |this, thread, event, cx| match event {
+                                AcpThreadEvent::Stopped { .. } => {
                                     this.turn_ended(&thread, cx);
+                                    this.deliver_watch_messages(cx);
                                 }
+                                AcpThreadEvent::StatusChanged
+                                | AcpThreadEvent::ToolAuthorizationReceived(_) => {
+                                    this.deliver_watch_messages(cx);
+                                }
+                                _ => {}
                             })
                             .detach();
+                            this.deliver_watch_messages(cx);
                         })
                         .ok();
                 });
@@ -404,6 +425,11 @@ impl PullRequestStore {
                             db.save_unlinked_pull_requests(thread_id, path, unlinked)
                                 .await
                         }
+                        DbWrite::SaveWatch(record) => db.save_watch(record).await,
+                        DbWrite::DeleteWatch(key) => db.delete_watch(key).await,
+                        DbWrite::SaveWatchWakes(thread_id, count) => {
+                            db.save_watch_wakes(thread_id, count).await
+                        }
                     };
                     result.log_err();
                 }
@@ -417,11 +443,21 @@ impl PullRequestStore {
                     .log_err()
                     .unwrap_or_default(),
                 db.list_hand_off_threads().log_err().unwrap_or_default(),
+                db.list_watches().log_err().unwrap_or_default(),
+                db.list_watch_wakes().log_err().unwrap_or_default(),
             )
         });
         cx.spawn(async move |this, cx| {
-            let (rows, unlinked_rows, hand_off_threads) = load.await;
+            let (rows, unlinked_rows, hand_off_threads, watches, watch_wakes) = load.await;
             this.update(cx, |this, cx| {
+                for record in watches {
+                    this.watches
+                        .insert(record.key.clone(), watch::Watch::restored(record));
+                }
+                for (thread_id, count) in watch_wakes {
+                    this.watch_wakes
+                        .insert(thread_id, u32::try_from(count).unwrap_or(u32::MAX));
+                }
                 for (subject, thread_id) in hand_off_threads {
                     this.hand_off_threads.entry(subject).or_insert(thread_id);
                 }
@@ -470,6 +506,9 @@ impl PullRequestStore {
             paired_device_connected: false,
             declined_archive_offers: HashMap::default(),
             hand_off_threads: HashMap::default(),
+            watches: HashMap::default(),
+            watch_wakes: HashMap::default(),
+            acp_threads: Vec::new(),
             _db_writer: db_writer,
             _subscriptions: subscriptions,
         }
@@ -915,6 +954,12 @@ impl PullRequestStore {
                 ))
                 .log_err();
         }
+        if self
+            .watch_status(key)
+            .is_some_and(|watch| watch.thread_id == thread_id)
+        {
+            self.stop_watch(key, crate::WatchStopReason::Unlinked, cx);
+        }
         self.sync_lookups(cx);
         cx.notify();
     }
@@ -1048,7 +1093,16 @@ impl PullRequestStore {
     }
 
     fn branch_timer_fired(&mut self, key: LookupKey, cx: &mut Context<Self>) {
-        if self.timers_paused() {
+        let shows_watched_pull_request = self.branch_lookups.get(&key).is_some_and(|lookup| {
+            lookup
+                .status
+                .pull_request()
+                .map(|pull_request| &pull_request.key)
+                .into_iter()
+                .chain(lookup.links.keys())
+                .any(|key| self.watches_pull_request(key))
+        });
+        if self.timers_paused() && !shows_watched_pull_request {
             if let Some(lookup) = self.branch_lookups.get_mut(&key) {
                 lookup.timer_due = true;
             }
@@ -1058,7 +1112,7 @@ impl PullRequestStore {
     }
 
     fn link_timer_fired(&mut self, key: PullRequestKey, cx: &mut Context<Self>) {
-        if self.timers_paused() {
+        if self.timers_paused() && !self.watches_pull_request(&key) {
             if let Some(lookup) = self.link_lookups.get_mut(&key) {
                 lookup.timer_due = true;
             }
@@ -2153,6 +2207,7 @@ impl PullRequestStore {
             .cloned()
             .collect::<Vec<_>>();
 
+        let mut sent_messages = Vec::new();
         for metadata in changed_entries {
             changed = true;
             let thread_id = metadata.thread_id;
@@ -2185,6 +2240,9 @@ impl PullRequestStore {
 
             let sent_message = metadata.interacted_at.is_some()
                 && metadata.interacted_at != thread.metadata.interacted_at;
+            if sent_message {
+                sent_messages.push(thread_id);
+            }
             let folders_changed = thread.folders.len() != folder_paths.len()
                 || thread
                     .folders
@@ -2253,11 +2311,15 @@ impl PullRequestStore {
         for write in writes {
             self.db_writes.unbounded_send(write).log_err();
         }
+        for thread_id in sent_messages {
+            self.developer_sent_message(thread_id);
+        }
         if changed {
             self.sync_lookups(cx);
             self.start_missing_timers(cx);
             cx.notify();
         }
+        self.sync_watches(cx);
     }
 
     /// The links of the unarchived Thread folders looked up by `key`, each

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use agent_ui::ThreadId;
 use anyhow::{Result, anyhow};
+use chrono::{DateTime, Utc};
 use db::sqlez::{
     bindable::Column, domain::Domain, statement::Statement,
     thread_safe_connection::ThreadSafeConnection,
@@ -10,7 +11,7 @@ use db::sqlez_macros::sql;
 use gpui::SharedString;
 
 use crate::merge::MergeMethod;
-use crate::pull_request::{GitHubRepository, LinkSource, PullRequestKey};
+use crate::pull_request::{GitHubRepository, LinkSource, PullRequestKey, WatchStopReason};
 
 /// The GitHub integration's own records, keyed by Thread ID. The database
 /// file is shared with upstream Zed, so this domain and its table names are
@@ -57,6 +58,26 @@ impl Domain for GitHubDb {
             CREATE TABLE IF NOT EXISTS github_hand_off_threads(
                 subject TEXT NOT NULL PRIMARY KEY,
                 thread_id BLOB NOT NULL
+            ) STRICT;
+        ),
+        sql!(
+            CREATE TABLE IF NOT EXISTS github_watches(
+                host TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                name TEXT NOT NULL,
+                number INTEGER NOT NULL,
+                thread_id BLOB NOT NULL,
+                started_at TEXT NOT NULL,
+                seen_through TEXT,
+                seen_comment_ids TEXT NOT NULL,
+                stop_reason TEXT,
+                PRIMARY KEY (host, owner, name, number)
+            ) STRICT;
+        ),
+        sql!(
+            CREATE TABLE IF NOT EXISTS github_watch_wakes(
+                thread_id BLOB NOT NULL PRIMARY KEY,
+                count INTEGER NOT NULL
             ) STRICT;
         ),
     ];
@@ -169,7 +190,148 @@ impl Column for UnlinkedPullRequest {
     }
 }
 
+/// A Watch: the pull request, the Thread that holds it, and its cursor.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WatchRecord {
+    pub key: PullRequestKey,
+    pub thread_id: ThreadId,
+    pub started_at: DateTime<Utc>,
+    /// The latest `publishedAt` of the comments seen. `None` when none were.
+    pub seen_through: Option<DateTime<Utc>>,
+    /// The comments published exactly at `seen_through`.
+    pub seen_comment_ids: Vec<SharedString>,
+    /// Why it stopped. A stopped Watch is kept so its Thread can show why.
+    pub stop_reason: Option<WatchStopReason>,
+}
+
+fn parse_time(time: &str) -> Result<DateTime<Utc>> {
+    Ok(DateTime::parse_from_rfc3339(time)?.with_timezone(&Utc))
+}
+
+impl Column for WatchRecord {
+    fn column(statement: &mut Statement, start_index: i32) -> Result<(Self, i32)> {
+        let (host, next_index): (String, i32) = Column::column(statement, start_index)?;
+        let (owner, next_index): (String, i32) = Column::column(statement, next_index)?;
+        let (name, next_index): (String, i32) = Column::column(statement, next_index)?;
+        let (number, next_index): (i64, i32) = Column::column(statement, next_index)?;
+        let (thread_id, next_index): (ThreadId, i32) = Column::column(statement, next_index)?;
+        let (started_at, next_index): (String, i32) = Column::column(statement, next_index)?;
+        let (seen_through, next_index): (Option<String>, i32) =
+            Column::column(statement, next_index)?;
+        let (seen_comment_ids, next_index): (String, i32) = Column::column(statement, next_index)?;
+        let (stop_reason, next_index): (Option<String>, i32) =
+            Column::column(statement, next_index)?;
+        Ok((
+            WatchRecord {
+                key: PullRequestKey {
+                    repository: GitHubRepository::new(host, owner, name),
+                    number: u64::try_from(number)?,
+                },
+                thread_id,
+                started_at: parse_time(&started_at)?,
+                seen_through: seen_through.as_deref().map(parse_time).transpose()?,
+                seen_comment_ids: serde_json::from_str::<Vec<String>>(&seen_comment_ids)?
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect(),
+                stop_reason: stop_reason
+                    .as_deref()
+                    .map(|reason| {
+                        WatchStopReason::from_name(reason)
+                            .ok_or_else(|| anyhow!("unknown Watch stop reason {reason:?}"))
+                    })
+                    .transpose()?,
+            },
+            next_index,
+        ))
+    }
+}
+
 impl GitHubDb {
+    pub fn list_watches(&self) -> Result<Vec<WatchRecord>> {
+        self.select::<WatchRecord>(
+            "SELECT host, owner, name, number, thread_id, started_at, seen_through, \
+             seen_comment_ids, stop_reason FROM github_watches",
+        )?()
+    }
+
+    /// Saves the pull request's Watch, replacing the one it had.
+    pub async fn save_watch(&self, record: WatchRecord) -> Result<()> {
+        let host = record.key.repository.host.to_string();
+        let owner = record.key.repository.owner.to_string();
+        let name = record.key.repository.name.to_string();
+        let number = i64::try_from(record.key.number)?;
+        let started_at = record.started_at.to_rfc3339();
+        let seen_through = record.seen_through.map(|time| time.to_rfc3339());
+        let seen_comment_ids = serde_json::to_string(
+            &record
+                .seen_comment_ids
+                .iter()
+                .map(|id| id.as_ref())
+                .collect::<Vec<&str>>(),
+        )?;
+        let stop_reason = record.stop_reason.map(|reason| reason.name().to_string());
+        let thread_id = record.thread_id;
+        self.write(move |connection| {
+            let mut statement = Statement::prepare(
+                connection,
+                "INSERT OR REPLACE INTO github_watches(host, owner, name, number, thread_id, \
+                 started_at, seen_through, seen_comment_ids, stop_reason) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            let mut index = statement.bind(&host, 1)?;
+            index = statement.bind(&owner, index)?;
+            index = statement.bind(&name, index)?;
+            index = statement.bind(&number, index)?;
+            index = statement.bind(&thread_id, index)?;
+            index = statement.bind(&started_at, index)?;
+            index = statement.bind(&seen_through, index)?;
+            index = statement.bind(&seen_comment_ids, index)?;
+            statement.bind(&stop_reason, index)?;
+            statement.exec()
+        })
+        .await
+    }
+
+    pub async fn delete_watch(&self, key: PullRequestKey) -> Result<()> {
+        let host = key.repository.host.to_string();
+        let owner = key.repository.owner.to_string();
+        let name = key.repository.name.to_string();
+        let number = i64::try_from(key.number)?;
+        self.write(move |connection| {
+            let mut statement = Statement::prepare(
+                connection,
+                "DELETE FROM github_watches WHERE host = ?1 AND owner = ?2 AND name = ?3 \
+                 AND number = ?4",
+            )?;
+            let mut index = statement.bind(&host, 1)?;
+            index = statement.bind(&owner, index)?;
+            index = statement.bind(&name, index)?;
+            statement.bind(&number, index)?;
+            statement.exec()
+        })
+        .await
+    }
+
+    /// Automatic Watch messages sent in a row, per Thread.
+    pub fn list_watch_wakes(&self) -> Result<Vec<(ThreadId, i64)>> {
+        self.select::<(ThreadId, i64)>("SELECT thread_id, count FROM github_watch_wakes")?()
+    }
+
+    pub async fn save_watch_wakes(&self, thread_id: ThreadId, count: u32) -> Result<()> {
+        let count = i64::from(count);
+        self.write(move |connection| {
+            let mut statement = Statement::prepare(
+                connection,
+                "INSERT OR REPLACE INTO github_watch_wakes(thread_id, count) VALUES (?1, ?2)",
+            )?;
+            let index = statement.bind(&thread_id, 1)?;
+            statement.bind(&count, index)?;
+            statement.exec()
+        })
+        .await
+    }
+
     pub fn list_thread_folders(&self) -> Result<Vec<StoredFolder>> {
         self.select::<StoredFolder>(
             "SELECT thread_id, folder, thread_branch, link_host, link_owner, link_name, \
@@ -298,7 +460,16 @@ impl GitHubDb {
                 "DELETE FROM github_unlinked_pull_requests WHERE thread_id = ?1",
             )?;
             statement.bind(&thread_id, 1)?;
-            statement.exec()
+            statement.exec()?;
+            for table in ["github_watches", "github_watch_wakes"] {
+                let mut statement = Statement::prepare(
+                    connection,
+                    &format!("DELETE FROM {table} WHERE thread_id = ?1"),
+                )?;
+                statement.bind(&thread_id, 1)?;
+                statement.exec()?;
+            }
+            Ok(())
         })
         .await
     }

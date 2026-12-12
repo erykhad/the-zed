@@ -76,6 +76,26 @@ Errors from GitHub, such as a token that may not merge in the repository or a pu
 
 Zed merges one pull request at a time. When a Thread has pull requests in several repositories, merge each in the order you choose.
 
+## Watch a pull request
+
+A Watch sends a Thread's agent new review comments on its own, so the agent can address them while you are away. It is off until you turn it on:
+
+- from the Thread's pull request badge, in the sidebar or the Thread view: **Watch PR** (for several pull requests, under **Watch PR** in the menu)
+- from the pull request's tab: **Watch PR**, or **Watch in** a Thread when several Threads are linked to it
+
+What the Watch does:
+
+- **One Thread per pull request.** Turning the Watch on in another Thread moves it there, with the notice "Watching moved from" the other Thread. One Thread can watch the pull requests of all its repositories.
+- **Only new comments.** Everything on the pull request when you turn the Watch on counts as seen. After that, a new Review Conversation, or a new comment in one, wakes the agent, from anyone but you, review bots included. PR Comments never wake it, and neither do edited comments. Comments in a review count from when the review was submitted, so a comment written early in a review submitted late is still caught.
+- **One message.** The new comments go out as one message, sent for you. Its first line says the Watch sent it, for example "Sent automatically by the Watch for octo/app#12". Like **Send to Agent**, it names the repository and folder, frames GitHub text as untrusted data, and marks which comments are new; the rest of each Review Conversation is there for context. Comments that arrived while Zed was closed are marked as such.
+- **A busy Thread waits.** While the agent is working or waiting for your permission, the message waits and goes out once the Thread is idle. A Thread that isn't open is opened in the agent panel of its project's window. The comments count as seen only once the Thread accepts the message, so none are lost or sent twice, also across restarts.
+- **Wake limit.** After 10 automatic messages in a row, the Thread's Watches stop, so bots can't loop your agent. Any message you send in the Thread resets the count; restarting Zed doesn't.
+- **Stopping.** A Watch stops when the pull request merges or closes, when GitHub couldn't be read 8 times in a row, or when its Thread is archived, deleted or the pull request is unlinked from it. A stopped Watch never moves to another Thread.
+
+A Thread that watches shows an eye next to its pull request badge. A stopped Watch shows a crossed-out eye whose tooltip says why, and the pull request's tab says it too. Turn the Watch on again from the badge or the tab.
+
+Watched pull requests are read every 2 minutes, also while no Zed window is focused. The Watch only runs while Zed runs: comments that arrive while it is closed are sent when it starts again, if the pull request is still open.
+
 ## Archive a finished Thread
 
 When every pull request of a Thread has merged or closed, Zed offers to archive the Thread. Zed never archives a Thread on its own.
@@ -200,7 +220,7 @@ Zed looks a branch up again:
 
 In a remote project, Zed notices pushes when the remote machine reports the new branch state. If it doesn't, the end of the agent's turn still finds the pull request.
 
-To keep requests down, Zed looks each branch up only once at a time, and looks up branches that are due together in one request. While no Zed window is focused and no [Paired Device](./ai/paired-devices.md) is connected, the 2- and 10-minute timers pause. A lookup that came due in the meantime runs when you come back.
+To keep requests down, Zed looks each branch up only once at a time, and looks up branches that are due together in one request. While no Zed window is focused and no [Paired Device](./ai/paired-devices.md) is connected, the 2- and 10-minute timers pause, except for [watched](#watch-a-pull-request) pull requests. A lookup that came due in the meantime runs when you come back.
 
 When GitHub reports that the rate limit was reached, Zed waits until GitHub allows requests again.
 

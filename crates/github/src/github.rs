@@ -34,6 +34,8 @@ mod pull_request_store_tests;
 mod review_conversation_tests;
 #[cfg(test)]
 mod send_to_agent_tests;
+#[cfg(test)]
+mod watch_tests;
 
 use std::sync::Arc;
 

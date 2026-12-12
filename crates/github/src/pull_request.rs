@@ -379,6 +379,10 @@ pub struct Comment {
     /// In GitHub-flavored Markdown.
     pub body: SharedString,
     pub created_at: Option<DateTime<Utc>>,
+    /// When it became visible to others. A comment in a review is published
+    /// when the review is submitted, which can be long after it was written.
+    /// `None` while its review is pending.
+    pub published_at: Option<DateTime<Utc>>,
     pub url: SharedString,
 }
 
@@ -509,5 +513,84 @@ mod tests {
         }
         assert!(parse("https://github.com/octo/app/issues/12").is_err());
         assert!(parse("https://github.com/octo/pull/12").is_err());
+    }
+}
+
+/// Why a **Watch** stopped. A stopped Watch stays with its Thread, which
+/// shows the reason, until the developer turns it on again or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchStopReason {
+    Merged,
+    Closed,
+    /// Reading the pull request failed this many times in a row.
+    PollsFailed,
+    /// The Thread got this many automatic messages in a row.
+    WakeLimit,
+    ThreadArchived,
+    Unlinked,
+}
+
+impl WatchStopReason {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Merged => "merged",
+            Self::Closed => "closed",
+            Self::PollsFailed => "polls_failed",
+            Self::WakeLimit => "wake_limit",
+            Self::ThreadArchived => "thread_archived",
+            Self::Unlinked => "unlinked",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Merged,
+            Self::Closed,
+            Self::PollsFailed,
+            Self::WakeLimit,
+            Self::ThreadArchived,
+            Self::Unlinked,
+        ]
+        .into_iter()
+        .find(|reason| reason.name() == name)
+    }
+
+    /// For example "Stopped watching: the pull request was merged".
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Merged => "Stopped watching: the pull request was merged",
+            Self::Closed => "Stopped watching: the pull request was closed",
+            Self::PollsFailed => "Stopped watching: GitHub couldn't be read 8 times in a row",
+            Self::WakeLimit => "Stopped watching: the agent got 10 automatic messages in a row",
+            Self::ThreadArchived => "Stopped watching: the Thread was archived",
+            Self::Unlinked => "Stopped watching: the pull request was unlinked",
+        }
+    }
+}
+
+/// A pull request's **Watch**, as its Thread shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WatchStatus {
+    pub key: PullRequestKey,
+    pub thread_id: ThreadId,
+    /// `None` while it is watching.
+    pub stop_reason: Option<WatchStopReason>,
+    /// A message is waiting for the Thread to be idle or loaded.
+    pub queued: bool,
+}
+
+/// What turning on a Watch did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WatchStarted {
+    /// The Thread that watched the pull request until now, with its title.
+    pub moved_from: Option<(ThreadId, SharedString)>,
+}
+
+impl WatchStarted {
+    /// The notice to show, such as "Watching moved from Fix the login form".
+    pub fn notice(&self) -> Option<String> {
+        self.moved_from
+            .as_ref()
+            .map(|(_, title)| format!("Watching moved from {title}"))
     }
 }

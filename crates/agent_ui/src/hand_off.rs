@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use agent_client_protocol::v2::schema as acp_v2;
 use gpui::{App, Entity, Window};
+use util::ResultExt as _;
 use util::path_list::PathList;
-use workspace::Workspace;
+use workspace::{MultiWorkspace, Workspace};
 
 use crate::thread_metadata_store::{ThreadMetadata, ThreadMetadataStore};
 use crate::{Agent, AgentInitialContent, AgentPanel, ThreadId};
@@ -112,6 +113,50 @@ pub fn hand_off(
             });
         }
     }
+}
+
+/// Loads a Thread in the agent panel of a workspace for its folders, in
+/// any window, without focusing it, so an automatic message can reach it.
+/// Returns false when no window has such a workspace.
+pub fn load_thread_without_focus(thread_id: ThreadId, cx: &mut App) -> bool {
+    let Some(metadata) = ThreadMetadataStore::try_global(cx)
+        .and_then(|store| store.read(cx).entry(thread_id).cloned())
+    else {
+        return false;
+    };
+    for window in cx.windows() {
+        let Some(multi_workspace) = window.downcast::<MultiWorkspace>() else {
+            continue;
+        };
+        let Some(workspace) = multi_workspace.read(cx).ok().and_then(|multi_workspace| {
+            multi_workspace
+                .workspaces()
+                .find(|workspace| thread_matches_workspace(&metadata, workspace, cx))
+                .cloned()
+        }) else {
+            continue;
+        };
+        let Some(panel) = workspace.read(cx).panel::<AgentPanel>(cx) else {
+            continue;
+        };
+        multi_workspace
+            .update(cx, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.load_agent_thread(
+                        Agent::from(metadata.agent_id.clone()),
+                        thread_id,
+                        Some(metadata.folder_paths().clone()),
+                        metadata.title.clone(),
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .log_err();
+        return true;
+    }
+    false
 }
 
 fn workspace_paths(workspace: &Entity<Workspace>, cx: &App) -> PathList {
