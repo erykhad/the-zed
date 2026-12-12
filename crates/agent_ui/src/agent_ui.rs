@@ -3,6 +3,7 @@ pub mod agent_connection_store;
 mod agent_diff;
 mod agent_panel;
 mod agent_registry_ui;
+pub mod archive_offer;
 mod completion_provider;
 mod config_options;
 mod context_server_configuration;

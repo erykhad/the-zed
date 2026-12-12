@@ -1,3 +1,4 @@
+mod archive_offer;
 mod link_pull_request_modal;
 mod pull_request_badge;
 mod thread_switcher;
@@ -105,6 +106,7 @@ gpui::actions!(
 
 /// Shows each Thread's pull request badge in the Thread view header too.
 pub fn init(cx: &mut App) {
+    archive_offer::init(cx);
     pull_request_badge::init(cx);
 }
 
@@ -6289,9 +6291,18 @@ impl Sidebar {
                 .is_empty()
         });
 
+        let archive_offer =
+            self.render_archive_offer(ix, thread.metadata.thread_id, thread.status, cx);
+        let end_slot = (archive_offer.is_some() || pull_request_badge.is_some()).then(|| {
+            h_flex()
+                .gap_1()
+                .children(archive_offer)
+                .children(pull_request_badge)
+        });
+
         let thread_item = ThreadItem::new(id, title.clone())
             .base_bg(sidebar_bg)
-            .when_some(pull_request_badge, |this, badge| this.end_slot(badge))
+            .when_some(end_slot, |this, end_slot| this.end_slot(end_slot))
             .icon(icon)
             .when(is_draft, |this| {
                 this.icon_color(Color::Custom(cx.theme().colors().icon_muted.opacity(0.2)))

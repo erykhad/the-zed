@@ -11,9 +11,12 @@ mod merge;
 mod persistence;
 mod pull_request;
 mod pull_request_store;
+mod send_to_agent;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
+#[cfg(test)]
+mod archive_offer_tests;
 #[cfg(test)]
 mod checks_tests;
 #[cfg(test)]
@@ -32,6 +35,8 @@ mod merge_tests;
 mod pull_request_store_tests;
 #[cfg(test)]
 mod review_conversation_tests;
+#[cfg(test)]
+mod send_to_agent_tests;
 
 use std::sync::Arc;
 
@@ -48,6 +53,7 @@ pub use hand_off::*;
 pub use merge::*;
 pub use pull_request::*;
 pub use pull_request_store::*;
+pub use send_to_agent::*;
 
 actions!(
     github,

@@ -1,4 +1,7 @@
+mod archive_offer;
 mod merge_actions;
+
+pub use archive_offer::{ArchiveOffer, ArchiveWarning};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,12 +13,14 @@ use crate::hand_off::{
     HandOff, HandOffSubject, HandOffThread, WriteDescription, sort_hand_off_threads,
     write_description_message,
 };
+use crate::merge::UnpushedCommits;
 use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder, UnlinkedPullRequest};
 use crate::pull_request::{
     BranchPullRequest, CreatePullRequestError, GitHubRepository, LinkFolder, LinkSource,
     LinkedPullRequest, LinkedThread, NewPullRequest, PullRequest, PullRequestChoice,
     PullRequestDefaults, PullRequestDiscussion, PullRequestKey, PullRequestTarget,
 };
+use crate::send_to_agent::{DiscussionItem, discussion_message};
 use crate::{GitHubDependencies, GitHubSettings};
 use acp_thread::{AcpThread, AcpThreadEvent};
 use agent_ui::ThreadId;
@@ -100,6 +105,9 @@ pub struct PullRequestStore {
     /// Until then Zed counts as focused.
     active_windows: Option<HashSet<WindowId>>,
     paired_device_connected: bool,
+    /// Per Thread, the finished pull requests of the archive offer the
+    /// developer declined.
+    declined_archive_offers: HashMap<ThreadId, Vec<PullRequestKey>>,
     /// The Thread last chosen for each hand-off subject, by subject key.
     hand_off_threads: HashMap<String, ThreadId>,
     _db_writer: Task<()>,
@@ -231,6 +239,27 @@ impl LocalBranch {
                 tip,
             }),
             _ => None,
+        })
+    }
+
+    /// Commits on the branch that its pull request, with head `head_sha`,
+    /// may not have: commits not pushed to the upstream, or any commits when
+    /// there is no upstream. `None` when the tip is the head or unknown, and
+    /// when the upstream is gone, so there is nothing to count against.
+    fn unpushed_commits(&self, head_sha: Option<&SharedString>) -> Option<UnpushedCommits> {
+        let tip = self.tip.as_ref()?;
+        if Some(tip) == head_sha {
+            return None;
+        }
+        let count = match self.ahead {
+            Some(0) => return None,
+            Some(ahead) => Some(ahead),
+            None if self.upstream_ref.is_some() => return None,
+            None => None,
+        };
+        Some(UnpushedCommits {
+            branch: self.name.clone(),
+            count,
         })
     }
 }
@@ -442,6 +471,7 @@ impl PullRequestStore {
             last_focus_refresh: None,
             active_windows: None,
             paired_device_connected: false,
+            declined_archive_offers: HashMap::default(),
             hand_off_threads: HashMap::default(),
             _db_writer: db_writer,
             _subscriptions: subscriptions,
@@ -1497,6 +1527,117 @@ impl PullRequestStore {
             message,
             threads,
         )
+    }
+
+    /// The "Send to agent" hand-off for Review Conversations and PR Comments
+    /// of a pull request, offered to its Linked Threads. The message names the
+    /// folder of the Thread offered first, else `fallback_folder`, such as the
+    /// pull request's repository in the window. `None` when there is neither.
+    pub fn send_to_agent_hand_off(
+        &self,
+        key: &PullRequestKey,
+        items: &[DiscussionItem],
+        fallback_folder: Option<PathBuf>,
+        cx: &App,
+    ) -> Option<HandOff> {
+        let mut hand_off = self.pull_request_hand_off(key, PathBuf::new(), String::new(), cx);
+        hand_off.folder = hand_off
+            .threads
+            .first()
+            .map(|thread| thread.folder.clone())
+            .or(fallback_folder)?;
+        hand_off.message = self.send_to_agent_message(key, &hand_off.folder, items, cx);
+        Some(hand_off)
+    }
+
+    /// The "Send to agent" message for Review Conversations and PR Comments
+    /// of a pull request, for the agent of a Thread working in `folder`.
+    pub fn send_to_agent_message(
+        &self,
+        key: &PullRequestKey,
+        folder: &Path,
+        items: &[DiscussionItem],
+        cx: &App,
+    ) -> String {
+        let repository_name = self
+            .repository_for_path(folder)
+            .map(|repository| repository.read(cx).display_name())
+            .unwrap_or_else(|| key.repository.name.clone());
+        discussion_message(&repository_name, folder, key, items)
+    }
+
+    /// The "Send to agent" message for the unresolved Review Conversations of
+    /// one of a Thread's Linked Pull Requests, as its badge sends them.
+    pub fn unresolved_review_conversations_message(
+        &mut self,
+        thread_id: ThreadId,
+        key: &PullRequestKey,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String>> {
+        let Some(folder) = self
+            .linked_pull_requests(thread_id, cx)
+            .into_iter()
+            .find(|linked| linked.pull_request.key == *key)
+            .map(|linked| linked.folder)
+        else {
+            return Task::ready(Err(anyhow!(
+                "{}/{}#{} isn't linked to this Thread.",
+                key.repository.owner,
+                key.repository.name,
+                key.number
+            )));
+        };
+        let discussion = self.read_discussion(key, cx);
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let discussion = discussion.await?;
+            let items = discussion
+                .review_conversations
+                .into_iter()
+                .filter(|conversation| !conversation.is_resolved)
+                .map(DiscussionItem::ReviewConversation)
+                .collect::<Vec<_>>();
+            anyhow::ensure!(
+                !items.is_empty(),
+                "{}/{}#{} has no unresolved Review Conversations.",
+                key.repository.owner,
+                key.repository.name,
+                key.number
+            );
+            this.read_with(cx, |this, cx| {
+                this.send_to_agent_message(&key, &folder, &items, cx)
+            })
+        })
+    }
+
+    /// The Review Conversations and PR Comments of a pull request: the ones a
+    /// view follows, else read from GitHub now.
+    pub fn read_discussion(
+        &mut self,
+        key: &PullRequestKey,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<PullRequestDiscussion>> {
+        if let Some(discussion) = self.discussion(key) {
+            return Task::ready(Ok(discussion.clone()));
+        }
+        if !self.enabled {
+            return Task::ready(Err(anyhow!("The GitHub integration is turned off.")));
+        }
+        let client = self.client.clone();
+        let key = key.clone();
+        cx.spawn(async move |_, cx| {
+            let host = key.repository.host.clone();
+            let token = client
+                .token(&host, cx)
+                .await
+                .with_context(|| format!("Zed has no GitHub token for {host}."))?;
+            client.discussion(&key, &token).await.with_context(|| {
+                format!(
+                    "Couldn't read the Review Conversations of {}/{}#{}",
+                    key.repository.owner, key.repository.name, key.number
+                )
+            })
+        })
     }
 
     /// The "Write description with agent" hand-off for the pull request the

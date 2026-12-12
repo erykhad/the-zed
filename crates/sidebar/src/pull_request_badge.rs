@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use agent_ui::hand_off::{HandOffDestination, hand_off};
 use agent_ui::{AgentPanel, ThreadId, ThreadPullRequestBadge};
 use github::{
     ChecksStatus, LinkedPullRequest, PullRequest, PullRequestKey, PullRequestState,
@@ -74,6 +75,41 @@ fn open_pull_request(key: &PullRequestKey, window: &mut Window, cx: &mut App) {
             .focus_handle(cx)
             .dispatch_action(&key.open_action(), window, cx);
     }
+}
+
+/// Puts the pull request's unresolved Review Conversations into the
+/// Thread's message box: a hand-off from a Thread's own badge goes to that
+/// Thread.
+fn send_unresolved_to_agent(
+    thread_id: ThreadId,
+    key: &PullRequestKey,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (Some(store), Some(workspace)) = (
+        PullRequestStore::global(cx),
+        Workspace::for_window(window, cx),
+    ) else {
+        return;
+    };
+    let message = store.update(cx, |store, cx| {
+        store.unresolved_review_conversations_message(thread_id, key, cx)
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let message = message.await;
+            cx.update(|window, cx| match message {
+                Ok(message) => hand_off(
+                    &workspace,
+                    HandOffDestination::Thread(thread_id),
+                    message,
+                    window,
+                    cx,
+                ),
+                Err(error) => workspace.update(cx, |workspace, cx| workspace.show_error(error, cx)),
+            })
+        })
+        .detach_and_log_err(cx);
 }
 
 fn unlink(thread_id: ThreadId, folder: &Path, key: &PullRequestKey, cx: &mut App) {
@@ -164,6 +200,7 @@ fn render_single(ix: usize, thread_id: ThreadId, linked: &LinkedPullRequest) -> 
     let key = pull_request.key.clone();
     let url = pull_request.url.clone();
     let folder = linked.folder.clone();
+    let has_unresolved = pull_request.unresolved_review_conversations > 0;
     right_click_menu(("thread-pull-request-menu", ix))
         .trigger(move |_, _, _| badge)
         .menu(move |window, cx| {
@@ -176,11 +213,21 @@ fn render_single(ix: usize, thread_id: ThreadId, linked: &LinkedPullRequest) -> 
                     move |window, cx| open_pull_request(&key, window, cx)
                 })
                 .entry("Open on GitHub", None, move |_, cx| cx.open_url(&url))
+                .when(has_unresolved, |menu| {
+                    let key = key.clone();
+                    menu.entry(
+                        "Send Review Conversations to Agent",
+                        None,
+                        move |window, cx| send_unresolved_to_agent(thread_id, &key, window, cx),
+                    )
+                })
                 .separator()
                 .entry("Link PR…", None, move |window, cx| {
                     open_link_pull_request(thread_id, window, cx)
                 })
-                .entry("Unlink", None, move |_, cx| unlink(thread_id, &folder, &key, cx))
+                .entry("Unlink", None, move |_, cx| {
+                    unlink(thread_id, &folder, &key, cx)
+                })
             })
         })
         .into_any_element()
@@ -251,6 +298,26 @@ fn render_rollup(
                     let url = pull_request.url.clone();
                     menu = menu.entry(label, None, move |_, cx| cx.open_url(&url));
                 }
+                let with_unresolved = linked
+                    .iter()
+                    .filter(|linked| linked.pull_request.unresolved_review_conversations > 0)
+                    .collect::<Vec<_>>();
+                if !with_unresolved.is_empty() {
+                    menu = menu
+                        .separator()
+                        .header("Send Review Conversations to Agent");
+                }
+                for linked in with_unresolved {
+                    let label = format!(
+                        "{}: {}",
+                        folder_name(&linked.folder),
+                        reference(&linked.pull_request.key)
+                    );
+                    let key = linked.pull_request.key.clone();
+                    menu = menu.entry(label, None, move |window, cx| {
+                        send_unresolved_to_agent(thread_id, &key, window, cx)
+                    });
+                }
                 if !folders_without_pull_request.is_empty() {
                     menu = menu.separator();
                 }
@@ -266,11 +333,9 @@ fn render_rollup(
                         );
                     });
                 }
-                menu = menu
-                    .separator()
-                    .entry("Link PR…", None, move |window, cx| {
-                        open_link_pull_request(thread_id, window, cx)
-                    });
+                menu = menu.separator().entry("Link PR…", None, move |window, cx| {
+                    open_link_pull_request(thread_id, window, cx)
+                });
                 for linked in &linked {
                     let label = format!(
                         "Unlink {}: {}",
@@ -279,7 +344,9 @@ fn render_rollup(
                     );
                     let folder = linked.folder.clone();
                     let key = linked.pull_request.key.clone();
-                    menu = menu.entry(label, None, move |_, cx| unlink(thread_id, &folder, &key, cx));
+                    menu = menu.entry(label, None, move |_, cx| {
+                        unlink(thread_id, &folder, &key, cx)
+                    });
                 }
                 menu
             }))
