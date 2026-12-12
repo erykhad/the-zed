@@ -229,6 +229,17 @@ impl ThreadLog {
         self.usage.as_ref()?.get("_meta")?.get(key)
     }
 
+    /// Marks the Thread idle when no agent runs its session any more, such
+    /// as after a Host restart or an agent exit mid-turn. Returns whether
+    /// that changed its state.
+    pub(crate) fn stop(&mut self) -> bool {
+        if self.status() == ThreadStatus::Stopped {
+            return false;
+        }
+        self.state = Some(json!({"sessionUpdate": "state_update", "state": "idle"}));
+        true
+    }
+
     pub(crate) fn session_info(&self, field: &str) -> Option<&Value> {
         self.session_info
             .as_ref()?

@@ -5,15 +5,15 @@
 //! time.
 
 use crate::{
-    Host, HostInner, HostState, LaunchDescription, ThreadKey, ThreadStatus,
+    Host, HostInner, HostState, LaunchDescription, RunningAgent, ThreadKey, ThreadStatus,
     ThreadStatusNotification,
 };
-use agent_client_protocol::{UntypedMessage, v2::schema as acp};
+use agent_client_protocol::{Error, UntypedMessage, v2::schema as acp};
 use chrono::{DateTime, TimeDelta, Utc};
 use claude_limits::{
     CONTINUE_AFTER_USAGE_LIMIT_PROMPT, CONTINUE_DELAY_AFTER_RESET, CredentialStore,
-    MAX_AUTOMATIC_CONTINUES, RATE_LIMIT_META_KEY, RESET_TIME_LOOKUP_TIMEOUT,
-    SystemCredentialStore, USAGE_LIMIT_CHECK_INTERVAL,
+    MAX_AUTOMATIC_CONTINUES, RATE_LIMIT_META_KEY, RESET_TIME_LOOKUP_TIMEOUT, SystemCredentialStore,
+    USAGE_LIMIT_CHECK_INTERVAL,
 };
 use futures::{FutureExt as _, future::BoxFuture};
 use http_client::HttpClient;
@@ -180,15 +180,11 @@ impl Host {
             return;
         }
 
-        let lookup = state.usage_endpoint.clone().zip(
-            state
-                .agents
-                .get(&thread_key.agent_id)
-                .and_then(|slot| Some(slot.startup.peek()?.as_ref().ok()?.launch.clone())),
-        );
+        let usage_endpoint = state.usage_endpoint.clone();
         let Some(thread) = state.threads.get_mut(thread_key) else {
             return;
         };
+        let lookup = usage_endpoint.zip(thread.record.as_ref().map(|record| record.launch.clone()));
         if thread.usage_limit.automatic_continues >= MAX_AUTOMATIC_CONTINUES {
             return;
         }
@@ -245,12 +241,8 @@ impl Host {
     }
 
     fn send_usage_limit_continue(&self, thread_key: &ThreadKey) {
-        let agent = {
+        {
             let mut state = self.state();
-            let agent = state
-                .agents
-                .get(&thread_key.agent_id)
-                .and_then(|slot| slot.startup.peek()?.as_ref().ok().cloned());
             let Some(thread) = state.threads.get_mut(thread_key) else {
                 return;
             };
@@ -260,17 +252,28 @@ impl Host {
             // This runs in that task, which must not cancel itself.
             wait.task.detach();
             thread.usage_limit.automatic_continues += 1;
-            agent
+        }
+        // The agent may have stopped during the wait. This relaunches it and
+        // resumes the session.
+        let startup = match self.thread_session(thread_key) {
+            Some(Ok(startup)) => startup,
+            Some(Err(error)) => {
+                self.continue_failed(thread_key, &error);
+                return;
+            }
+            None => {
+                self.continue_failed(thread_key, &Error::internal_error().data("no record"));
+                return;
+            }
         };
-        let Some(agent) = agent else {
-            log::warn!(
-                "couldn't continue {} after the usage limit: {} isn't running",
-                thread_key.session_id,
-                thread_key.agent_id
-            );
-            self.send_status(thread_key);
-            return;
-        };
+        let thread_key = thread_key.clone();
+        self.when_started(startup, move |host, agent| match agent {
+            Ok(agent) => host.send_continue_message(&thread_key, &agent),
+            Err(error) => host.continue_failed(&thread_key, &error),
+        });
+    }
+
+    fn send_continue_message(&self, thread_key: &ThreadKey, agent: &RunningAgent) {
         let prompt = UntypedMessage::new(
             "session/prompt",
             json!({
@@ -285,23 +288,26 @@ impl Host {
                 .connection
                 .prepare_request(prompt)
                 .on_receiving_result(async move |result| {
-                    if let Err(error) = result {
-                        log::warn!(
-                            "{} refused to continue {} after the usage limit: {error}",
-                            thread_key.agent_id,
-                            thread_key.session_id
-                        );
-                        if let Some(host) = Host::upgrade(&weak_host) {
-                            host.send_status(&thread_key);
-                        }
+                    if let Err(error) = result
+                        && let Some(host) = Host::upgrade(&weak_host)
+                    {
+                        host.continue_failed(&thread_key, &error);
                     }
                     Ok(())
                 })
         });
         if let Err(error) = sent {
-            log::warn!("couldn't continue a Thread after the usage limit: {error}");
-            self.send_status(thread_key);
+            self.continue_failed(thread_key, &error);
         }
+    }
+
+    fn continue_failed(&self, thread_key: &ThreadKey, error: &Error) {
+        log::warn!(
+            "couldn't continue {} on {} after the usage limit: {error}",
+            thread_key.session_id,
+            thread_key.agent_id
+        );
+        self.send_status(thread_key);
     }
 
     /// Tells the Thread's Attached clients its status.

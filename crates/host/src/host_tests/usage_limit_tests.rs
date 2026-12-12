@@ -1,9 +1,9 @@
 use super::*;
 use chrono::{DateTime, Utc};
 use claude_limits::CredentialStore;
-use scheduler::Clock as _;
 use futures::FutureExt as _;
 use http_client::{FakeHttpClient, Response};
+use scheduler::Clock as _;
 use std::{
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
@@ -22,8 +22,7 @@ const RECORDED_RESET: &str = "2026-12-05T20:00:00Z";
 const RECORDED_INTERNAL_LIMIT_MESSAGE: &str =
     "Internal error: You've hit your limit · resets 3pm (Europe/Warsaw)";
 /// A recorded failure that isn't a usage limit.
-const RECORDED_OTHER_ERROR_MESSAGE: &str =
-    "Internal error: API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+const RECORDED_OTHER_ERROR_MESSAGE: &str = "Internal error: API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
 /// The message Zed's own auto-continue sends.
 const ZED_CONTINUE_MESSAGE: &str = "Your claude.ai usage limit has reset. Continue the task you \
     were working on when the limit was reached; do not repeat work that is already complete.";
@@ -53,21 +52,31 @@ fn usage_limit_continues_the_thread_at_the_reset_with_nothing_attached() {
         scheduler.run();
         assert!(host.is_waiting_for_usage_reset());
 
-        // Well past any idle timeout, the Host still has the continue to send.
+        // Well past the idle timeout, the agent stops, but the Host still
+        // has the continue to send.
         scheduler.advance_clock(Duration::from_secs(15 * 60));
         scheduler.run();
+        assert!(
+            agent.requests.is_closed(),
+            "the waiting agent keeps running"
+        );
         assert!(host.is_waiting_for_usage_reset());
+        let relaunched = FakeAgent::launch(&launcher, &executor).await;
 
-        let until_continue = timestamp(RECORDED_RESET) + CONTINUE_DELAY
-            - timestamp(TWO_HOURS_BEFORE_THE_RESET);
+        let until_continue =
+            timestamp(RECORDED_RESET) + CONTINUE_DELAY - timestamp(TWO_HOURS_BEFORE_THE_RESET);
         let until_continue = until_continue.to_std().expect("positive");
         scheduler.advance_clock(until_continue - Duration::from_secs(15 * 60 + 1));
         scheduler.run();
-        assert!(agent.requests.is_empty(), "too early to continue");
+        assert!(relaunched.requests.is_empty(), "too early to continue");
 
         scheduler.advance_clock(Duration::from_secs(1));
         scheduler.run();
-        let (request, responder) = agent.next_request().await;
+        let (request, responder) = relaunched.next_request().await;
+        assert_eq!(request.method(), "session/resume");
+        assert_eq!(request.params()["sessionId"], json!(session_id));
+        responder.respond(json!({})).expect("resume response");
+        let (request, responder) = relaunched.next_request().await;
         assert_eq!(request.method(), "session/prompt");
         assert_eq!(
             request.params(),
@@ -79,7 +88,7 @@ fn usage_limit_continues_the_thread_at_the_reset_with_nothing_attached() {
         responder
             .respond(json!({"messageId": "continue-1"}))
             .expect("prompt receipt");
-        agent.send_update(&session_id, running());
+        relaunched.send_update(&session_id, running());
         scheduler.run();
         assert!(!host.is_waiting_for_usage_reset());
     });
@@ -99,7 +108,10 @@ fn recorded_usage_limit_errors_are_recognised_and_other_errors_are_not() {
         client.initialize(AGENT_ID).await.expect("initialize");
 
         let cases = [
-            (quota_exceeded(), thread_status_waiting(Some(RECORDED_RESET))),
+            (
+                quota_exceeded(),
+                thread_status_waiting(Some(RECORDED_RESET)),
+            ),
             (
                 internal_error(RECORDED_INTERNAL_LIMIT_MESSAGE),
                 // Nothing says when this one resets.
@@ -205,8 +217,8 @@ fn without_metadata_the_reset_time_comes_from_the_usage_endpoint() {
             )),
         );
 
-        let until_continue = timestamp(RECORDED_RESET) + CONTINUE_DELAY
-            - timestamp(TWO_HOURS_BEFORE_THE_RESET);
+        let until_continue =
+            timestamp(RECORDED_RESET) + CONTINUE_DELAY - timestamp(TWO_HOURS_BEFORE_THE_RESET);
         scheduler.advance_clock(until_continue.to_std().expect("positive"));
         scheduler.run();
         let (request, _) = agent.next_request().await;
@@ -284,13 +296,9 @@ fn session_list_and_resume_show_the_wait_and_its_time() {
             .request("session/list", json!({}))
             .await
             .expect("session list");
-        assert_eq!(
-            sessions["sessions"][0]["_meta"],
-            json!({"zed": {
-                "status": "waiting_for_usage_reset",
-                "resetsAt": RECORDED_RESET,
-            }})
-        );
+        let status = &sessions["sessions"][0]["_meta"]["zed"];
+        assert_eq!(status["status"], json!("waiting_for_usage_reset"));
+        assert_eq!(status["resetsAt"], json!(RECORDED_RESET));
 
         client_b
             .resume(&session_id, Value::Null)
@@ -421,15 +429,13 @@ fn recorded_rate_limit_info() -> Value {
 /// `claude-agent-acp`'s "Quota exceeded" for a limit that came with rate
 /// limit info, around the recorded text and info.
 fn quota_exceeded() -> acp::SessionUpdate {
-    turn_error(
-        acp::Error::new(-32003, RECORDED_LIMIT_MESSAGE).data(json!({
-            "poolId": "plan",
-            "meterId": "five_hour",
-            "resetsAt": "2026-12-05T20:00:00.000Z",
-            "errorKind": "rate_limit",
-            "rateLimit": recorded_rate_limit_info(),
-        })),
-    )
+    turn_error(acp::Error::new(-32003, RECORDED_LIMIT_MESSAGE).data(json!({
+        "poolId": "plan",
+        "meterId": "five_hour",
+        "resetsAt": "2026-12-05T20:00:00.000Z",
+        "errorKind": "rate_limit",
+        "rateLimit": recorded_rate_limit_info(),
+    })))
 }
 
 fn internal_error(message: &str) -> acp::SessionUpdate {

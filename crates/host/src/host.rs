@@ -11,14 +11,25 @@
 //! answers session list and the resume of a Thread it knows from its record,
 //! without the agent. Closing a session or dropping a connection only
 //! Detaches; only Stop (`session/cancel`) ends a turn.
+//!
+//! Records are saved, so they outlive the Host process. An agent process
+//! runs only while it's needed: a request that needs the agent starts it
+//! with the launch the Thread was created with and resumes the session.
 
 mod agent_process;
+mod agent_sessions;
 #[cfg(test)]
 mod host_tests;
+mod records;
 mod thread_log;
 mod usage_limit;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
+pub use agent_sessions::AGENT_IDLE_TIMEOUT;
+pub use records::{
+    ARCHIVE_THREAD_METHOD, ArchiveThreadRequest, RENAME_THREAD_METHOD, RenameThreadRequest,
+    ThreadRecordNotification, ThreadRecordResponse,
+};
 pub use thread_log::{
     LAST_TURNS_REPLAY_CURSOR, TURN_REPLAY_CURSOR, ThreadStatus, ThreadStatusNotification,
 };
@@ -29,6 +40,7 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v2::{self, InitializeOutcome, Responder, schema as acp},
 };
+use agent_sessions::{IdleSince, LiveSession};
 use collections::HashMap;
 use futures::{
     FutureExt as _,
@@ -36,9 +48,13 @@ use futures::{
     future::{Either, Shared},
 };
 use parking_lot::{Mutex, MutexGuard};
+use records::{LogEntry, Records, ThreadRecord};
 use scheduler::{BackgroundExecutor, Task};
 use serde_json::{Map, Value, json};
-use std::sync::{Arc, Weak};
+use std::{
+    path::Path,
+    sync::{Arc, Weak},
+};
 use thread_log::{ReplayCursor, ThreadLog};
 use usage_limit::UsageLimit;
 
@@ -52,6 +68,7 @@ pub struct Host(Arc<HostInner>);
 struct HostInner {
     executor: BackgroundExecutor,
     launcher: Arc<dyn AgentLauncher>,
+    records: Records,
     state: Mutex<HostState>,
 }
 
@@ -61,13 +78,18 @@ struct HostState {
     next_agent_generation: u64,
     next_thread_number: u64,
     clients: HashMap<ClientId, AttachedClient>,
-    agents: HashMap<AgentId, AgentSlot>,
+    /// Running agent processes, by generation. An agent can run in several
+    /// processes at once, one per launch its Threads were created with.
+    agents: HashMap<u64, AgentSlot>,
+    /// How each agent was last initialized, so a client can Attach and the
+    /// Host can relaunch the agent without another client's `initialize`.
+    initialized_agents: HashMap<AgentId, InitializedAgent>,
     threads: HashMap<ThreadKey, Thread>,
-    /// Client requests waiting for an agent's answer, by the id the Host
-    /// gave them toward the agent, with the client and the client's own id.
-    /// An elicitation scoped to one of them goes to that client, under the
-    /// client's id.
-    forwarded_requests: HashMap<(AgentId, acp::RequestId), (ClientId, acp::RequestId)>,
+    /// Client requests waiting for an agent's answer, by the agent process
+    /// and the id the Host gave them toward it, with the client and the
+    /// client's own id. An elicitation scoped to one of them goes to that
+    /// client, under the client's id.
+    forwarded_requests: HashMap<(u64, acp::RequestId), (ClientId, acp::RequestId)>,
     usage_endpoint: Option<Arc<ClaudeUsageEndpoint>>,
 }
 
@@ -87,14 +109,15 @@ struct ThreadKey {
 
 #[derive(Default)]
 struct Thread {
-    /// Orders session list.
+    /// Orders session list, and identifies the Thread's saved record.
     number: u64,
     attached: Vec<ClientId>,
-    /// The session's `cwd` and `additionalDirectories`, known once the
-    /// session was created or resumed through the Host. Only then does the
-    /// Host answer for the Thread itself.
-    location: Option<Map<String, Value>>,
+    /// Set once the session was created or resumed through the Host. Only
+    /// then does the Host answer for the Thread itself.
+    record: Option<ThreadRecord>,
     log: ThreadLog,
+    /// The agent process the session is live in, if any.
+    session: Option<LiveSession>,
     usage_limit: UsageLimit,
 }
 
@@ -106,28 +129,89 @@ impl Thread {
     }
 }
 
+struct InitializedAgent {
+    request: acp::InitializeRequest,
+    response: Value,
+}
+
 type AgentStartup = Shared<Task<Result<Arc<RunningAgent>, Error>>>;
 
 struct AgentSlot {
-    generation: u64,
+    agent_id: AgentId,
+    /// The launch the process was started with, when the Host asked for one
+    /// rather than resolving the current one.
+    launch: Option<LaunchDescription>,
     startup: AgentStartup,
+    idle: Option<IdleSince>,
+}
+
+impl AgentSlot {
+    fn running(&self) -> Option<&Arc<RunningAgent>> {
+        self.startup.peek()?.as_ref().ok()
+    }
+
+    fn launch(&self) -> Option<&LaunchDescription> {
+        self.launch
+            .as_ref()
+            .or_else(|| self.running().map(|agent| &agent.launch))
+    }
 }
 
 struct RunningAgent {
+    agent_id: AgentId,
+    generation: u64,
     connection: v2::ConnectionTo<Agent>,
     initialize_response: Value,
     launch: LaunchDescription,
-    /// Dropping this stops the agent's connection and process.
-    _stop: oneshot::Sender<()>,
+    /// Taking this stops the agent's connection and process.
+    stop: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl RunningAgent {
+    fn stop(&self) {
+        self.stop.lock().take();
+    }
 }
 
 impl Host {
-    /// `executor` comes from the caller, so that tests can run the Host on a
-    /// test scheduler and `remote_server` on its own executor.
+    /// Keeps records only in memory. `executor` comes from the caller, so
+    /// that tests can run the Host on a test scheduler and `remote_server`
+    /// on its own executor.
     pub fn new(executor: BackgroundExecutor, launcher: Arc<dyn AgentLauncher>) -> Self {
+        Self::create(executor, launcher, Records::in_memory())
+    }
+
+    /// Saves records in the SQLite file at `database`, and restores the
+    /// Threads saved there. They list as stopped until a client sends them
+    /// a message.
+    pub async fn open(
+        executor: BackgroundExecutor,
+        launcher: Arc<dyn AgentLauncher>,
+        database: &Path,
+    ) -> anyhow::Result<Self> {
+        Self::with_records(executor, launcher, Records::open(database).await?)
+    }
+
+    fn with_records(
+        executor: BackgroundExecutor,
+        launcher: Arc<dyn AgentLauncher>,
+        records: Records,
+    ) -> anyhow::Result<Self> {
+        let (agents, threads) = records.load()?;
+        let host = Self::create(executor, launcher, records);
+        host.restore(agents, threads);
+        Ok(host)
+    }
+
+    fn create(
+        executor: BackgroundExecutor,
+        launcher: Arc<dyn AgentLauncher>,
+        records: Records,
+    ) -> Self {
         Self(Arc::new(HostInner {
             executor,
             launcher,
+            records,
             state: Mutex::default(),
         }))
     }
@@ -186,12 +270,12 @@ impl Host {
         dispatch: v2::Dispatch,
         connection: v2::ConnectionTo<Client>,
     ) -> Handled<v2::Dispatch> {
-        match dispatch {
+        let handled = match dispatch {
             Dispatch::Request(request, responder) => {
                 if request.method() == "initialize" {
                     self.initialize_client(client_id, request, responder, connection);
                 } else {
-                    self.handle_client_request(client_id, request, responder, &connection);
+                    self.handle_client_request(client_id, request, responder);
                 }
                 Handled::Yes
             }
@@ -203,7 +287,9 @@ impl Host {
                 message: response,
                 retry: false,
             },
-        }
+        };
+        self.refresh_idle_agents();
+        handled
     }
 
     fn initialize_client(
@@ -238,17 +324,36 @@ impl Host {
                 return;
             }
         };
-        self.state().clients.insert(
-            client_id,
-            AttachedClient {
-                connection: connection.clone(),
-                agent_id: agent_id.clone(),
-            },
-        );
-        let startup = self.agent(agent_id, initialize);
+        let startup = {
+            let mut state = self.state();
+            state.clients.insert(
+                client_id,
+                AttachedClient {
+                    connection: connection.clone(),
+                    agent_id: agent_id.clone(),
+                },
+            );
+            // Attaching never starts an agent the Host has run before.
+            if let Some(agent) = state.initialized_agents.get(&agent_id) {
+                respond(responder, Ok(agent.response.clone()));
+                return;
+            }
+            self.agent_process(&mut state, &agent_id, None, Some(initialize))
+        };
+        let startup = match startup {
+            Ok(startup) => startup,
+            Err(error) => {
+                respond(responder, Err(error));
+                return;
+            }
+        };
+        let weak_host = Arc::downgrade(&self.0);
         let spawned = connection.spawn(async move {
             let response = startup.await.map(|agent| agent.initialize_response.clone());
             respond(responder, response);
+            if let Some(host) = Host::upgrade(&weak_host) {
+                host.refresh_idle_agents();
+            }
             Ok(())
         });
         if let Err(error) = spawned {
@@ -256,14 +361,36 @@ impl Host {
         }
     }
 
-    /// Returns the agent's running connection, starting the agent if it
-    /// isn't running. The first client to need an agent initializes it with
-    /// its own `initialize` request; later clients share it.
-    fn agent(&self, agent_id: AgentId, initialize: acp::InitializeRequest) -> AgentStartup {
-        let mut state = self.state();
-        if let Some(slot) = state.agents.get(&agent_id) {
-            return slot.startup.clone();
+    /// The process that runs `agent_id` with `launch`, or with no launch the
+    /// agent's newest process, starting one if none runs. A process is
+    /// initialized with `initialize`, or else the `initialize` request the
+    /// agent was last initialized with.
+    fn agent_process(
+        &self,
+        state: &mut HostState,
+        agent_id: &AgentId,
+        launch: Option<&LaunchDescription>,
+        initialize: Option<acp::InitializeRequest>,
+    ) -> Result<AgentStartup, Error> {
+        let running = state
+            .agents
+            .iter()
+            .filter(|(_, slot)| &slot.agent_id == agent_id)
+            .filter(|(_, slot)| launch.is_none_or(|launch| slot.launch() == Some(launch)))
+            .max_by_key(|(generation, _)| **generation);
+        if let Some((_, slot)) = running {
+            return Ok(slot.startup.clone());
         }
+        let initialize = initialize
+            .or_else(|| {
+                state
+                    .initialized_agents
+                    .get(agent_id)
+                    .map(|agent| agent.request.clone())
+            })
+            .ok_or_else(|| {
+                Error::internal_error().data(format!("{agent_id} was never initialized"))
+            })?;
         let generation = state.next_agent_generation;
         state.next_agent_generation += 1;
         let startup = self
@@ -275,35 +402,87 @@ impl Host {
                 self.0.executor.clone(),
                 agent_id.clone(),
                 generation,
+                launch.cloned(),
                 initialize,
             ))
             .shared();
         state.agents.insert(
-            agent_id,
+            generation,
             AgentSlot {
-                generation,
+                agent_id: agent_id.clone(),
+                launch: launch.cloned(),
                 startup: startup.clone(),
+                idle: None,
             },
         );
-        startup
+        Ok(startup)
     }
 
-    fn forget_agent(&self, agent_id: &AgentId, generation: u64) {
-        let mut state = self.state();
-        if state
-            .agents
-            .get(agent_id)
-            .is_some_and(|slot| slot.generation == generation)
-        {
-            state.agents.remove(agent_id);
+    fn agent_started(
+        &self,
+        agent_id: &AgentId,
+        initialize: acp::InitializeRequest,
+        response: &Value,
+    ) {
+        self.0.records.save_agent(agent_id, &initialize, response);
+        self.state().initialized_agents.insert(
+            agent_id.clone(),
+            InitializedAgent {
+                request: initialize,
+                response: response.clone(),
+            },
+        );
+    }
+
+    /// Forgets an agent process that stopped or failed to start. Its
+    /// sessions are no longer live anywhere, and a Thread it was running
+    /// shows as stopped.
+    fn forget_agent(&self, generation: u64) {
+        let stopped = {
+            let mut state = self.state();
+            state.agents.remove(&generation);
+            let mut stopped = Vec::new();
+            for (thread_key, thread) in &mut state.threads {
+                if thread
+                    .session
+                    .as_ref()
+                    .is_none_or(|session| session.generation != generation)
+                {
+                    continue;
+                }
+                thread.session = None;
+                if thread.log.stop() {
+                    stopped.push((
+                        thread_key.clone(),
+                        thread.log.current_state(&thread_key.session_id),
+                    ));
+                }
+            }
+            stopped
+                .into_iter()
+                .map(|(thread_key, state_update)| {
+                    let recipients = state.attached_clients(&thread_key);
+                    (thread_key.session_id, state_update, recipients)
+                })
+                .collect::<Vec<_>>()
+        };
+        for (session_id, state_update, recipients) in stopped {
+            for connection in recipients {
+                let update = UntypedMessage {
+                    method: SESSION_UPDATE_METHOD.into(),
+                    params: state_update.clone(),
+                };
+                if let Err(error) = connection.send_notification(update) {
+                    log::debug!("couldn't send a Thread's state: {error}");
+                }
+                if let Err(error) = connection.send_notification(ThreadStatusNotification::new(
+                    session_id.clone(),
+                    ThreadStatus::Stopped,
+                )) {
+                    log::debug!("couldn't send a Thread's status: {error}");
+                }
+            }
         }
-    }
-
-    fn client_agent(&self, client_id: ClientId) -> Option<(AgentId, Arc<RunningAgent>)> {
-        let state = self.state();
-        let agent_id = &state.clients.get(&client_id)?.agent_id;
-        let agent = state.agents.get(agent_id)?.startup.peek()?.as_ref().ok()?;
-        Some((agent_id.clone(), agent.clone()))
     }
 
     fn handle_client_request(
@@ -311,12 +490,7 @@ impl Host {
         client_id: ClientId,
         request: UntypedMessage,
         responder: Responder,
-        connection: &v2::ConnectionTo<Client>,
     ) {
-        if request.method().starts_with(ZED_EXTENSION_PREFIX) {
-            respond(responder, Err(Error::method_not_found()));
-            return;
-        }
         let Some(agent_id) = self
             .state()
             .clients
@@ -329,6 +503,12 @@ impl Host {
             );
             return;
         };
+        if request.method().starts_with(ZED_EXTENSION_PREFIX) {
+            if let Some(responder) = self.handle_record_request(&agent_id, &request, responder) {
+                respond(responder, Err(Error::method_not_found()));
+            }
+            return;
+        }
         let thread_key = session_id(request.params()).map(|session_id| ThreadKey {
             agent_id: agent_id.clone(),
             session_id,
@@ -346,54 +526,25 @@ impl Host {
             }
             ("session/prompt", Some(thread_key)) => {
                 self.reset_automatic_continues(&thread_key);
-                self.forward_client_request(client_id, request, responder);
+                self.forward_client_request(
+                    client_id,
+                    &agent_id,
+                    Some(thread_key),
+                    request,
+                    responder,
+                );
             }
             ("session/resume", Some(thread_key)) => {
-                if let Some(responder) = self.resume_from_record(
-                    client_id,
-                    &thread_key,
-                    request.params(),
-                    responder,
-                    connection,
-                ) {
-                    self.forward_client_request(client_id, request, responder);
+                if let Some(responder) =
+                    self.resume_from_record(client_id, &thread_key, request.params(), responder)
+                {
+                    self.resume_from_agent(client_id, thread_key, request, responder);
                 }
             }
-            _ => self.forward_client_request(client_id, request, responder),
+            (_, thread_key) => {
+                self.forward_client_request(client_id, &agent_id, thread_key, request, responder)
+            }
         }
-    }
-
-    fn list_threads(&self, agent_id: &AgentId, params: &Value) -> Value {
-        let cwd = params.get("cwd").filter(|cwd| !cwd.is_null());
-        let state = self.state();
-        let mut threads = state
-            .threads
-            .iter()
-            .filter(|(key, _)| &key.agent_id == agent_id)
-            .filter_map(|(key, thread)| Some((key, thread, thread.location.as_ref()?)))
-            .filter(|(_, _, location)| cwd.is_none_or(|cwd| location.get("cwd") == Some(cwd)))
-            .collect::<Vec<_>>();
-        threads.sort_by_key(|(_, thread, _)| thread.number);
-        let sessions = threads
-            .into_iter()
-            .map(|(key, thread, location)| {
-                let mut session = location.clone();
-                session.insert("sessionId".into(), json!(key.session_id));
-                for field in ["title", "updatedAt"] {
-                    if let Some(value) = thread.log.session_info(field) {
-                        session.insert(field.into(), value.clone());
-                    }
-                }
-                let mut status = serde_json::to_value(thread.status_notification(&key.session_id))
-                    .unwrap_or_default();
-                if let Some(status) = status.as_object_mut() {
-                    status.remove("sessionId");
-                }
-                session.insert("_meta".into(), json!({"zed": status}));
-                Value::Object(session)
-            })
-            .collect::<Vec<_>>();
-        json!({"sessions": sessions})
     }
 
     /// Attaches a client to a Thread the Host has a record of, replaying
@@ -409,17 +560,20 @@ impl Host {
         thread_key: &ThreadKey,
         params: &Value,
         responder: Responder,
-        connection: &v2::ConnectionTo<Client>,
     ) -> Option<Responder> {
         let mut state = self.state();
-        if !state.clients.contains_key(&client_id) {
+        let Some(connection) = state
+            .clients
+            .get(&client_id)
+            .map(|client| client.connection.clone())
+        else {
             respond(responder, Err(Error::internal_error()));
             return None;
-        }
+        };
         let Some(thread) = state
             .threads
             .get_mut(thread_key)
-            .filter(|thread| thread.location.is_some())
+            .filter(|thread| thread.record.is_some())
         else {
             return Some(responder);
         };
@@ -469,22 +623,79 @@ impl Host {
         None
     }
 
+    /// Sends a client's request to the agent process that runs its Thread,
+    /// relaunching the agent and resuming the session if none does. Requests
+    /// that aren't about a Thread the Host knows go to the agent's newest
+    /// process.
     fn forward_client_request(
         &self,
         client_id: ClientId,
+        agent_id: &AgentId,
+        thread_key: Option<ThreadKey>,
+        request: UntypedMessage,
+        responder: Responder,
+    ) {
+        let target = match thread_key.as_ref().and_then(|key| self.thread_session(key)) {
+            Some(target) => {
+                if request.method() == "session/prompt"
+                    && let Some(thread_key) = &thread_key
+                {
+                    self.record_interaction(thread_key);
+                }
+                target
+            }
+            None => {
+                let mut state = self.state();
+                self.agent_process(&mut state, agent_id, None, None)
+            }
+        };
+        let startup = match target {
+            Ok(startup) => startup,
+            Err(error) => {
+                respond(responder, Err(error));
+                return;
+            }
+        };
+        self.when_started(startup, move |host, agent| match agent {
+            Ok(agent) => host.send_client_request(client_id, &agent, request, responder),
+            Err(error) => respond(responder, Err(error)),
+        });
+    }
+
+    /// Runs `then` with the started agent: right away if it's running, so
+    /// requests keep their order, or once it has started.
+    fn when_started(
+        &self,
+        startup: AgentStartup,
+        then: impl FnOnce(&Host, Result<Arc<RunningAgent>, Error>) + Send + 'static,
+    ) {
+        if let Some(result) = startup.peek() {
+            then(self, result.clone());
+            return;
+        }
+        let weak_host = Arc::downgrade(&self.0);
+        self.0
+            .executor
+            .spawn(async move {
+                let result = startup.await;
+                if let Some(host) = Host::upgrade(&weak_host) {
+                    then(&host, result);
+                    host.refresh_idle_agents();
+                }
+            })
+            .detach();
+    }
+
+    fn send_client_request(
+        &self,
+        client_id: ClientId,
+        agent: &Arc<RunningAgent>,
         mut request: UntypedMessage,
         responder: Responder,
     ) {
-        let Some((agent_id, agent)) = self.client_agent(client_id) else {
-            respond(
-                responder,
-                Err(Error::internal_error().data("The agent isn't running")),
-            );
-            return;
-        };
         let method = request.method().to_string();
-        match method.as_str() {
-            "session/new" => match serde_json::to_value(&agent.launch.mcp_servers) {
+        if method == "session/new" {
+            match serde_json::to_value(&agent.launch.mcp_servers) {
                 Ok(mcp_servers) => {
                     if let Some(params) = request.params.as_object_mut() {
                         params.insert("mcpServers".into(), mcp_servers);
@@ -494,51 +705,44 @@ impl Host {
                     respond(responder, Err(error.into()));
                     return;
                 }
-            },
-            // The agent replays a resumed session before it answers, so the
-            // client must be Attached first.
-            "session/resume" => {
-                if let Some(session_id) = session_id(request.params()) {
-                    self.attach(client_id, &agent_id, session_id);
-                }
             }
-            _ => {}
         }
         let location = session_location(request.params());
-        let resumed_session_id = session_id(request.params());
+        let zed_thread_id = records::zed_thread_id(request.params());
 
         let prepared = agent
             .connection
             .prepare_request(request)
             .forward_cancellation_from(responder.cancellation());
-        let forwarded = (agent_id.clone(), prepared.id().clone());
+        let forwarded = (agent.generation, prepared.id().clone());
         self.state()
             .forwarded_requests
             .insert(forwarded.clone(), (client_id, responder.id().clone()));
         let weak_host = Arc::downgrade(&self.0);
         let registered = prepared.on_receiving_result({
             let forwarded = forwarded.clone();
+            let agent = agent.clone();
             async move |result| {
                 if let Some(host) = Host::upgrade(&weak_host) {
                     host.state().forwarded_requests.remove(&forwarded);
-                    if let Ok(response) = &result {
-                        let session_id = match method.as_str() {
-                            "session/new" => session_id(response),
-                            "session/resume" => resumed_session_id,
-                            _ => None,
+                    if method == "session/new"
+                        && let Ok(response) = &result
+                        && let Some(session_id) = session_id(response)
+                    {
+                        let thread_key = ThreadKey {
+                            agent_id: agent.agent_id.clone(),
+                            session_id,
                         };
-                        if let Some(session_id) = session_id {
-                            host.record_session(
-                                client_id,
-                                ThreadKey {
-                                    agent_id,
-                                    session_id,
-                                },
-                                location,
-                                response,
-                            );
-                        }
+                        host.record_live_session(
+                            thread_key.clone(),
+                            location,
+                            zed_thread_id,
+                            &agent,
+                            response,
+                        );
+                        host.attach(client_id, &thread_key);
                     }
+                    host.refresh_idle_agents();
                 }
                 respond(responder, result);
                 Ok(())
@@ -572,47 +776,56 @@ impl Host {
                 session_id,
             });
         }
-        let Some((agent_id, agent)) = self.client_agent(client_id) else {
+        let target = {
+            let state = self.state();
+            let Some(client) = state.clients.get(&client_id) else {
+                return;
+            };
+            let thread = session_id(notification.params()).and_then(|session_id| {
+                state.threads.get(&ThreadKey {
+                    agent_id: client.agent_id.clone(),
+                    session_id,
+                })
+            });
+            match thread.filter(|thread| thread.record.is_some()) {
+                // Nothing runs a stopped Thread, so there's nothing to tell.
+                Some(thread) => thread.session.as_ref().map(|session| session.ready.clone()),
+                None => state
+                    .agents
+                    .iter()
+                    .filter(|(_, slot)| slot.agent_id == client.agent_id)
+                    .max_by_key(|(generation, _)| **generation)
+                    .map(|(_, slot)| slot.startup.clone()),
+            }
+        };
+        let Some(target) = target else {
             log::debug!(
-                "dropped a {} notification: the client's agent isn't running",
+                "dropped a {} notification: no agent runs it",
                 notification.method()
             );
             return;
         };
-        if let Err(error) = agent.connection.send_notification(notification) {
-            log::warn!("couldn't forward a notification to {agent_id}: {error}");
-        }
+        self.when_started(target, move |_, agent| match agent {
+            Ok(agent) => {
+                if let Err(error) = agent.connection.send_notification(notification) {
+                    log::warn!(
+                        "couldn't forward a notification to {}: {error}",
+                        agent.agent_id
+                    );
+                }
+            }
+            Err(error) => log::debug!("dropped a notification: {error}"),
+        });
     }
 
-    fn attach(&self, client_id: ClientId, agent_id: &AgentId, session_id: acp::SessionId) {
+    fn attach(&self, client_id: ClientId, thread_key: &ThreadKey) {
         let mut state = self.state();
         if !state.clients.contains_key(&client_id) {
             return;
         }
-        let thread = state.thread_mut(ThreadKey {
-            agent_id: agent_id.clone(),
-            session_id,
-        });
-        if !thread.attached.contains(&client_id) {
-            thread.attached.push(client_id);
-        }
-    }
-
-    /// From here on the Host answers for the Thread itself: it lists it, and
-    /// replays it from its record when a client resumes it.
-    fn record_session(
-        &self,
-        client_id: ClientId,
-        thread_key: ThreadKey,
-        location: Map<String, Value>,
-        response: &Value,
-    ) {
-        let mut state = self.state();
-        let client_is_attached = state.clients.contains_key(&client_id);
-        let thread = state.thread_mut(thread_key);
-        thread.location = Some(location);
-        thread.log.record_session_response(response);
-        if client_is_attached && !thread.attached.contains(&client_id) {
+        if let Some(thread) = state.threads.get_mut(thread_key)
+            && !thread.attached.contains(&client_id)
+        {
             thread.attached.push(client_id);
         }
     }
@@ -624,21 +837,25 @@ impl Host {
     }
 
     fn detach_client(&self, client_id: ClientId) {
-        let mut state = self.state();
-        state.clients.remove(&client_id);
-        for thread in state.threads.values_mut() {
-            thread.attached.retain(|attached| *attached != client_id);
+        {
+            let mut state = self.state();
+            state.clients.remove(&client_id);
+            for thread in state.threads.values_mut() {
+                thread.attached.retain(|attached| *attached != client_id);
+            }
         }
+        self.refresh_idle_agents();
     }
 
     fn handle_agent_dispatch(
         &self,
         agent_id: &AgentId,
+        generation: u64,
         dispatch: v2::Dispatch,
     ) -> Handled<v2::Dispatch> {
-        match dispatch {
+        let handled = match dispatch {
             Dispatch::Request(request, responder) => {
-                self.relay_agent_request(agent_id, request, responder);
+                self.relay_agent_request(agent_id, generation, request, responder);
                 Handled::Yes
             }
             Dispatch::Notification(notification) => {
@@ -651,7 +868,9 @@ impl Host {
                 message: response,
                 retry: false,
             },
-        }
+        };
+        self.refresh_idle_agents();
+        handled
     }
 
     /// Records a session update and relays it to the Thread's Attached
@@ -659,6 +878,7 @@ impl Host {
     /// replay holds, so a client that Attaches meanwhile gets the update
     /// either in its replay or live, never both.
     fn relay_agent_notification(&self, agent_id: &AgentId, notification: UntypedMessage) {
+        let now = self.now_utc();
         let (recipients, status_change) = {
             let mut state = self.state();
             match session_id(notification.params()) {
@@ -672,6 +892,15 @@ impl Host {
                         let thread = state.thread_mut(thread_key.clone());
                         let status = thread.status_notification(&thread_key.session_id);
                         thread.log.record(notification.params());
+                        self.0.records.append(
+                            &thread_key,
+                            LogEntry::SessionUpdate,
+                            notification.params(),
+                            now,
+                        );
+                        if let Some(record) = &mut thread.record {
+                            record.updated_at = now;
+                        }
                         self.track_usage_limit(&mut state, &thread_key, notification.params());
                         let thread = state.thread_mut(thread_key.clone());
                         let new_status = thread.status_notification(&thread_key.session_id);
@@ -702,6 +931,7 @@ impl Host {
     fn relay_agent_request(
         &self,
         agent_id: &AgentId,
+        generation: u64,
         mut request: UntypedMessage,
         responder: Responder,
     ) {
@@ -724,7 +954,7 @@ impl Host {
                 // knows the request by its own id.
                 state
                     .forwarded_requests
-                    .get(&(agent_id.clone(), request_id))
+                    .get(&(generation, request_id))
                     .and_then(|(client_id, client_request_id)| {
                         let connection = state.clients.get(client_id)?.connection.clone();
                         let client_request_id = serde_json::to_value(client_request_id).ok()?;
@@ -793,20 +1023,26 @@ impl HostState {
     }
 }
 
+/// Starts an agent process with `launch`, or with no launch the one the
+/// launcher resolves from this computer's settings.
 async fn start_agent(
     weak_host: Weak<HostInner>,
     launcher: Arc<dyn AgentLauncher>,
     executor: BackgroundExecutor,
     agent_id: AgentId,
     generation: u64,
+    launch: Option<LaunchDescription>,
     initialize: acp::InitializeRequest,
 ) -> Result<Arc<RunningAgent>, Error> {
     let result = async {
-        let launch = launcher.resolve(&agent_id).await.map_err(|error| {
-            Error::internal_error().data(format!(
-                "Couldn't resolve how to start {agent_id}: {error:#}"
-            ))
-        })?;
+        let launch = match launch {
+            Some(launch) => launch,
+            None => launcher.resolve(&agent_id).await.map_err(|error| {
+                Error::internal_error().data(format!(
+                    "Couldn't resolve how to start {agent_id}: {error:#}"
+                ))
+            })?,
+        };
         let AgentProcess {
             transport,
             keep_alive,
@@ -836,7 +1072,7 @@ async fn start_agent(
                                             retry: false,
                                         });
                                     };
-                                    Ok(host.handle_agent_dispatch(&agent_id, dispatch))
+                                    Ok(host.handle_agent_dispatch(&agent_id, generation, dispatch))
                                 }
                             },
                             agent_client_protocol::on_receive_dispatch!(),
@@ -857,7 +1093,7 @@ async fn start_agent(
                     }
                     drop(keep_alive);
                     if let Some(host) = Host::upgrade(&weak_host) {
-                        host.forget_agent(&agent_id, generation);
+                        host.forget_agent(generation);
                     }
                 }
             })
@@ -866,7 +1102,11 @@ async fn start_agent(
         let connection = connection.await.map_err(|_| {
             Error::internal_error().data(format!("{agent_id} closed its connection while starting"))
         })?;
-        let response = match connection.send_initialize(initialize).block_task().await {
+        let response = match connection
+            .send_initialize(initialize.clone())
+            .block_task()
+            .await
+        {
             Ok(InitializeOutcome::Initialized(response)) => *response,
             Ok(InitializeOutcome::LowerVersion(_)) => return Err(v1_only_agent(&agent_id)),
             Err(error) if is_v1_only(&error) => return Err(v1_only_agent(&agent_id)),
@@ -877,18 +1117,24 @@ async fn start_agent(
                 )));
             }
         };
+        let initialize_response = serde_json::to_value(response)?;
+        if let Some(host) = Host::upgrade(&weak_host) {
+            host.agent_started(&agent_id, initialize, &initialize_response);
+        }
         Ok(Arc::new(RunningAgent {
+            agent_id: agent_id.clone(),
+            generation,
             connection,
-            initialize_response: serde_json::to_value(response)?,
+            initialize_response,
             launch,
-            _stop: stop,
+            stop: Mutex::new(Some(stop)),
         }))
     }
     .await;
-    if let Err(error) = &result {
-        log::warn!("couldn't start {agent_id}: {error}");
-        if let Some(host) = Host::upgrade(&weak_host) {
-            host.forget_agent(&agent_id, generation);
+    if let Some(host) = Host::upgrade(&weak_host) {
+        if let Err(error) = &result {
+            log::warn!("couldn't start {agent_id}: {error}");
+            host.forget_agent(generation);
         }
     }
     result

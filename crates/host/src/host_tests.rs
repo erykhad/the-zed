@@ -11,9 +11,12 @@ use scheduler::{BackgroundExecutor, Task, TestScheduler};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
+mod records_tests;
 mod usage_limit_tests;
 
 const AGENT_ID: &str = "claude-acp";
+/// The test clock's time when a test starts, as records report it.
+const TEST_START_TIME: &str = "2025-07-01T23:59:58+00:00";
 
 #[test]
 fn prompt_turn_relays_updates_in_order() {
@@ -606,12 +609,16 @@ fn session_list_reports_each_threads_status_without_a_replay() {
                     "sessionId": "working",
                     "cwd": "/project",
                     "title": "Parser refactor",
-                    "_meta": {"zed": {"status": "running"}},
+                    "updatedAt": TEST_START_TIME,
+                    "archived": false,
+                    "_meta": {"zed": {"status": "running", "createdAt": TEST_START_TIME}},
                 },
                 {
                     "sessionId": "finished",
                     "cwd": "/project",
-                    "_meta": {"zed": {"status": "stopped"}},
+                    "updatedAt": TEST_START_TIME,
+                    "archived": false,
+                    "_meta": {"zed": {"status": "stopped", "createdAt": TEST_START_TIME}},
                 },
             ]})
         );

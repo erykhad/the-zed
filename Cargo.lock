@@ -5741,6 +5741,8 @@ dependencies = [
  "scheduler",
  "serde",
  "serde_json",
+ "sqlez",
+ "tempfile",
  "util",
 ]
 
