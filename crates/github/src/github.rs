@@ -5,6 +5,7 @@
 //! (ADR 0011).
 
 mod client;
+mod hand_off;
 mod persistence;
 mod pull_request;
 mod pull_request_store;
@@ -15,6 +16,8 @@ pub mod test_support;
 mod create_pull_request_tests;
 #[cfg(test)]
 mod freshness_tests;
+#[cfg(test)]
+mod hand_off_tests;
 #[cfg(test)]
 mod linked_pull_request_tests;
 #[cfg(test)]
@@ -30,6 +33,7 @@ use http_client::HttpClient;
 use settings::{RegisterSetting, Settings};
 
 pub use client::token_credentials_url;
+pub use hand_off::*;
 pub use pull_request::*;
 pub use pull_request_store::*;
 

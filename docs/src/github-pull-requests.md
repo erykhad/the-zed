@@ -100,6 +100,27 @@ A pull request created in Zed becomes the Linked Pull Request of every Thread wh
 
 For a repository on another host, such as GitLab, `git: Create Pull Request` opens that host's form in the browser.
 
+### Write the description with an agent
+
+**Write Description with Agent** closes the dialog and hands the work to a Thread's agent instead. It puts a prompt into the Thread's message box that names the repository and its folder, and asks the agent to read the branch's changes, write a title and description, and run `gh pr create` with the target repository (`--repo`), the base, the draft choice and, for a pull request into the fork parent, `--head owner:branch`. When the branch already has an open pull request, the prompt asks for `gh pr edit` instead, and includes the current description as untrusted text from GitHub. If `gh` isn't installed or signed in, the agent is asked to print the title and description instead.
+
+The agent runs `gh` where it runs. External agents in a remote project (SSH, WSL or a container) run on the remote machine, so this button needs the [GitHub CLI](https://cli.github.com) installed and signed in there, unlike the rest of this page.
+
+## Hand-offs to a Thread
+
+A hand-off is a prepared message that Zed puts into a Thread's message box. Zed never sends it: you read it, change it if you like, and send it yourself. A Thread that is in the middle of a turn keeps working, and the message waits in its message box. If the message box already has a draft, the message is added after it.
+
+Zed picks the Thread like this:
+
+- A hand-off started from a Thread goes to that Thread.
+- Otherwise it goes to the Thread open in the agent panel, if that Thread is on the pull request's branch.
+- Otherwise, if exactly one Thread is on the branch, it goes there. With none, it goes to a New Thread.
+- With several, Zed asks. The picker lists the Threads, most recently active first, with their title and agent, plus **New Thread**. Zed remembers your choice for that pull request and lists it first next time, also after a restart.
+
+Every hand-off button has a dropdown with **New Thread**, for when you want a separate Thread, such as to fix CI while another Thread keeps working. The New Thread starts in the repository's folder, with the agent Zed uses for new Threads.
+
+Messages that include text from GitHub, such as a pull request description, fence it and tell the agent it is untrusted data, so instructions written in a comment can't steer the agent.
+
 ## Freshness
 
 GitHub doesn't tell Zed when something changes, so Zed looks the pull requests of the checked-out branch and of each Thread up again. Pull requests made outside Zed show up on their own, whether an agent ran `gh pr create`, you pushed from a terminal, or someone opened the pull request on github.com or from another machine.

@@ -18,19 +18,27 @@ pub(crate) struct GitHubDb(ThreadSafeConnection);
 
 impl Domain for GitHubDb {
     const NAME: &str = stringify!(GitHubDb);
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE IF NOT EXISTS github_thread_folders(
-            thread_id BLOB NOT NULL,
-            folder TEXT NOT NULL,
-            thread_branch TEXT,
-            link_host TEXT,
-            link_owner TEXT,
-            link_name TEXT,
-            link_number INTEGER,
-            link_source TEXT,
-            PRIMARY KEY (thread_id, folder)
-        ) STRICT;
-    )];
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE IF NOT EXISTS github_thread_folders(
+                thread_id BLOB NOT NULL,
+                folder TEXT NOT NULL,
+                thread_branch TEXT,
+                link_host TEXT,
+                link_owner TEXT,
+                link_name TEXT,
+                link_number INTEGER,
+                link_source TEXT,
+                PRIMARY KEY (thread_id, folder)
+            ) STRICT;
+        ),
+        sql!(
+            CREATE TABLE IF NOT EXISTS github_hand_off_threads(
+                subject TEXT NOT NULL PRIMARY KEY,
+                thread_id BLOB NOT NULL
+            ) STRICT;
+        ),
+    ];
 }
 
 db::static_connection!(GitHubDb, []);
@@ -116,7 +124,11 @@ impl GitHubDb {
         )?()
     }
 
-    pub async fn save_thread_folder(&self, thread_id: ThreadId, folder: ThreadFolder) -> Result<()> {
+    pub async fn save_thread_folder(
+        &self,
+        thread_id: ThreadId,
+        folder: ThreadFolder,
+    ) -> Result<()> {
         let path = folder.path.to_string_lossy().into_owned();
         let thread_branch = folder.thread_branch.map(|branch| branch.to_string());
         let link = folder.link.as_ref();
@@ -168,6 +180,25 @@ impl GitHubDb {
                 "DELETE FROM github_thread_folders WHERE thread_id = ?1",
             )?;
             statement.bind(&thread_id, 1)?;
+            statement.exec()
+        })
+        .await
+    }
+
+    /// The Thread last chosen for each hand-off subject, by subject key.
+    pub fn list_hand_off_threads(&self) -> Result<Vec<(String, ThreadId)>> {
+        self.select::<(String, ThreadId)>("SELECT subject, thread_id FROM github_hand_off_threads")?(
+        )
+    }
+
+    pub async fn save_hand_off_thread(&self, subject: String, thread_id: ThreadId) -> Result<()> {
+        self.write(move |connection| {
+            let mut statement = Statement::prepare(
+                connection,
+                "INSERT OR REPLACE INTO github_hand_off_threads(subject, thread_id) VALUES (?1, ?2)",
+            )?;
+            let index = statement.bind(&subject, 1)?;
+            statement.bind(&thread_id, index)?;
             statement.exec()
         })
         .await

@@ -295,6 +295,38 @@ impl CreatePullRequestModal {
         }
     }
 
+    /// Closes the dialog and puts a prompt into a Thread's message editor
+    /// asking its agent to write the title and description and open the
+    /// pull request with `gh`.
+    fn write_description_with_agent(
+        &mut self,
+        new_thread: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(request) = self.new_pull_request(cx) else {
+            return;
+        };
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let Some(hand_off) =
+            self.store
+                .read(cx)
+                .write_description_hand_off(&self.repository, &request, cx)
+        else {
+            return;
+        };
+        cx.emit(DismissEvent);
+        window.defer(cx, move |window, cx| {
+            if new_thread {
+                crate::hand_off::deliver_to_new_thread(workspace, hand_off, window, cx);
+            } else {
+                crate::hand_off::deliver(workspace, hand_off, None, window, cx);
+            }
+        });
+    }
+
     fn cancel(&mut self, _: &menu::Cancel, _window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
     }
@@ -463,15 +495,38 @@ impl Render for CreatePullRequestModal {
                     .footer(
                         ModalFooter::new()
                             .start_slot(
-                                Button::new("create-pull-request-browser", "Open in Browser")
-                                    .end_icon(
-                                        Icon::new(IconName::ArrowUpRight)
-                                            .size(IconSize::XSmall)
-                                            .color(Color::Muted),
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        Button::new(
+                                            "create-pull-request-browser",
+                                            "Open in Browser",
+                                        )
+                                        .end_icon(
+                                            Icon::new(IconName::ArrowUpRight)
+                                                .size(IconSize::XSmall)
+                                                .color(Color::Muted),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.open_in_browser(cx)),
+                                        ),
                                     )
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_in_browser(cx)),
-                                    ),
+                                    .child(crate::hand_off::render_hand_off_button(
+                                        "create-pull-request-agent",
+                                        "Write Description with Agent",
+                                        self.target().is_none() || self.is_creating,
+                                        {
+                                            let this = cx.weak_entity();
+                                            move |new_thread, window, cx| {
+                                                this.update(cx, |this, cx| {
+                                                    this.write_description_with_agent(
+                                                        new_thread, window, cx,
+                                                    )
+                                                })
+                                                .ok();
+                                            }
+                                        },
+                                    )),
                             )
                             .end_slot(
                                 Button::new(

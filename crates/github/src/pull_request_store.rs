@@ -3,6 +3,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::client::{Client, SearchTicket};
+use crate::hand_off::{
+    HandOff, HandOffSubject, HandOffThread, WriteDescription, sort_hand_off_threads,
+    write_description_message,
+};
 use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder};
 use crate::pull_request::{
     BranchPullRequest, CreatePullRequestError, GitHubRepository, LinkSource, LinkedPullRequest,
@@ -93,6 +97,8 @@ pub struct PullRequestStore {
     /// Until then Zed counts as focused.
     active_windows: Option<HashSet<WindowId>>,
     paired_device_connected: bool,
+    /// The Thread last chosen for each hand-off subject, by subject key.
+    hand_off_threads: HashMap<String, ThreadId>,
     _db_writer: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -108,6 +114,7 @@ enum DbWrite {
     SaveFolder(ThreadId, ThreadFolder),
     DeleteFolder(ThreadId, PathBuf),
     DeleteThread(ThreadId),
+    SaveHandOffThread(String, ThreadId),
 }
 
 struct TrackedGitStore {
@@ -347,16 +354,27 @@ impl PullRequestStore {
                             db.delete_thread_folder(thread_id, path).await
                         }
                         DbWrite::DeleteThread(thread_id) => db.delete_thread(thread_id).await,
+                        DbWrite::SaveHandOffThread(subject, thread_id) => {
+                            db.save_hand_off_thread(subject, thread_id).await
+                        }
                     };
                     result.log_err();
                 }
             }
         });
 
-        let load = cx.background_spawn(async move { db.list_thread_folders() });
+        let load =
+            cx.background_spawn(
+                async move { (db.list_thread_folders(), db.list_hand_off_threads()) },
+            );
         cx.spawn(async move |this, cx| {
-            let rows = load.await.log_err().unwrap_or_default();
+            let (rows, hand_off_threads) = load.await;
+            let rows = rows.log_err().unwrap_or_default();
+            let hand_off_threads = hand_off_threads.log_err().unwrap_or_default();
             this.update(cx, |this, cx| {
+                for (subject, thread_id) in hand_off_threads {
+                    this.hand_off_threads.entry(subject).or_insert(thread_id);
+                }
                 let mut threads = HashMap::<ThreadId, Vec<ThreadFolder>>::default();
                 for StoredFolder { thread_id, folder } in rows {
                     threads.entry(thread_id).or_default().push(folder);
@@ -387,6 +405,7 @@ impl PullRequestStore {
             last_focus_refresh: None,
             active_windows: None,
             paired_device_connected: false,
+            hand_off_threads: HashMap::default(),
             _db_writer: db_writer,
             _subscriptions: subscriptions,
         }
@@ -740,10 +759,12 @@ impl PullRequestStore {
         let keys = tracked
             .folders
             .iter()
-            .filter_map(|folder| match self.folder_lookup(&tracked.metadata, folder, cx) {
-                FolderLookup::Branch(key) => Some(key),
-                FolderLookup::Link(_) | FolderLookup::None => None,
-            })
+            .filter_map(
+                |folder| match self.folder_lookup(&tracked.metadata, folder, cx) {
+                    FolderLookup::Branch(key) => Some(key),
+                    FolderLookup::Link(_) | FolderLookup::None => None,
+                },
+            )
             .filter(|key| {
                 self.branch_lookups
                     .get(key)
@@ -1031,6 +1052,131 @@ impl PullRequestStore {
             )
             .map(|folder| folder.path.clone())
             .collect()
+    }
+
+    /// A hand-off about a pull request, offered to the Threads it is the
+    /// Linked Pull Request of. `folder` is where a New Thread starts.
+    pub fn pull_request_hand_off(
+        &self,
+        key: &PullRequestKey,
+        folder: PathBuf,
+        message: String,
+        cx: &App,
+    ) -> HandOff {
+        let threads = self
+            .linked_threads(key, cx)
+            .into_iter()
+            .filter_map(|linked| self.hand_off_thread(linked.thread_id, linked.folder))
+            .collect();
+        self.hand_off(
+            HandOffSubject::PullRequest(key.clone()),
+            folder,
+            message,
+            threads,
+        )
+    }
+
+    /// The "Write description with agent" hand-off for the pull request the
+    /// Create PR dialog would open, offered to the Threads whose Thread
+    /// Branch is the repository's checked-out branch.
+    pub fn write_description_hand_off(
+        &self,
+        repository: &Entity<Repository>,
+        request: &NewPullRequest,
+        cx: &App,
+    ) -> Option<HandOff> {
+        let snapshot = repository.read(cx);
+        let folder = snapshot.work_directory_abs_path.to_path_buf();
+        let branch = snapshot.branch.as_ref()?.name().to_string();
+        let lookup_key = LookupKey {
+            repository_id: repository.entity_id(),
+            branch: branch.clone().into(),
+        };
+        let threads = self
+            .threads
+            .iter()
+            .filter(|(_, thread)| !thread.metadata.archived)
+            .filter_map(|(thread_id, thread)| {
+                let folder = thread.folders.iter().find(|folder| {
+                    self.folder_lookup(&thread.metadata, folder, cx)
+                        == FolderLookup::Branch(lookup_key.clone())
+                })?;
+                self.hand_off_thread(*thread_id, folder.path.clone())
+            })
+            .collect();
+        let existing = self
+            .branch_pull_request(repository)
+            .pull_request()
+            .filter(|pull_request| {
+                pull_request.state.is_open() && pull_request.key.repository.same_as(&request.target)
+            })
+            .map(|pull_request| (pull_request.key.number, pull_request.body.clone()));
+        let message = write_description_message(&WriteDescription {
+            repository_name: snapshot.display_name(),
+            folder: folder.clone(),
+            branch: branch.into(),
+            target: request.target.clone(),
+            head: request.head.clone(),
+            base: request.base.clone(),
+            draft: request.draft,
+            existing,
+        });
+        let subject = HandOffSubject::NewPullRequest {
+            repository: request.target.clone(),
+            head: request.head.clone(),
+        };
+        Some(self.hand_off(subject, folder, message, threads))
+    }
+
+    /// Remembers the Thread the user chose for a hand-off, so it is offered
+    /// first next time, also after a restart.
+    pub fn remember_hand_off_thread(
+        &mut self,
+        subject: &HandOffSubject,
+        thread_id: ThreadId,
+        cx: &mut Context<Self>,
+    ) {
+        let key = subject.storage_key();
+        if self.hand_off_threads.get(&key) == Some(&thread_id) {
+            return;
+        }
+        self.hand_off_threads.insert(key.clone(), thread_id);
+        self.db_writes
+            .unbounded_send(DbWrite::SaveHandOffThread(key, thread_id))
+            .log_err();
+        cx.notify();
+    }
+
+    fn hand_off(
+        &self,
+        subject: HandOffSubject,
+        folder: PathBuf,
+        message: String,
+        mut threads: Vec<HandOffThread>,
+    ) -> HandOff {
+        let remembered = self.hand_off_threads.get(&subject.storage_key()).copied();
+        sort_hand_off_threads(&mut threads, remembered);
+        HandOff {
+            subject,
+            folder,
+            message,
+            threads,
+        }
+    }
+
+    fn hand_off_thread(&self, thread_id: ThreadId, folder: PathBuf) -> Option<HandOffThread> {
+        let metadata = &self.threads.get(&thread_id)?.metadata;
+        Some(HandOffThread {
+            thread_id,
+            title: metadata.display_title(),
+            agent_id: metadata.agent_id.clone(),
+            folder,
+            last_active: metadata
+                .interacted_at
+                .map_or(metadata.updated_at, |interacted_at| {
+                    interacted_at.max(metadata.updated_at)
+                }),
+        })
     }
 
     /// The open repository that contains `path`, preferring the innermost one.

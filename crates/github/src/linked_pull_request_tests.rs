@@ -51,7 +51,13 @@ fn dot_git(root: &str) -> std::path::PathBuf {
 
 /// Adds a repository whose `origin` is `github.com/octo/<name>`, with
 /// `branch` checked out at `tip`.
-async fn add_repository(fs: &Arc<FakeFs>, root: &str, name: &str, branch: &str, tip: &str) {
+pub(crate) async fn add_repository(
+    fs: &Arc<FakeFs>,
+    root: &str,
+    name: &str,
+    branch: &str,
+    tip: &str,
+) {
     fs.insert_tree(root, json!({ ".git": {}, "file.txt": "" }))
         .await;
     fs.with_git_state(&dot_git(root), true, |state| {
@@ -65,7 +71,7 @@ async fn add_repository(fs: &Arc<FakeFs>, root: &str, name: &str, branch: &str, 
 }
 
 /// Checks out `branch` at `tip`. The branch tracks `origin/<branch>`.
-fn checkout(fs: &Arc<FakeFs>, root: &str, branch: &str, tip: &str) {
+pub(crate) fn checkout(fs: &Arc<FakeFs>, root: &str, branch: &str, tip: &str) {
     fs.with_git_state(&dot_git(root), true, |state| {
         state.branches.insert(branch.to_string());
         state.branch_upstreams.insert(
@@ -92,13 +98,12 @@ fn detach_head(fs: &Arc<FakeFs>, root: &str) {
     .unwrap();
 }
 
-pub(crate) async fn open_project(fs: &Arc<FakeFs>, roots: &[&str], cx: &mut TestAppContext) -> Entity<Project> {
-    let project = Project::test(
-        fs.clone(),
-        roots.iter().map(|root| Path::new(*root)),
-        cx,
-    )
-    .await;
+pub(crate) async fn open_project(
+    fs: &Arc<FakeFs>,
+    roots: &[&str],
+    cx: &mut TestAppContext,
+) -> Entity<Project> {
+    let project = Project::test(fs.clone(), roots.iter().map(|root| Path::new(*root)), cx).await;
     cx.run_until_parked();
     project
 }
@@ -126,7 +131,11 @@ fn pull_request_key(name: &str, number: u64) -> PullRequestKey {
 }
 
 /// Creates a Thread in `folders`, as starting a Thread in the agent panel does.
-pub(crate) fn create_thread(folders: &[&str], created_at: DateTime<Utc>, cx: &mut TestAppContext) -> ThreadId {
+pub(crate) fn create_thread(
+    folders: &[&str],
+    created_at: DateTime<Utc>,
+    cx: &mut TestAppContext,
+) -> ThreadId {
     let thread_id = ThreadId::new();
     let metadata = ThreadMetadata {
         thread_id,

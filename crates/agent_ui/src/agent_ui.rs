@@ -11,6 +11,7 @@ mod diagnostics;
 pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
+pub mod hand_off;
 mod host_threads;
 mod mention_image;
 mod mention_set;
