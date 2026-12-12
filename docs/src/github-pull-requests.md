@@ -30,7 +30,7 @@ A token from `GH_TOKEN` or `GITHUB_TOKEN` is never sent to a host other than `gi
 
 The quickest way to connect is to sign in from Zed. To use an environment variable instead, set it before starting Zed, for example `GH_TOKEN` in your shell profile. To use the GitHub CLI, run `gh auth login` on this computer, then switch back to Zed. Zed asks `gh` for its token again every few minutes.
 
-Without a token, Zed shows no badge. When the branch's push remote is on GitHub and no token was found, the git panel shows "Connect GitHub to see pull requests" above the branch name, with **Sign In** and a link to this section. In a remote project, it adds that the token must be on this computer, not on the remote machine.
+Without a token, Zed shows no badge. When the branch's push remote is on GitHub and no token was found, the git panel shows "Sign in to GitHub to see pull requests" above the branch name, with a **Sign In** button. In a remote project, the line says to sign in on this computer, because the token must be on this computer, not on the remote machine.
 
 ### Sign in
 

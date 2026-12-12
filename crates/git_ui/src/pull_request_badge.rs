@@ -70,7 +70,12 @@ pub(crate) fn connect_docs_url() -> String {
 /// Shown instead of a badge when the push remote is on GitHub but no token
 /// was found. Tokens are read on this computer even for remote projects.
 pub(crate) fn render_missing_token_line(is_remote_project: bool, cx: &App) -> AnyElement {
-    v_flex()
+    let label = if is_remote_project {
+        "Sign in to GitHub on this computer to see pull requests"
+    } else {
+        "Sign in to GitHub to see pull requests"
+    };
+    h_flex()
         .w_full()
         .px_2()
         .py_1()
@@ -78,52 +83,24 @@ pub(crate) fn render_missing_token_line(is_remote_project: bool, cx: &App) -> An
         .border_t_1()
         .border_color(cx.theme().colors().border_variant)
         .child(
-            h_flex()
-                .gap_1()
-                .child(
-                    Icon::new(IconName::Github)
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .child(
-                    Label::new("Connect GitHub to see pull requests")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                ),
+            Icon::new(IconName::Github)
+                .size(IconSize::XSmall)
+                .color(Color::Muted),
         )
-        .when(is_remote_project, |this| {
-            this.child(
-                Label::new("The token must be on this computer, not on the remote machine.")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
-        })
         .child(
-            h_flex()
-                .gap_1()
-                .child(
-                    Button::new("github-sign-in", "Sign In")
-                        .size(ButtonSize::Compact)
-                        .style(ButtonStyle::Outlined)
-                        .label_size(LabelSize::Small)
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(github::SignIn.boxed_clone(), cx)
-                        }),
-                )
-                .child(
-                    Button::new("github-connect-docs", "Use an Env Var or gh")
-                        .size(ButtonSize::Compact)
-                        .label_size(LabelSize::Small)
-                        .end_icon(
-                            Icon::new(IconName::ArrowUpRight)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                        .tooltip(Tooltip::text(
-                            "How to connect with an environment variable or the GitHub CLI",
-                        ))
-                        .on_click(|_, _, cx| cx.open_url(&connect_docs_url())),
-                ),
+            Label::new(label)
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .truncate(),
+        )
+        .child(div().flex_1())
+        .child(
+            Button::new("github-sign-in", "Sign In")
+                .size(ButtonSize::Compact)
+                .label_size(LabelSize::Small)
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(github::SignIn.boxed_clone(), cx)
+                }),
         )
         .into_any_element()
 }
