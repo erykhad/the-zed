@@ -5,12 +5,22 @@
 //! client it acts as that agent. It relays traffic verbatim, so fields and
 //! `_meta` it doesn't know survive in both directions. `_zed/` methods are
 //! the Host's own; it never passes them to an agent.
+//!
+//! The Host records every session update, so a Thread keeps going when its
+//! clients go away, and any client can Attach later and catch up: the Host
+//! answers session list and the resume of a Thread it knows from its record,
+//! without the agent. Closing a session or dropping a connection only
+//! Detaches; only Stop (`session/cancel`) ends a turn.
 
 mod agent_process;
 #[cfg(test)]
 mod host_tests;
+mod thread_log;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
+pub use thread_log::{
+    LAST_TURNS_REPLAY_CURSOR, TURN_REPLAY_CURSOR, ThreadStatus, ThreadStatusNotification,
+};
 
 use agent_client_protocol::{
     Agent, Client, ConnectTo, Dispatch, Error, ErrorCode, Handled, UntypedMessage,
@@ -25,11 +35,13 @@ use futures::{
 };
 use parking_lot::{Mutex, MutexGuard};
 use scheduler::{BackgroundExecutor, Task};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use std::sync::{Arc, Weak};
+use thread_log::{ReplayCursor, ThreadLog};
 
 const ZED_EXTENSION_PREFIX: &str = "_zed/";
 const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
+const SESSION_UPDATE_METHOD: &str = "session/update";
 
 #[derive(Clone)]
 pub struct Host(Arc<HostInner>);
@@ -44,6 +56,7 @@ struct HostInner {
 struct HostState {
     next_client_id: u64,
     next_agent_generation: u64,
+    next_thread_number: u64,
     clients: HashMap<ClientId, AttachedClient>,
     agents: HashMap<AgentId, AgentSlot>,
     threads: HashMap<ThreadKey, Thread>,
@@ -70,7 +83,14 @@ struct ThreadKey {
 
 #[derive(Default)]
 struct Thread {
+    /// Orders session list.
+    number: u64,
     attached: Vec<ClientId>,
+    /// The session's `cwd` and `additionalDirectories`, known once the
+    /// session was created or resumed through the Host. Only then does the
+    /// Host answer for the Thread itself.
+    location: Option<Map<String, Value>>,
+    log: ThreadLog,
 }
 
 type AgentStartup = Shared<Task<Result<Arc<RunningAgent>, Error>>>;
@@ -127,12 +147,15 @@ impl Host {
                 agent_client_protocol::on_receive_dispatch!(),
             )
             .connect_to(transport);
-        let host = self.clone();
+        let detach = DetachOnDrop {
+            host: Arc::downgrade(&self.0),
+            client_id,
+        };
         self.0.executor.spawn(async move {
+            let _detach = detach;
             if let Err(error) = connection.await {
                 log::info!("client connection ended: {error}");
             }
-            host.detach_client(client_id);
         })
     }
 
@@ -155,7 +178,7 @@ impl Host {
                 if request.method() == "initialize" {
                     self.initialize_client(client_id, request, responder, connection);
                 } else {
-                    self.forward_client_request(client_id, request, responder);
+                    self.handle_client_request(client_id, request, responder, &connection);
                 }
                 Handled::Yes
             }
@@ -270,16 +293,172 @@ impl Host {
         Some((agent_id.clone(), agent.clone()))
     }
 
+    fn handle_client_request(
+        &self,
+        client_id: ClientId,
+        request: UntypedMessage,
+        responder: Responder,
+        connection: &v2::ConnectionTo<Client>,
+    ) {
+        if request.method().starts_with(ZED_EXTENSION_PREFIX) {
+            respond(responder, Err(Error::method_not_found()));
+            return;
+        }
+        let Some(agent_id) = self
+            .state()
+            .clients
+            .get(&client_id)
+            .map(|client| client.agent_id.clone())
+        else {
+            respond(
+                responder,
+                Err(Error::internal_error().data("Initialize before anything else")),
+            );
+            return;
+        };
+        let thread_key = session_id(request.params()).map(|session_id| ThreadKey {
+            agent_id: agent_id.clone(),
+            session_id,
+        });
+        match (request.method(), thread_key) {
+            ("session/list", _) => {
+                let sessions = self.list_threads(&agent_id, request.params());
+                respond(responder, Ok(sessions));
+            }
+            // Closing only Detaches this client. The Thread keeps running,
+            // since only Stop ends a turn.
+            ("session/close", Some(thread_key)) => {
+                self.detach(client_id, &thread_key);
+                respond(responder, Ok(json!({})));
+            }
+            ("session/resume", Some(thread_key)) => {
+                if let Err(responder) = self.resume_from_record(
+                    client_id,
+                    &thread_key,
+                    request.params(),
+                    responder,
+                    connection,
+                ) {
+                    self.forward_client_request(client_id, request, responder);
+                }
+            }
+            _ => self.forward_client_request(client_id, request, responder),
+        }
+    }
+
+    fn list_threads(&self, agent_id: &AgentId, params: &Value) -> Value {
+        let cwd = params.get("cwd").filter(|cwd| !cwd.is_null());
+        let state = self.state();
+        let mut threads = state
+            .threads
+            .iter()
+            .filter(|(key, _)| &key.agent_id == agent_id)
+            .filter_map(|(key, thread)| Some((key, thread, thread.location.as_ref()?)))
+            .filter(|(_, _, location)| cwd.is_none_or(|cwd| location.get("cwd") == Some(cwd)))
+            .collect::<Vec<_>>();
+        threads.sort_by_key(|(_, thread, _)| thread.number);
+        let sessions = threads
+            .into_iter()
+            .map(|(key, thread, location)| {
+                let mut session = location.clone();
+                session.insert("sessionId".into(), json!(key.session_id));
+                for field in ["title", "updatedAt"] {
+                    if let Some(value) = thread.log.session_info(field) {
+                        session.insert(field.into(), value.clone());
+                    }
+                }
+                session.insert(
+                    "_meta".into(),
+                    json!({"zed": {"status": thread.log.status()}}),
+                );
+                Value::Object(session)
+            })
+            .collect::<Vec<_>>();
+        json!({"sessions": sessions})
+    }
+
+    /// Attaches a client to a Thread the Host has a record of, replaying
+    /// that record instead of asking the agent. Gives the responder back for
+    /// a Thread the Host doesn't know.
+    ///
+    /// The replay and the Attach happen under one lock, and live updates are
+    /// recorded and relayed under the same lock, so the client gets every
+    /// update exactly once.
+    fn resume_from_record(
+        &self,
+        client_id: ClientId,
+        thread_key: &ThreadKey,
+        params: &Value,
+        responder: Responder,
+        connection: &v2::ConnectionTo<Client>,
+    ) -> Result<(), Responder> {
+        let mut state = self.state();
+        if !state.clients.contains_key(&client_id) {
+            respond(responder, Err(Error::internal_error()));
+            return Ok(());
+        }
+        let Some(thread) = state
+            .threads
+            .get_mut(thread_key)
+            .filter(|thread| thread.location.is_some())
+        else {
+            return Err(responder);
+        };
+        let cursor = match ReplayCursor::from_resume(params) {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                respond(responder, Err(error));
+                return Ok(());
+            }
+        };
+        let session_id = &thread_key.session_id;
+        let send_update = |params: Value| {
+            let update = UntypedMessage {
+                method: SESSION_UPDATE_METHOD.into(),
+                params,
+            };
+            if let Err(error) = connection.send_notification(update) {
+                log::debug!("couldn't replay to a client: {error}");
+            }
+        };
+
+        let replayed_from_turn = cursor.map(|cursor| {
+            let (from_turn, history) = thread.log.replay(cursor);
+            for update in history {
+                send_update(update.clone());
+            }
+            send_update(json!({
+                "sessionId": session_id,
+                "update": {"sessionUpdate": "replay_complete"},
+            }));
+            from_turn
+        });
+        for update in thread.log.snapshot(session_id) {
+            send_update(update);
+        }
+        send_update(thread.log.current_state(session_id));
+        if let Err(error) = connection.send_notification(ThreadStatusNotification {
+            session_id: session_id.clone(),
+            status: thread.log.status(),
+        }) {
+            log::debug!("couldn't send a Thread's status: {error}");
+        }
+        respond(
+            responder,
+            Ok(thread.log.resume_response(replayed_from_turn)),
+        );
+        if !thread.attached.contains(&client_id) {
+            thread.attached.push(client_id);
+        }
+        Ok(())
+    }
+
     fn forward_client_request(
         &self,
         client_id: ClientId,
         mut request: UntypedMessage,
         responder: Responder,
     ) {
-        if request.method().starts_with(ZED_EXTENSION_PREFIX) {
-            respond(responder, Err(Error::method_not_found()));
-            return;
-        }
         let Some((agent_id, agent)) = self.client_agent(client_id) else {
             respond(
                 responder,
@@ -309,6 +488,8 @@ impl Host {
             }
             _ => {}
         }
+        let location = session_location(request.params());
+        let resumed_session_id = session_id(request.params());
 
         let prepared = agent
             .connection
@@ -324,11 +505,23 @@ impl Host {
             async move |result| {
                 if let Some(host) = Host::upgrade(&weak_host) {
                     host.state().forwarded_requests.remove(&forwarded);
-                    if method == "session/new"
-                        && let Ok(response) = &result
-                        && let Some(session_id) = session_id(response)
-                    {
-                        host.attach(client_id, &agent_id, session_id);
+                    if let Ok(response) = &result {
+                        let session_id = match method.as_str() {
+                            "session/new" => session_id(response),
+                            "session/resume" => resumed_session_id,
+                            _ => None,
+                        };
+                        if let Some(session_id) = session_id {
+                            host.record_session(
+                                client_id,
+                                ThreadKey {
+                                    agent_id,
+                                    session_id,
+                                },
+                                location,
+                                response,
+                            );
+                        }
                     }
                 }
                 respond(responder, result);
@@ -366,15 +559,37 @@ impl Host {
         if !state.clients.contains_key(&client_id) {
             return;
         }
-        let thread = state
-            .threads
-            .entry(ThreadKey {
-                agent_id: agent_id.clone(),
-                session_id,
-            })
-            .or_default();
+        let thread = state.thread_mut(ThreadKey {
+            agent_id: agent_id.clone(),
+            session_id,
+        });
         if !thread.attached.contains(&client_id) {
             thread.attached.push(client_id);
+        }
+    }
+
+    /// From here on the Host answers for the Thread itself: it lists it, and
+    /// replays it from its record when a client resumes it.
+    fn record_session(
+        &self,
+        client_id: ClientId,
+        thread_key: ThreadKey,
+        location: Map<String, Value>,
+        response: &Value,
+    ) {
+        let mut state = self.state();
+        let client_is_attached = state.clients.contains_key(&client_id);
+        let thread = state.thread_mut(thread_key);
+        thread.location = Some(location);
+        thread.log.record_session_response(response);
+        if client_is_attached && !thread.attached.contains(&client_id) {
+            thread.attached.push(client_id);
+        }
+    }
+
+    fn detach(&self, client_id: ClientId, thread_key: &ThreadKey) {
+        if let Some(thread) = self.state().threads.get_mut(thread_key) {
+            thread.attached.retain(|attached| *attached != client_id);
         }
     }
 
@@ -409,12 +624,34 @@ impl Host {
         }
     }
 
+    /// Records a session update and relays it to the Thread's Attached
+    /// clients. Recording and picking the recipients happen under the lock a
+    /// replay holds, so a client that Attaches meanwhile gets the update
+    /// either in its replay or live, never both.
     fn relay_agent_notification(&self, agent_id: &AgentId, notification: UntypedMessage) {
-        let recipients = {
-            let state = self.state();
+        let (recipients, status_change) = {
+            let mut state = self.state();
             match session_id(notification.params()) {
-                Some(session_id) => state.attached_clients(agent_id, session_id),
-                None => state.clients_of(agent_id),
+                Some(session_id) => {
+                    let thread_key = ThreadKey {
+                        agent_id: agent_id.clone(),
+                        session_id,
+                    };
+                    let mut status_change = None;
+                    if notification.method() == SESSION_UPDATE_METHOD {
+                        let log = &mut state.thread_mut(thread_key.clone()).log;
+                        let status = log.status();
+                        log.record(notification.params());
+                        if log.status() != status {
+                            status_change = Some(ThreadStatusNotification {
+                                session_id: thread_key.session_id.clone(),
+                                status: log.status(),
+                            });
+                        }
+                    }
+                    (state.attached_clients(&thread_key), status_change)
+                }
+                None => (state.clients_of(agent_id), None),
             }
         };
         for connection in recipients {
@@ -423,6 +660,11 @@ impl Host {
                     "couldn't relay {} to a client: {error}",
                     notification.method()
                 );
+            }
+            if let Some(status_change) = &status_change
+                && let Err(error) = connection.send_notification(status_change.clone())
+            {
+                log::debug!("couldn't send a Thread's status: {error}");
             }
         }
     }
@@ -437,7 +679,10 @@ impl Host {
             let state = self.state();
             if let Some(session_id) = session_id(request.params()) {
                 state
-                    .attached_clients(agent_id, session_id)
+                    .attached_clients(&ThreadKey {
+                        agent_id: agent_id.clone(),
+                        session_id,
+                    })
                     .into_iter()
                     .next()
             } else if let Some(request_id) = request
@@ -484,17 +729,20 @@ impl Host {
 }
 
 impl HostState {
-    fn attached_clients(
-        &self,
-        agent_id: &AgentId,
-        session_id: acp::SessionId,
-    ) -> Vec<v2::ConnectionTo<Client>> {
-        let key = ThreadKey {
-            agent_id: agent_id.clone(),
-            session_id,
-        };
+    fn thread_mut(&mut self, thread_key: ThreadKey) -> &mut Thread {
+        let next_thread_number = &mut self.next_thread_number;
+        self.threads.entry(thread_key).or_insert_with(|| {
+            *next_thread_number += 1;
+            Thread {
+                number: *next_thread_number,
+                ..Thread::default()
+            }
+        })
+    }
+
+    fn attached_clients(&self, thread_key: &ThreadKey) -> Vec<v2::ConnectionTo<Client>> {
         self.threads
-            .get(&key)
+            .get(thread_key)
             .into_iter()
             .flat_map(|thread| &thread.attached)
             .filter_map(|client_id| Some(self.clients.get(client_id)?.connection.clone()))
@@ -644,11 +892,34 @@ fn is_v1_only(error: &Error) -> bool {
         && !supported.iter().any(|version| version.as_u64() == Some(2))
 }
 
+/// The `cwd` and `additionalDirectories` of a `session/new` or
+/// `session/resume` request, as session list reports them.
+fn session_location(params: &Value) -> Map<String, Value> {
+    ["cwd", "additionalDirectories"]
+        .into_iter()
+        .filter_map(|field| Some((field.to_string(), params.get(field)?.clone())))
+        .collect()
+}
+
 fn session_id(params: &Value) -> Option<acp::SessionId> {
     params
         .get("sessionId")
         .and_then(Value::as_str)
         .map(|session_id| acp::SessionId::new(session_id))
+}
+
+/// Detaches a client when its connection ends or the Host stops serving it.
+struct DetachOnDrop {
+    host: Weak<HostInner>,
+    client_id: ClientId,
+}
+
+impl Drop for DetachOnDrop {
+    fn drop(&mut self) {
+        if let Some(host) = Host::upgrade(&self.host) {
+            host.detach_client(self.client_id);
+        }
+    }
 }
 
 /// Answers a request whose asker may have gone away meanwhile, which only
