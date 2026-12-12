@@ -164,7 +164,7 @@ pub fn init(cx: &mut App) {
             },
         );
 
-        workspace.register_action(|workspace, _: &github::SignInWithToken, window, cx| {
+        workspace.register_action(|workspace, _: &github::SignIn, window, cx| {
             github_token_modal::GitHubTokenModal::toggle(
                 workspace,
                 github_token_modal::GitHubTokenAction::SignIn,
