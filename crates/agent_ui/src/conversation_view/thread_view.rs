@@ -19,7 +19,11 @@ use crate::message_editor::SharedSessionCapabilities;
 use crate::ui::TerminalToolHeader;
 
 use agent_servers::CLAUDE_AGENT_ID;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
+use claude_limits::{
+    CONTINUE_AFTER_USAGE_LIMIT_PROMPT, CONTINUE_DELAY_AFTER_RESET, MAX_AUTOMATIC_CONTINUES,
+    RESET_TIME_LOOKUP_TIMEOUT, USAGE_LIMIT_CHECK_INTERVAL,
+};
 use gpui::AnyView;
 use gpui::List;
 use gpui::Stateful;
@@ -50,16 +54,6 @@ pub(super) fn subagent_label(thread: &AcpThread) -> SharedString {
         .or_else(|| thread.title())
         .unwrap_or_else(|| "Subagent".into())
 }
-
-/// Like Claude Code, give up rather than keep continuing a thread that a limit
-/// keeps stopping.
-const MAX_AUTOMATIC_CONTINUES: usize = 2;
-/// Claude Code also waits a little past the reset before it continues.
-const CONTINUE_DELAY_AFTER_RESET: TimeDelta = TimeDelta::seconds(90);
-/// The usage check in the status bar needs up to a minute to report a limit
-/// that Claude Agent didn't give a reset time for.
-const RESET_TIME_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3 * 60);
-const USAGE_LIMIT_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 struct UsageLimitContinuation {
     phase: UsageLimitContinuationPhase,
@@ -2222,7 +2216,7 @@ impl ThreadView {
         // Messages queued before the limit still go after the continued task.
         self.update_message_queue(cx, MessageQueue::resume);
         let prompt = vec![acp_v2::ContentBlock::Text(acp_v2::TextContent::new(
-            claude_usage::CONTINUE_AFTER_USAGE_LIMIT_PROMPT,
+            CONTINUE_AFTER_USAGE_LIMIT_PROMPT,
         ))];
         self.send_content(Task::ready(Ok(Some((prompt, Vec::new())))), window, cx);
     }

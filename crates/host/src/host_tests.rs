@@ -359,6 +359,447 @@ fn v1_only_agent_is_refused_with_a_clear_error() {
     });
 }
 
+#[test]
+fn detached_thread_keeps_running_and_replays_to_the_next_client() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client_a = FakeClient::attach(&host, &executor).await;
+        client_a.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client_a.new_session(&agent).await;
+
+        let prompt = client_a.request(
+            "session/prompt",
+            json!({"sessionId": session_id, "prompt": [{"type": "text", "text": "Refactor"}]}),
+        );
+        let (_, responder) = agent.next_request().await;
+        responder
+            .respond(json!({"messageId": "user-1"}))
+            .expect("prompt receipt");
+        agent.send_update(&session_id, user_message("user-1", "Refactor"));
+        agent.send_update(&session_id, running());
+        agent.send_update(&session_id, agent_text("Working"));
+        prompt.await.expect("prompt response");
+        client_a.next_updates(3).await;
+
+        drop(client_a);
+        agent.send_update(&session_id, agent_text(" still"));
+        scheduler.run();
+        assert!(
+            agent.notifications.is_empty(),
+            "Detaching must not cancel the turn"
+        );
+
+        let client_b = FakeClient::attach(&host, &executor).await;
+        client_b.initialize(AGENT_ID).await.expect("initialize");
+        let resume = client_b.resume(&session_id, json!({"type": "start"}));
+        scheduler.run();
+        assert!(
+            agent.requests.is_empty(),
+            "the Host replays from its record, without the agent"
+        );
+        resume.await.expect("resume");
+        assert_eq!(
+            client_b.take_notifications(),
+            vec![
+                update(&session_id, user_message("user-1", "Refactor")),
+                update(&session_id, agent_text("Working")),
+                update(&session_id, agent_text(" still")),
+                update(&session_id, replay_complete()),
+                update(&session_id, running()),
+                thread_status(&session_id, "running"),
+            ]
+        );
+
+        agent.send_update(&session_id, agent_text(" done"));
+        agent.send_update(&session_id, idle(acp::StopReason::EndTurn));
+        scheduler.run();
+        assert_eq!(
+            client_b.take_notifications(),
+            vec![
+                update(&session_id, agent_text(" done")),
+                update(&session_id, idle(acp::StopReason::EndTurn)),
+                thread_status(&session_id, "stopped"),
+            ]
+        );
+    });
+}
+
+#[test]
+fn attached_clients_share_live_updates_and_either_can_prompt() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client_a = FakeClient::attach(&host, &executor).await;
+        client_a.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client_a.new_session(&agent).await;
+        let client_b = FakeClient::attach(&host, &executor).await;
+        client_b.initialize(AGENT_ID).await.expect("initialize");
+        client_b
+            .resume(&session_id, Value::Null)
+            .await
+            .expect("resume");
+        client_b.take_notifications();
+
+        for (client, message_id) in [(&client_b, "user-1"), (&client_a, "user-2")] {
+            let prompt_params = json!({
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": message_id}],
+            });
+            let prompt = client.request("session/prompt", prompt_params.clone());
+            let (request, responder) = agent.next_request().await;
+            assert_eq!(request.method(), "session/prompt");
+            assert_eq!(request.params(), &prompt_params);
+            responder
+                .respond(json!({"messageId": message_id}))
+                .expect("prompt receipt");
+            assert_eq!(
+                prompt.await.expect("prompt accepted"),
+                json!({"messageId": message_id})
+            );
+            agent.send_update(&session_id, user_message(message_id, message_id));
+            agent.send_update(&session_id, agent_text("Sure"));
+            scheduler.run();
+
+            let expected = vec![
+                update(&session_id, user_message(message_id, message_id)),
+                update(&session_id, agent_text("Sure")),
+            ];
+            assert_eq!(client_a.take_notifications(), expected);
+            assert_eq!(client_b.take_notifications(), expected);
+        }
+    });
+}
+
+#[test]
+fn disconnecting_every_client_never_cancels_the_turn() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client_a = FakeClient::attach(&host, &executor).await;
+        client_a.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client_a.new_session(&agent).await;
+        let client_b = FakeClient::attach(&host, &executor).await;
+        client_b.initialize(AGENT_ID).await.expect("initialize");
+        client_b
+            .resume(&session_id, Value::Null)
+            .await
+            .expect("resume");
+
+        // Both go away while the agent is still accepting the prompt.
+        let prompt = client_a.request(
+            "session/prompt",
+            json!({"sessionId": session_id, "prompt": [{"type": "text", "text": "Go"}]}),
+        );
+        let (_, responder) = agent.next_request().await;
+        drop(client_a);
+        drop(client_b);
+        scheduler.run();
+        responder
+            .respond(json!({"messageId": "user-1"}))
+            .expect("prompt receipt");
+        agent.send_update(&session_id, user_message("user-1", "Go"));
+        agent.send_update(&session_id, running());
+        agent.send_update(&session_id, agent_text("Going"));
+        scheduler.run();
+        assert!(
+            agent.notifications.is_empty() && agent.requests.is_empty(),
+            "nothing may reach the agent when clients go away"
+        );
+        prompt.await.expect_err("the prompt's client is gone");
+
+        let client_c = FakeClient::attach(&host, &executor).await;
+        client_c.initialize(AGENT_ID).await.expect("initialize");
+        client_c
+            .resume(&session_id, json!({"type": "start"}))
+            .await
+            .expect("resume");
+        assert_eq!(
+            client_c.take_notifications(),
+            vec![
+                update(&session_id, user_message("user-1", "Go")),
+                update(&session_id, agent_text("Going")),
+                update(&session_id, replay_complete()),
+                update(&session_id, running()),
+                thread_status(&session_id, "running"),
+            ]
+        );
+    });
+}
+
+#[test]
+fn closing_a_session_only_detaches_that_client() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client_a = FakeClient::attach(&host, &executor).await;
+        client_a.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client_a.new_session(&agent).await;
+        let client_b = FakeClient::attach(&host, &executor).await;
+        client_b.initialize(AGENT_ID).await.expect("initialize");
+        client_b
+            .resume(&session_id, Value::Null)
+            .await
+            .expect("resume");
+        client_b.take_notifications();
+
+        client_a
+            .request("session/close", json!({"sessionId": session_id}))
+            .await
+            .expect("close");
+        agent.send_update(&session_id, agent_text("Still here"));
+        scheduler.run();
+
+        assert!(
+            agent.requests.is_empty() && agent.notifications.is_empty(),
+            "closing must not reach the agent"
+        );
+        assert_eq!(client_a.take_notifications(), vec![]);
+        assert_eq!(
+            client_b.take_notifications(),
+            vec![update(&session_id, agent_text("Still here"))]
+        );
+    });
+}
+
+#[test]
+fn session_list_reports_each_threads_status_without_a_replay() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client_a = FakeClient::attach(&host, &executor).await;
+        client_a.initialize(AGENT_ID).await.expect("initialize");
+        let working = client_a.new_session_with_id(&agent, "working").await;
+        let finished = client_a.new_session_with_id(&agent, "finished").await;
+        agent.send_raw_update(
+            &working,
+            json!({"sessionUpdate": "session_info_update", "title": "Parser refactor"}),
+        );
+        agent.send_update(&working, user_message("user-1", "Refactor"));
+        agent.send_update(&working, running());
+        agent.send_update(&finished, running());
+        agent.send_update(&finished, idle(acp::StopReason::EndTurn));
+        scheduler.run();
+
+        let client_b = FakeClient::attach(&host, &executor).await;
+        client_b.initialize(AGENT_ID).await.expect("initialize");
+        let sessions = client_b
+            .request("session/list", json!({}))
+            .await
+            .expect("session list");
+        assert_eq!(
+            sessions,
+            json!({"sessions": [
+                {
+                    "sessionId": "working",
+                    "cwd": "/project",
+                    "title": "Parser refactor",
+                    "_meta": {"zed": {"status": "running"}},
+                },
+                {
+                    "sessionId": "finished",
+                    "cwd": "/project",
+                    "_meta": {"zed": {"status": "stopped"}},
+                },
+            ]})
+        );
+        assert_eq!(client_b.take_notifications(), vec![]);
+        assert!(
+            agent.requests.is_empty(),
+            "the Host answers from its records"
+        );
+    });
+}
+
+#[test]
+fn resuming_from_the_last_turns_replays_exactly_those_then_live_updates() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client_a = FakeClient::attach(&host, &executor).await;
+        client_a.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client_a.new_session(&agent).await;
+        for turn in 0..5 {
+            agent.play_turn(&session_id, turn);
+        }
+        scheduler.run();
+
+        let client_b = FakeClient::attach(&host, &executor).await;
+        client_b.initialize(AGENT_ID).await.expect("initialize");
+        let response = client_b
+            .resume(
+                &session_id,
+                json!({"type": LAST_TURNS_REPLAY_CURSOR, "count": 2}),
+            )
+            .await
+            .expect("resume");
+        assert_eq!(
+            response["_meta"]["zed"]["replay"],
+            json!({"fromTurn": 3, "turnCount": 5})
+        );
+        let mut expected = turn_updates(&session_id, 3);
+        expected.extend(turn_updates(&session_id, 4));
+        expected.extend([
+            update(&session_id, replay_complete()),
+            update(&session_id, idle(acp::StopReason::EndTurn)),
+            thread_status(&session_id, "stopped"),
+        ]);
+        assert_eq!(client_b.take_notifications(), expected);
+
+        agent.send_update(&session_id, user_message("user-5", "Question 5"));
+        scheduler.run();
+        assert_eq!(
+            client_b.take_notifications(),
+            vec![update(&session_id, user_message("user-5", "Question 5"))]
+        );
+    });
+}
+
+#[test]
+fn resuming_from_an_earlier_turn_replays_the_earlier_turns_in_order() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        for turn in 0..5 {
+            agent.play_turn(&session_id, turn);
+        }
+        scheduler.run();
+        client.take_notifications();
+
+        let response = client
+            .resume(&session_id, json!({"type": TURN_REPLAY_CURSOR, "turn": 1}))
+            .await
+            .expect("resume");
+        assert_eq!(
+            response["_meta"]["zed"]["replay"],
+            json!({"fromTurn": 1, "turnCount": 5})
+        );
+        let replayed = client.take_notifications();
+        let expected = (1..5)
+            .flat_map(|turn| turn_updates(&session_id, turn))
+            .collect::<Vec<_>>();
+        assert_eq!(replayed[..expected.len()], expected[..]);
+
+        let error = client
+            .resume(&session_id, json!({"type": "_elsewhere/cursor"}))
+            .await
+            .expect_err("an unknown cursor");
+        assert_eq!(error.code, agent_client_protocol::ErrorCode::INVALID_PARAMS);
+    });
+}
+
+#[test]
+fn a_page_of_history_keeps_the_state_set_before_it() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client_a = FakeClient::attach(&host, &executor).await;
+        client_a.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client_a
+            .new_session_with_response(
+                &agent,
+                json!({"sessionId": "session-1", "configOptions": [mode_option("default")]}),
+            )
+            .await;
+
+        let mode = json!({"sessionUpdate": "config_option_update", "configOptions": [mode_option("plan")]});
+        let commands = json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [{"name": "review", "description": "Review the changes"}],
+            "futureField": true,
+        });
+        let plan = |status: &str| {
+            json!({"sessionUpdate": "plan_update", "plan": {
+                "type": "items",
+                "planId": "plan-1",
+                "entries": [{"content": "Fix the parser", "priority": "high", "status": status}],
+            }})
+        };
+        let title = json!({"sessionUpdate": "session_info_update", "title": "Parser refactor"});
+        agent.play_turn(&session_id, 0);
+        agent.send_update(&session_id, user_message("user-1", "Plan it"));
+        agent.send_raw_update(&session_id, mode.clone());
+        agent.send_raw_update(&session_id, commands.clone());
+        agent.send_raw_update(&session_id, plan("pending"));
+        agent.send_raw_update(&session_id, title.clone());
+        for turn in 2..41 {
+            agent.play_turn(&session_id, turn);
+        }
+        agent.send_raw_update(&session_id, plan("completed"));
+        agent.send_update(&session_id, running());
+        scheduler.run();
+
+        let client_b = FakeClient::attach(&host, &executor).await;
+        client_b.initialize(AGENT_ID).await.expect("initialize");
+        let response = client_b
+            .resume(&session_id, json!({"type": TURN_REPLAY_CURSOR, "turn": 40}))
+            .await
+            .expect("resume");
+
+        let mut expected = turn_updates(&session_id, 40);
+        expected.extend([
+            update_raw(&session_id, plan("completed")),
+            update(&session_id, replay_complete()),
+            update_raw(&session_id, mode),
+            update_raw(&session_id, commands.clone()),
+            update_raw(&session_id, plan("completed")),
+            update_raw(&session_id, title),
+            update(&session_id, running()),
+            thread_status(&session_id, "running"),
+        ]);
+        assert_eq!(client_b.take_notifications(), expected);
+        assert_eq!(
+            response,
+            json!({
+                "configOptions": [mode_option("plan")],
+                "availableCommands": commands["availableCommands"],
+                "_meta": {"zed": {"replay": {"fromTurn": 40, "turnCount": 41}}},
+            })
+        );
+    });
+}
+
+fn mode_option(current: &str) -> Value {
+    json!({
+        "configId": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": current,
+        "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}],
+    })
+}
+
+/// What `FakeAgent::play_turn` sends that a replay includes.
+fn turn_updates(session_id: &str, turn: usize) -> Vec<(String, Value)> {
+    vec![
+        update(
+            session_id,
+            user_message(&format!("user-{turn}"), &format!("Question {turn}")),
+        ),
+        update(session_id, agent_text(&format!("Answer {turn}"))),
+    ]
+}
+
 fn test_launch() -> LaunchDescription {
     LaunchDescription {
         command: PathBuf::from("/opt/agents/claude-agent-acp"),
@@ -388,6 +829,32 @@ fn idle(stop_reason: acp::StopReason) -> acp::SessionUpdate {
 
 fn agent_text(text: &str) -> acp::SessionUpdate {
     acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(text.into(), "reply-1"))
+}
+
+fn user_message(message_id: &str, text: &str) -> acp::SessionUpdate {
+    acp::SessionUpdate::UserMessage(acp::UserMessage::new(message_id).content(vec![text.into()]))
+}
+
+fn replay_complete() -> acp::SessionUpdate {
+    acp::SessionUpdate::ReplayComplete(acp::ReplayComplete::new())
+}
+
+fn update(session_id: &str, update: acp::SessionUpdate) -> (String, Value) {
+    ("session/update".into(), update_json(session_id, update))
+}
+
+fn update_raw(session_id: &str, update: Value) -> (String, Value) {
+    (
+        "session/update".into(),
+        json!({"sessionId": session_id, "update": update}),
+    )
+}
+
+fn thread_status(session_id: &str, status: &str) -> (String, Value) {
+    (
+        "_zed/thread_status".into(),
+        json!({"sessionId": session_id, "status": status}),
+    )
 }
 
 fn update_json(session_id: &str, update: acp::SessionUpdate) -> Value {
@@ -528,6 +995,25 @@ impl FakeAgent {
             .send_notification(UntypedMessage::new(method, params).expect("message"))
             .expect("send notification");
     }
+
+    fn send_raw_update(&self, session_id: &str, update: Value) {
+        self.notify(
+            "session/update",
+            json!({"sessionId": session_id, "update": update}),
+        );
+    }
+
+    /// Sends one whole turn, as `turn_updates` and the state updates around
+    /// it.
+    fn play_turn(&self, session_id: &str, turn: usize) {
+        self.send_update(
+            session_id,
+            user_message(&format!("user-{turn}"), &format!("Question {turn}")),
+        );
+        self.send_update(session_id, running());
+        self.send_update(session_id, agent_text(&format!("Answer {turn}")));
+        self.send_update(session_id, idle(acp::StopReason::EndTurn));
+    }
 }
 
 /// A client Attached to the Host, playing Zed.
@@ -616,11 +1102,20 @@ impl FakeClient {
     }
 
     async fn new_session(&self, agent: &FakeAgent) -> String {
+        self.new_session_with_id(agent, "session-1").await
+    }
+
+    async fn new_session_with_id(&self, agent: &FakeAgent, session_id: &str) -> String {
+        self.new_session_with_response(agent, json!({"sessionId": session_id}))
+            .await
+    }
+
+    async fn new_session_with_response(&self, agent: &FakeAgent, agent_response: Value) -> String {
         let response = self.request("session/new", json!({"cwd": "/project", "mcpServers": []}));
         let (request, responder) = agent.next_request().await;
         assert_eq!(request.method(), "session/new");
         responder
-            .respond(json!({"sessionId": "session-1"}))
+            .respond(agent_response)
             .expect("new session response");
         let response = response.await.expect("new session");
         response["sessionId"]
@@ -642,6 +1137,22 @@ impl FakeClient {
             .expect("send notification");
     }
 
+    fn resume(&self, session_id: &str, replay_from: Value) -> Task<Result<Value, Error>> {
+        self.request(
+            "session/resume",
+            json!({"sessionId": session_id, "cwd": "/project", "replayFrom": replay_from}),
+        )
+    }
+
+    /// Every notification the client has received and not taken yet.
+    fn take_notifications(&self) -> Vec<(String, Value)> {
+        let mut notifications = Vec::new();
+        while let Ok(notification) = self.notifications.try_recv() {
+            notifications.push(notification.into_parts());
+        }
+        notifications
+    }
+
     async fn next_request(&self) -> (UntypedMessage, Responder) {
         self.requests.recv().await.expect("client request")
     }
@@ -655,10 +1166,15 @@ impl FakeClient {
         notification.into_parts()
     }
 
+    /// The next `count` session updates, skipping the Host's Thread status
+    /// notifications in between.
     async fn next_updates(&self, count: usize) -> Vec<Value> {
         let mut updates = Vec::new();
         while updates.len() < count {
             let (method, params) = self.next_notification().await;
+            if method == "_zed/thread_status" {
+                continue;
+            }
             assert_eq!(method, "session/update");
             updates.push(params);
         }

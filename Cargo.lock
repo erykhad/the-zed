@@ -377,6 +377,7 @@ dependencies = [
  "base64 0.22.1",
  "buffer_diff",
  "chrono",
+ "claude_limits",
  "claude_usage",
  "client",
  "clock",
@@ -1956,6 +1957,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1d728cc89cf3aee9ff92b05e62b19ee65a02b5702cff7d5a377e32c6ae29d8d"
 
 [[package]]
+name = "claude_limits"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures",
+ "http_client",
+ "log",
+ "serde",
+ "serde_json",
+ "smol",
+ "util",
+]
+
+[[package]]
 name = "claude_usage"
 version = "0.1.0"
 dependencies = [
@@ -1964,6 +1980,7 @@ dependencies = [
  "agent_servers",
  "anyhow",
  "chrono",
+ "claude_limits",
  "fs",
  "futures",
  "gpui",
@@ -1973,7 +1990,6 @@ dependencies = [
  "serde_json",
  "settings",
  "ui",
- "util",
  "workspace",
 ]
 
