@@ -963,6 +963,7 @@ impl ConversationView {
 
     /// What the Host reports about this view's Threads, when its agent runs
     /// in a Host.
+    #[cfg(test)]
     pub(crate) fn host_connection_state(&self) -> Option<Entity<HostConnectionState>> {
         let connection = self.request_elicitation_connection()?;
         host_attach::host_connection(&connection)?.host().cloned()
