@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use collections::HashMap;
+
 use agent_client_protocol::v2::schema as acp_v2;
 use gpui::{Context, Entity, Subscription, TaskExt as _};
 use language::Buffer;
@@ -46,6 +48,33 @@ pub struct MessageQueue {
     revision: usize,
     /// Shared with each view that sends this queue's messages itself.
     drivers: Rc<()>,
+    /// Set when the agent's side keeps this queue and sends its messages, as a Host does for the
+    /// Threads Zed Attaches to. This queue then mirrors that one, and changes made here go there.
+    remote: Option<RemoteQueue>,
+}
+
+#[derive(Default)]
+struct RemoteQueue {
+    ids: HashMap<QueueEntryId, u64>,
+    changes: Vec<RemoteQueueChange>,
+}
+
+/// A change made in Zed to a queue the agent's side keeps, to send there with
+/// [`crate::AgentConnection::change_message_queue`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum RemoteQueueChange {
+    /// `entry` shows in the queue until the message is sent.
+    Add {
+        entry: QueueEntryId,
+        content: Vec<acp_v2::ContentBlock>,
+    },
+    Edit {
+        id: u64,
+        content: Vec<acp_v2::ContentBlock>,
+    },
+    Remove {
+        id: u64,
+    },
 }
 
 impl Default for MessageQueue {
@@ -57,6 +86,7 @@ impl Default for MessageQueue {
             next_id: 0,
             revision: 0,
             drivers: Rc::new(()),
+            remote: None,
         }
     }
 }
@@ -107,6 +137,7 @@ impl MessageQueue {
     ) -> QueueEntryId {
         let id = QueueEntryId(self.next_id);
         self.next_id += 1;
+        self.note_added(id, &content);
         self.entries.push_back(QueueEntry {
             id,
             content,
@@ -127,6 +158,7 @@ impl MessageQueue {
     ) -> QueueEntryId {
         let id = QueueEntryId(self.next_id);
         self.next_id += 1;
+        self.note_added(id, &content);
         self.entries.push_front(QueueEntry {
             id,
             content,
@@ -149,6 +181,14 @@ impl MessageQueue {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
             && (entry.content != content || entry.tracked_buffers != tracked_buffers)
         {
+            if let Some(remote) = &mut self.remote
+                && let Some(remote_id) = remote.ids.get(&id)
+            {
+                remote.changes.push(RemoteQueueChange::Edit {
+                    id: *remote_id,
+                    content: content.clone(),
+                });
+            }
             entry.content = content;
             entry.tracked_buffers = tracked_buffers;
             self.revision += 1;
@@ -158,10 +198,12 @@ impl MessageQueue {
     pub fn remove(&mut self, id: QueueEntryId) -> Option<QueueEntry> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;
         self.revision += 1;
+        self.note_removed(id);
         self.entries.remove(index)
     }
 
     pub fn restore_after_failed_send(&mut self, entry: QueueEntry) {
+        self.note_added(entry.id, &entry.content);
         let index = self
             .entries
             .iter()
@@ -174,6 +216,9 @@ impl MessageQueue {
 
     pub fn clear(&mut self) {
         if !self.entries.is_empty() || self.can_fast_track {
+            for id in self.entries.iter().map(|entry| entry.id).collect::<Vec<_>>() {
+                self.note_removed(id);
+            }
             self.entries.clear();
             self.can_fast_track = false;
             self.revision += 1;
@@ -194,6 +239,7 @@ impl MessageQueue {
         self.can_fast_track = false;
         self.revision += 1;
         let entry = self.entries.pop_front()?;
+        self.note_removed(entry.id);
         self.processing_state = if is_generating {
             ProcessingState::AbsorbingCancel
         } else {
@@ -205,6 +251,9 @@ impl MessageQueue {
     /// Handles a generation Stopped event, returning the entry to auto-send,
     /// if any.
     pub fn auto_send_candidate(&self, is_first_editor_focused: bool) -> Option<&QueueEntry> {
+        if self.remote.is_some() {
+            return None;
+        }
         if matches!(self.processing_state, ProcessingState::AutoProcess) && !is_first_editor_focused
         {
             self.entries.front()
@@ -214,6 +263,9 @@ impl MessageQueue {
     }
 
     pub fn on_generation_stopped(&mut self, is_first_editor_focused: bool) -> Option<QueueEntry> {
+        if self.remote.is_some() {
+            return None;
+        }
         match self.processing_state {
             ProcessingState::AbsorbingCancel => {
                 // This Stopped event came from a cancellation we initiated
@@ -226,7 +278,9 @@ impl MessageQueue {
                 // Don't auto-send while the user is editing the next message.
                 if self.auto_send_candidate(is_first_editor_focused).is_some() {
                     self.revision += 1;
-                    self.entries.pop_front()
+                    let entry = self.entries.pop_front()?;
+                    self.note_removed(entry.id);
+                    Some(entry)
                 } else {
                     None
                 }
@@ -265,7 +319,111 @@ impl MessageQueue {
 
     /// Whether queued messages will go out without anyone asking, so the Thread isn't idle yet.
     fn will_send(&self) -> bool {
-        !self.entries.is_empty() && self.processing_state != ProcessingState::Paused
+        self.remote.is_none()
+            && !self.entries.is_empty()
+            && self.processing_state != ProcessingState::Paused
+    }
+
+    /// Makes this queue mirror one the agent's side keeps and sends, see
+    /// [`MessageQueue::mirror_remote`].
+    pub fn keep_remotely(&mut self) {
+        if self.remote.is_none() {
+            self.remote = Some(RemoteQueue::default());
+            self.revision += 1;
+        }
+    }
+
+    pub fn is_kept_remotely(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// Shows the messages of the queue the agent's side keeps, by their ids there. Messages
+    /// added here that it hasn't taken yet stay at the end.
+    pub fn mirror_remote(
+        &mut self,
+        messages: impl IntoIterator<Item = (u64, Vec<acp_v2::ContentBlock>)>,
+        paused: bool,
+    ) {
+        self.keep_remotely();
+        let Some(remote) = &mut self.remote else {
+            return;
+        };
+        let local_ids = remote
+            .ids
+            .iter()
+            .map(|(local_id, remote_id)| (*remote_id, *local_id))
+            .collect::<HashMap<_, _>>();
+        let mut previous = std::mem::take(&mut self.entries)
+            .into_iter()
+            .map(|entry| (entry.id, entry))
+            .collect::<HashMap<_, _>>();
+        let mut ids = HashMap::default();
+        for (remote_id, content) in messages {
+            let id = local_ids.get(&remote_id).copied().unwrap_or_else(|| {
+                let id = QueueEntryId(self.next_id);
+                self.next_id += 1;
+                id
+            });
+            let tracked_buffers = previous
+                .remove(&id)
+                .map(|entry| entry.tracked_buffers)
+                .unwrap_or_default();
+            ids.insert(id, remote_id);
+            self.entries.push_back(QueueEntry {
+                id,
+                content,
+                tracked_buffers,
+            });
+        }
+        let mut unconfirmed = previous
+            .into_values()
+            .filter(|entry| !remote.ids.contains_key(&entry.id))
+            .collect::<Vec<_>>();
+        unconfirmed.sort_by_key(|entry| entry.id.0);
+        self.entries.extend(unconfirmed);
+        remote.ids = ids;
+        self.processing_state = if paused {
+            ProcessingState::Paused
+        } else {
+            ProcessingState::AutoProcess
+        };
+        self.revision += 1;
+    }
+
+    /// Drops a message added here once the agent's side answered for it: by then the mirrored
+    /// queue shows it by its id there, or it was sent.
+    pub fn forget_unconfirmed(&mut self, id: QueueEntryId) {
+        if self
+            .remote
+            .as_ref()
+            .is_some_and(|remote| !remote.ids.contains_key(&id))
+        {
+            self.remove(id);
+        }
+    }
+
+    pub fn take_remote_changes(&mut self) -> Vec<RemoteQueueChange> {
+        self.remote
+            .as_mut()
+            .map(|remote| std::mem::take(&mut remote.changes))
+            .unwrap_or_default()
+    }
+
+    fn note_added(&mut self, id: QueueEntryId, content: &[acp_v2::ContentBlock]) {
+        if let Some(remote) = &mut self.remote {
+            remote.changes.push(RemoteQueueChange::Add {
+                entry: id,
+                content: content.to_vec(),
+            });
+        }
+    }
+
+    fn note_removed(&mut self, id: QueueEntryId) {
+        if let Some(remote) = &mut self.remote
+            && let Some(remote_id) = remote.ids.remove(&id)
+        {
+            remote.changes.push(RemoteQueueChange::Remove { id: remote_id });
+        }
     }
 
     fn is_driven(&self) -> bool {
@@ -286,11 +444,35 @@ impl AcpThread {
     ) -> R {
         let revision = self.message_queue.revision;
         let result = update(&mut self.message_queue);
+        for change in self.message_queue.take_remote_changes() {
+            self.send_remote_queue_change(change, cx);
+        }
         if self.message_queue.revision != revision {
             cx.emit(AcpThreadEvent::MessageQueueUpdated);
             cx.notify();
         }
         result
+    }
+
+    fn send_remote_queue_change(&mut self, change: RemoteQueueChange, cx: &mut Context<Self>) {
+        let added = match &change {
+            RemoteQueueChange::Add { entry, .. } => Some(*entry),
+            RemoteQueueChange::Edit { .. } | RemoteQueueChange::Remove { .. } => None,
+        };
+        let sent = self
+            .connection()
+            .clone()
+            .change_message_queue(self.session_id(), change, cx);
+        cx.spawn(async move |thread, cx| {
+            let result = sent.await;
+            if let Some(entry) = added {
+                thread.update(cx, |thread, cx| {
+                    thread.update_message_queue(cx, |queue| queue.forget_unconfirmed(entry))
+                })?;
+            }
+            result
+        })
+        .detach_and_log_err(cx);
     }
 
     /// For a view that sends queued messages itself when a turn ends. While the returned

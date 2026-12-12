@@ -11,12 +11,13 @@ use super::{
 use acp_thread::{
     AcpThread, AgentConnection, AgentSessionConfigOptions, AgentSessionInfo, AgentSessionList,
     AgentSessionListRequest, AgentSessionListResponse, ElicitationStore, ProtocolErrorInfo,
-    ReceiptSessionSubmissions, ReceiptSubmission, SubmissionDisconnected,
+    ReceiptSessionSubmissions, ReceiptSubmission, RemoteQueueChange, SubmissionDisconnected,
 };
 use action_log::ActionLog;
 use ::host::{
-    HostNoticeNotification, LAST_TURNS_REPLAY_CURSOR, MessageQueueNotification, SIGNED_IN_METHOD,
-    TURN_REPLAY_CURSOR, ThreadStatusNotification,
+    EDIT_QUEUED_MESSAGE_METHOD, HostNoticeNotification, LAST_TURNS_REPLAY_CURSOR,
+    MessageQueueNotification, REMOVE_QUEUED_MESSAGE_METHOD, SIGNED_IN_METHOD, TURN_REPLAY_CURSOR,
+    ThreadStatusNotification,
 };
 use agent_client_protocol::{
     Agent, Client, ConnectTo, JsonRpcRequest, JsonRpcResponse, Lines, RequestCancellationHandle,
@@ -925,6 +926,9 @@ impl AcpV2Connection {
                 cx,
             )
         });
+        if let Some(host) = &self.host {
+            host::mirror_message_queue(host, &thread, cx);
+        }
         let release_subscription =
             cx.observe_release(&thread, {
                 let this = Rc::downgrade(self);
@@ -1515,6 +1519,43 @@ impl AcpV2Connection {
 }
 
 impl AgentConnection for AcpV2Connection {
+    fn change_message_queue(
+        &self,
+        session_id: &acp::SessionId,
+        change: RemoteQueueChange,
+        cx: &mut App,
+    ) -> Task<Result<()>> {
+        if self.host.is_none() {
+            return Task::ready(Err(anyhow!("Only a Host keeps message queues")));
+        }
+        // A message sent while its Thread is busy waits in the Host's queue.
+        let request = match change {
+            RemoteQueueChange::Add { content, .. } => {
+                serde_json::to_value(acp::PromptRequest::new(session_id.clone(), content)).map(
+                    |params| UntypedMessage {
+                        method: "session/prompt".into(),
+                        params,
+                    },
+                )
+            }
+            RemoteQueueChange::Edit { id, content } => Ok(UntypedMessage {
+                method: EDIT_QUEUED_MESSAGE_METHOD.into(),
+                params: serde_json::json!({ "sessionId": session_id, "id": id, "content": content }),
+            }),
+            RemoteQueueChange::Remove { id } => Ok(UntypedMessage {
+                method: REMOVE_QUEUED_MESSAGE_METHOD.into(),
+                params: serde_json::json!({ "sessionId": session_id, "id": id }),
+            }),
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(error) => return Task::ready(Err(error.into())),
+        };
+        let response = Self::scoped_request(&self.connection, &self.dispatch_tx, request);
+        cx.foreground_executor()
+            .spawn(async move { response.await.map(|_| ()) })
+    }
+
     fn shutdown(&self) {
         let runtime = self.runtime.borrow_mut().take();
         drop(runtime);

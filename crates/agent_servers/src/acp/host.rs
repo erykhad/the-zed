@@ -3,7 +3,8 @@
 //! Threads through `remote_server attach` instead of launching the agent.
 //! Dropping the connection only Detaches: the Threads keep running.
 
-use super::{ForegroundWork, enqueue_notification};
+use super::{ForegroundWork, enqueue_notification, session_thread};
+use acp_thread::AcpThread;
 use agent_client_protocol::{Client, DynConnectTo, v2::schema as acp};
 use anyhow::Result;
 use collections::HashMap;
@@ -171,14 +172,43 @@ pub(crate) fn dispatch_message_queue(
     enqueue_notification(
         dispatch_tx,
         (state.clone(), notification),
-        |(state, notification), cx: &mut AsyncApp, _| {
+        |(state, notification), cx: &mut AsyncApp, context| {
+            let session_id = notification.session_id.clone();
             state.update(cx, |state, cx| {
-                let session_id = notification.session_id.clone();
                 state.threads.entry(session_id.clone()).or_default().queue = Some(notification);
-                cx.emit(HostConnectionEvent::MessageQueueChanged(session_id));
+                cx.emit(HostConnectionEvent::MessageQueueChanged(session_id.clone()));
             });
+            if let Ok(thread) = session_thread(context, &session_id)
+                && let Some(thread) = thread.upgrade()
+            {
+                cx.update(|cx| mirror_message_queue(&state, &thread, cx));
+            }
         },
     );
+}
+
+/// Shows the Host's queue for the Thread, whose messages the Host sends.
+pub(crate) fn mirror_message_queue(
+    state: &Entity<HostConnectionState>,
+    thread: &Entity<AcpThread>,
+    cx: &mut App,
+) {
+    let queue = state
+        .read(cx)
+        .thread(thread.read(cx).session_id())
+        .and_then(|thread| thread.queue.clone());
+    thread.update(cx, |thread, cx| {
+        thread.update_message_queue(cx, |message_queue| match queue {
+            Some(queue) => message_queue.mirror_remote(
+                queue
+                    .messages
+                    .into_iter()
+                    .map(|message| (message.id, message.content)),
+                queue.paused,
+            ),
+            None => message_queue.keep_remotely(),
+        })
+    });
 }
 
 pub(crate) fn dispatch_notice(

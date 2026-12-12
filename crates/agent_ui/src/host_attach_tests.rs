@@ -842,3 +842,72 @@ async fn test_scrolling_up_loads_earlier_pages_of_a_long_host_thread(cx: &mut Te
     );
     assert_eq!(replay.and_then(|page| page.previous_page_start()), None);
 }
+
+fn queued_texts(panel: &Entity<AgentPanel>, cx: &mut VisualTestContext) -> Vec<String> {
+    let view = panel.read_with(cx, |panel, cx| panel.active_thread_view(cx).unwrap());
+    view.read_with(cx, |view, cx| {
+        let queue = view.message_queue(cx);
+        assert!(queue.is_kept_remotely());
+        queue
+            .iter()
+            .map(|entry| {
+                entry
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        acp::ContentBlock::Text(text) => Some(text.text.clone()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn test_messages_sent_while_busy_wait_in_the_hosts_queue(cx: &mut TestAppContext) {
+    init(cx);
+    let host = TestHost::install(cx);
+    let agent = FakeAgent::launch(&host.launcher, cx).await;
+    let project = test_project(cx).await;
+    let mut window_cx = open_window(&project, cx);
+    let panel = add_agent_panel(&workspace_of(&mut window_cx), &mut window_cx);
+    start_running_thread(&panel, &agent, &mut window_cx).await;
+
+    let view = panel.read_with(&window_cx, |panel, cx| panel.active_thread_view(cx).unwrap());
+    let message_editor = view.read_with(&window_cx, |view, _| view.message_editor.clone());
+    for text in ["Next", "Later"] {
+        message_editor.update_in(&mut window_cx, |editor, window, cx| {
+            editor.set_text(text, window, cx)
+        });
+        view.update_in(&mut window_cx, |view, window, cx| view.send(window, cx));
+        window_cx.run_until_parked();
+    }
+    assert_eq!(agent.requests_so_far(), Vec::<String>::new());
+    assert_eq!(queued_texts(&panel, &mut window_cx), ["Next", "Later"]);
+
+    let later = view.read_with(&window_cx, |view, cx| {
+        view.message_queue(cx).last_id().expect("queued")
+    });
+    view.update(&mut window_cx, |view, cx| view.remove_from_queue(later, cx));
+    window_cx.run_until_parked();
+    assert_eq!(queued_texts(&panel, &mut window_cx), ["Next"]);
+
+    // The Host, not Zed, sends the queued message when the turn ends.
+    agent.send_update(idle(acp::StopReason::EndTurn));
+    let (request, responder) = agent.next_request().await;
+    assert_eq!(request.method(), "session/prompt");
+    assert_eq!(request.params["prompt"], json!([{"type": "text", "text": "Next"}]));
+    responder
+        .respond(json!({ "messageId": "message-2" }))
+        .expect("answer");
+    window_cx.run_until_parked();
+    assert_eq!(queued_texts(&panel, &mut window_cx), Vec::<String>::new());
+
+    // The message removed in Zed left the Host's queue too.
+    agent.send_update(user_message("message-2", "Next"));
+    agent.send_update(running());
+    agent.send_update(idle(acp::StopReason::EndTurn));
+    window_cx.run_until_parked();
+    assert_eq!(agent.requests_so_far(), Vec::<String>::new());
+}
