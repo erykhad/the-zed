@@ -31,6 +31,8 @@ use settings::{
 };
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
     fs::File,
     io::Write as _,
     path::{Path, PathBuf},
@@ -690,7 +692,7 @@ impl HostAgentLauncher {
             ));
             while let Some(LaunchRequest { agent_id, response }) = incoming.next().await {
                 let command = resolve_agent_command(&store, &agent_id, no_browser, cx);
-                let mcp_servers = cx.update(|cx| mcp_servers(cx));
+                let context_servers = cx.update(|cx| context_servers(cx));
                 let leases = leases.clone();
                 cx.spawn(async move |_| {
                     let result = command.await.map(|resolved| {
@@ -698,7 +700,7 @@ impl HostAgentLauncher {
                             Some(lease) => leases.borrow_mut().insert(agent_id, lease),
                             None => leases.borrow_mut().remove(&agent_id),
                         };
-                        launch_description(resolved.command, mcp_servers)
+                        launch_description(resolved.command, context_servers)
                     });
                     response.send(result).ok();
                 })
@@ -798,19 +800,40 @@ fn launch_env(
 
 fn launch_description(
     command: AgentServerCommand,
-    mcp_servers: Vec<acp::McpServer>,
+    context_servers: Vec<(Arc<str>, ContextServerSettingsContent)>,
 ) -> LaunchDescription {
+    let env = command
+        .env
+        .unwrap_or_default()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    // The agent inherits the Host's environment under its own.
+    let search_path = env
+        .iter()
+        .find(|(name, _)| {
+            if cfg!(windows) {
+                name.eq_ignore_ascii_case("PATH")
+            } else {
+                name.as_str() == "PATH"
+            }
+        })
+        .map(|(_, value)| OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"));
+    let mcp_servers = context_servers
+        .into_iter()
+        .filter_map(|(name, settings)| mcp_server(&name, settings, search_path.as_deref()))
+        .collect();
     LaunchDescription {
         command: command.path,
         args: command.args,
-        env: command.env.unwrap_or_default().into_iter().collect(),
+        env,
         mcp_servers,
     }
 }
 
-/// The MCP servers this computer's server settings configure, built the way Zed builds them for
-/// agents it launches. The Host gives each agent the ones its transports allow.
-fn mcp_servers(cx: &App) -> Vec<acp::McpServer> {
+/// The MCP servers this computer's server settings configure, sorted by name. The Host gives each
+/// agent the ones its transports allow.
+fn context_servers(cx: &App) -> Vec<(Arc<str>, ContextServerSettingsContent)> {
     let store = cx.global::<SettingsStore>();
     let mut content = store
         .get_content_for_file(SettingsFile::Default)
@@ -820,26 +843,39 @@ fn mcp_servers(cx: &App) -> Vec<acp::McpServer> {
     let mut configured = content.project.context_servers.into_iter().collect::<Vec<_>>();
     configured.sort_by(|(left, _), (right, _)| left.cmp(right));
     configured
-        .into_iter()
-        .filter_map(|(name, settings)| mcp_server(&name, settings))
-        .collect()
 }
 
-fn mcp_server(name: &str, settings: ContextServerSettingsContent) -> Option<acp::McpServer> {
+/// Builds an MCP server the way Zed does for agents it launches. A stdio command that isn't an
+/// absolute path, such as `npx`, is looked up on the agent's `search_path`.
+fn mcp_server(
+    name: &str,
+    settings: ContextServerSettingsContent,
+    search_path: Option<&OsStr>,
+) -> Option<acp::McpServer> {
     match settings {
         ContextServerSettingsContent::Stdio {
             enabled: true,
             command,
             ..
         } => {
-            if !command.path.is_absolute() {
-                log::warn!("leaving out MCP server `{name}`: its command must be an absolute path");
-                return None;
-            }
+            let path = if command.path.is_absolute() {
+                command.path
+            } else {
+                match which::which_in(&command.path, search_path, paths::home_dir()) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        log::warn!(
+                            "leaving out MCP server `{name}`: couldn't find {:?} on the agent's PATH: {error}",
+                            command.path
+                        );
+                        return None;
+                    }
+                }
+            };
             let mut env = command.env.unwrap_or_default().into_iter().collect::<Vec<_>>();
             env.sort();
             Some(acp::McpServer::Stdio(
-                acp::McpServerStdio::new(name, command.path)
+                acp::McpServerStdio::new(name, path)
                     .args(command.args)
                     .env(
                         env.into_iter()
@@ -1022,6 +1058,17 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let server_binary = std::env::temp_dir().join("remote-mcp-server");
+        let agent_path = tempfile::tempdir().expect("create the agent's PATH folder");
+        let tool = agent_path
+            .path()
+            .join(format!("mcp-tool{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&tool, "").expect("write a tool on the agent's PATH");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+                .expect("make the tool executable");
+        }
         cx.update(|cx| {
             let mut store = SettingsStore::test(cx);
             store
@@ -1039,7 +1086,11 @@ mod tests {
             store
                 .set_server_settings(
                     &serde_json::json!({
-                        "agent_servers": {"shared": {"type": "custom", "command": "remote-agent"}},
+                        "agent_servers": {"shared": {
+                            "type": "custom",
+                            "command": "remote-agent",
+                            "env": {"PATH": agent_path.path()},
+                        }},
                         "context_servers": {
                             "remote-stdio": {
                                 "command": server_binary,
@@ -1051,7 +1102,8 @@ mod tests {
                                 "headers": {"Authorization": "Bearer token"},
                             },
                             "disabled": {"enabled": false, "url": "https://disabled.example.com"},
-                            "relative": {"command": "npx", "args": ["server"]},
+                            "on-path": {"command": "mcp-tool", "args": ["serve"]},
+                            "not-installed": {"command": "not-installed-tool"},
                             "from-extension": {"source": "extension", "settings": {}},
                         },
                     })
@@ -1079,6 +1131,9 @@ mod tests {
         assert_eq!(
             launch.mcp_servers,
             vec![
+                acp::McpServer::Stdio(
+                    acp::McpServerStdio::new("on-path", tool).args(vec!["serve".to_owned()]),
+                ),
                 acp::McpServer::Http(
                     acp::McpServerHttp::new("remote-http", "https://remote.example.com/mcp")
                         .headers(vec![acp::HttpHeader::new("Authorization", "Bearer token")]),
