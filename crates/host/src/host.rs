@@ -506,11 +506,12 @@ impl Host {
                 .into_iter()
                 .map(|(thread_key, state_update)| {
                     let recipients = state.attached_clients(&thread_key);
-                    (thread_key.session_id, state_update, recipients)
+                    (thread_key, state_update, recipients)
                 })
                 .collect::<Vec<_>>()
         };
-        for (session_id, state_update, recipients) in stopped {
+        for (thread_key, state_update, recipients) in stopped {
+            let session_id = &thread_key.session_id;
             for connection in recipients {
                 let update = UntypedMessage {
                     method: SESSION_UPDATE_METHOD.into(),
@@ -526,6 +527,7 @@ impl Host {
                     log::debug!("couldn't send a Thread's status: {error}");
                 }
             }
+            self.pause_message_queue_after_agent_exit(&thread_key);
         }
     }
 

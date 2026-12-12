@@ -414,6 +414,61 @@ fn messages_queued_before_a_usage_limit_go_after_the_continued_turn() {
     });
 }
 
+#[test]
+fn an_agent_exiting_mid_turn_pauses_the_queue_and_nothing_relaunches_it() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        start_turn(&client, &agent, &session_id, "first").await;
+        client
+            .request("session/prompt", prompt_params(&session_id, "queued"))
+            .await
+            .expect("queued");
+        scheduler.run();
+        client.take_notifications();
+
+        let relaunched = FakeAgent::launch(&launcher, &executor).await;
+        drop(agent);
+        scheduler.run();
+        assert_eq!(
+            client.take_notifications(),
+            vec![
+                update_raw(
+                    &session_id,
+                    json!({"sessionUpdate": "state_update", "state": "idle"}),
+                ),
+                thread_status(&session_id, "stopped"),
+                message_queue(&session_id, &[(0, "queued")], true),
+            ]
+        );
+        scheduler.advance_clock(AGENT_IDLE_TIMEOUT * 2);
+        scheduler.run();
+        assert_eq!(
+            launcher.started.lock().len(),
+            1,
+            "the Host doesn't relaunch the agent by itself"
+        );
+
+        client
+            .request(
+                RESUME_MESSAGE_QUEUE_METHOD,
+                json!({"sessionId": session_id}),
+            )
+            .await
+            .expect("resume the queue");
+        let (request, responder) = relaunched.next_request().await;
+        assert_eq!(request.method(), "session/resume");
+        responder.respond(json!({})).expect("resume response");
+        let (request, _responder) = relaunched.next_request().await;
+        assert_eq!(request.params(), &prompt_params(&session_id, "queued"));
+    });
+}
+
 fn prompt_params(session_id: &str, text: &str) -> Value {
     json!({"sessionId": session_id, "prompt": [{"type": "text", "text": text}]})
 }

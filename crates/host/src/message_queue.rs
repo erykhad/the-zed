@@ -553,6 +553,23 @@ impl Host {
         }
     }
 
+    /// Pauses the queue of a Thread whose agent process ended mid-turn. The
+    /// Host doesn't restart a crashed agent, so it must not relaunch one to
+    /// send the next queued message by itself either.
+    pub(crate) fn pause_message_queue_after_agent_exit(&self, thread_key: &ThreadKey) {
+        let mut state = self.state();
+        let state = &mut *state;
+        if !state.knows_thread(thread_key) {
+            return;
+        }
+        let queue = state.message_queues.entry(thread_key.clone()).or_default();
+        queue.turn_in_progress = false;
+        if !queue.paused {
+            queue.paused = true;
+            self.message_queue_changed(state, thread_key);
+        }
+    }
+
     /// Resumes a Thread's paused queue, and sends its next message if the
     /// Thread is idle.
     pub(crate) fn resume_message_queue(&self, thread_key: &ThreadKey) -> Result<(), Error> {
