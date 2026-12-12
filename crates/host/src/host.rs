@@ -332,7 +332,7 @@ impl Host {
                 respond(responder, Ok(json!({})));
             }
             ("session/resume", Some(thread_key)) => {
-                if let Err(responder) = self.resume_from_record(
+                if let Some(responder) = self.resume_from_record(
                     client_id,
                     &thread_key,
                     request.params(),
@@ -391,24 +391,24 @@ impl Host {
         params: &Value,
         responder: Responder,
         connection: &v2::ConnectionTo<Client>,
-    ) -> Result<(), Responder> {
+    ) -> Option<Responder> {
         let mut state = self.state();
         if !state.clients.contains_key(&client_id) {
             respond(responder, Err(Error::internal_error()));
-            return Ok(());
+            return None;
         }
         let Some(thread) = state
             .threads
             .get_mut(thread_key)
             .filter(|thread| thread.location.is_some())
         else {
-            return Err(responder);
+            return Some(responder);
         };
         let cursor = match ReplayCursor::from_resume(params) {
             Ok(cursor) => cursor,
             Err(error) => {
                 respond(responder, Err(error));
-                return Ok(());
+                return None;
             }
         };
         let session_id = &thread_key.session_id;
@@ -450,7 +450,7 @@ impl Host {
         if !thread.attached.contains(&client_id) {
             thread.attached.push(client_id);
         }
-        Ok(())
+        None
     }
 
     fn forward_client_request(
