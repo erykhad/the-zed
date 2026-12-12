@@ -15,8 +15,11 @@ doctest = false
 [dependencies]
 agent-client-protocol.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
+claude_limits.workspace = true
 collections.workspace = true
 futures.workspace = true
+http_client.workspace = true
 log.workspace = true
 parking_lot.workspace = true
 scheduler.workspace = true
@@ -26,3 +29,4 @@ util.workspace = true
 
 [dev-dependencies]
 async-channel.workspace = true
+http_client = { workspace = true, features = ["test-support"] }

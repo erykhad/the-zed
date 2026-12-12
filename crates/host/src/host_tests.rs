@@ -11,6 +11,8 @@ use scheduler::{BackgroundExecutor, Task, TestScheduler};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
+mod usage_limit_tests;
+
 const AGENT_ID: &str = "claude-acp";
 
 #[test]
