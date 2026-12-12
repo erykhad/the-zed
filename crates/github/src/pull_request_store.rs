@@ -2,16 +2,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::client::Client;
+use crate::client::{Client, SearchTicket};
 use crate::persistence::{GitHubDb, Link, StoredFolder, ThreadFolder};
 use crate::pull_request::{
     BranchPullRequest, GitHubRepository, LinkSource, LinkedPullRequest, LinkedThread,
     PullRequest, PullRequestDiscussion, PullRequestKey,
 };
 use crate::{GitHubDependencies, GitHubSettings};
+use acp_thread::{AcpThread, AcpThreadEvent};
 use agent_ui::ThreadId;
 use agent_ui::thread_metadata_store::{ThreadMetadata, ThreadMetadataStore};
 use anyhow::{Context as _, Result, anyhow};
+use chrono::Utc;
 use collections::{HashMap, HashSet};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -19,7 +21,7 @@ use git::{GitHostingProvider as _, GitHostingProviderRegistry};
 use git_hosting_providers::Github;
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, SharedString, Subscription,
-    Task, TaskExt as _, WeakEntity,
+    Task, TaskExt as _, WeakEntity, WindowId,
 };
 use project::Project;
 use project::git_store::{
@@ -29,6 +31,17 @@ use settings::{Settings as _, SettingsStore};
 
 const FOCUS_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const OPEN_PULL_REQUEST_REFRESH_INTERVAL: Duration = Duration::from_secs(2 * 60);
+/// For a branch on GitHub with no open pull request, on a Thread active in
+/// the last `RECENT_THREAD_ACTIVITY`.
+const RECENT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const RECENT_THREAD_ACTIVITY: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+/// Lookups after a detected push, counted from the push, until an open pull
+/// request appears.
+const PUSH_FOLLOW_UPS: [Duration; 3] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(2 * 60),
+];
 
 struct GlobalPullRequestStore(Entity<PullRequestStore>);
 
@@ -72,6 +85,10 @@ pub struct PullRequestStore {
     /// new Thread.
     seen_thread_ids: HashSet<ThreadId>,
     last_focus_refresh: Option<Instant>,
+    /// Windows that are active, once any window reported its activation.
+    /// Until then Zed counts as focused.
+    active_windows: Option<HashSet<WindowId>>,
+    paired_device_connected: bool,
     _db_writer: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -125,7 +142,23 @@ struct BranchLookup {
     /// The links read by the last refresh, found or not.
     checked_links: HashSet<PullRequestKey>,
     refresh: Option<Task<()>>,
-    poll: Option<Task<()>>,
+    /// Whether the running refresh was started by a push.
+    refresh_is_push: bool,
+    timer: Option<Task<()>>,
+    /// The timer fired while timers were paused.
+    timer_due: bool,
+    /// The last state seen with nothing left to push, or `None` when the
+    /// branch hasn't been in such a state yet. Unknown (`None`) until the
+    /// branch tip is known.
+    pushed: Option<Option<PushedState>>,
+    follow_ups: Option<Task<()>>,
+}
+
+/// A branch's upstream ref and tip, when it has nothing left to push.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PushedState {
+    upstream_ref: SharedString,
+    tip: SharedString,
 }
 
 #[derive(Default)]
@@ -134,7 +167,8 @@ struct LinkLookup {
     /// Read only while a view shows the pull request.
     discussion: Option<PullRequestDiscussion>,
     refresh: Option<Task<()>>,
-    poll: Option<Task<()>>,
+    timer: Option<Task<()>>,
+    timer_due: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,10 +195,27 @@ enum LinkCheck {
 struct LocalBranch {
     name: SharedString,
     upstream_ref: Option<SharedString>,
+    /// Commits not on the upstream, when the upstream is tracked.
+    ahead: Option<u32>,
     tip: Option<SharedString>,
     remote_default_branch: Option<SharedString>,
     origin_url: Option<String>,
     upstream_url: Option<String>,
+}
+
+impl LocalBranch {
+    /// `None` while the tip is unknown, else the pushed state, if the
+    /// branch has an upstream and nothing left to push.
+    fn pushed_state(&self) -> Option<Option<PushedState>> {
+        let tip = self.tip.clone()?;
+        Some(match (&self.upstream_ref, self.ahead) {
+            (Some(upstream_ref), Some(0)) => Some(PushedState {
+                upstream_ref: upstream_ref.clone(),
+                tip,
+            }),
+            _ => None,
+        })
+    }
 }
 
 /// Remote URLs by remote name, read once and reused until the synced
@@ -188,7 +239,8 @@ enum RefreshReason {
     BranchChanged,
     /// Focus, the periodic timer or a new link. Skipped while a lookup runs.
     Requested,
-    /// A push from Zed. Replaces a running lookup, which may predate the push.
+    /// A push from Zed, or one detected in the branch state. Replaces a
+    /// running lookup, which may predate the push.
     Pushed,
     /// A token was saved or deleted. Replaces a running lookup, which may use the old token.
     TokenChanged,
@@ -242,6 +294,40 @@ impl PullRequestStore {
                 let project = cx.entity().downgrade();
                 store
                     .update(cx, |store, cx| store.track_git_store(project, git_store, cx))
+                    .ok();
+            }
+        })
+        .detach();
+        cx.observe_new::<AcpThread>({
+            let store = store.downgrade();
+            move |thread, _, cx| {
+                if thread.parent_session_id().is_some() {
+                    return;
+                }
+                let thread = cx.entity();
+                let store = store.clone();
+                cx.defer(move |cx| {
+                    store
+                        .update(cx, |_, cx| {
+                            cx.subscribe(&thread, |this, thread, event, cx| {
+                                if let AcpThreadEvent::Stopped { .. } = event {
+                                    this.turn_ended(&thread, cx);
+                                }
+                            })
+                            .detach();
+                        })
+                        .ok();
+                });
+            }
+        })
+        .detach();
+        cx.on_window_closed({
+            let store = store.downgrade();
+            move |cx, window_id| {
+                store
+                    .update(cx, |store, cx| {
+                        store.window_activation_changed(window_id, false, cx)
+                    })
                     .ok();
             }
         })
@@ -304,6 +390,8 @@ impl PullRequestStore {
             threads: HashMap::default(),
             seen_thread_ids: HashSet::default(),
             last_focus_refresh: None,
+            active_windows: None,
+            paired_device_connected: false,
             _db_writer: db_writer,
             _subscriptions: subscriptions,
         }
@@ -644,6 +732,86 @@ impl PullRequestStore {
         self.refresh_all(RefreshReason::Requested, cx);
     }
 
+    /// Call when a Zed window becomes active or inactive. Timers pause while
+    /// no Zed window is active and no Paired Device is connected.
+    pub fn window_activation_changed(
+        &mut self,
+        window: WindowId,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let was_paused = self.timers_paused();
+        let active_windows = self.active_windows.get_or_insert_default();
+        if active {
+            active_windows.insert(window);
+        } else {
+            active_windows.remove(&window);
+        }
+        if active {
+            self.window_activated(cx);
+        }
+        if was_paused && !self.timers_paused() {
+            self.run_due_timers(cx);
+        }
+    }
+
+    /// Call when a Paired Device connects, or the last one disconnects.
+    /// Timers keep running while one is connected, even with Zed unfocused.
+    pub fn set_paired_device_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+        let was_paused = self.timers_paused();
+        self.paired_device_connected = connected;
+        if was_paused && !self.timers_paused() {
+            self.run_due_timers(cx);
+        }
+    }
+
+    fn timers_paused(&self) -> bool {
+        !self.paired_device_connected
+            && self
+                .active_windows
+                .as_ref()
+                .is_some_and(|active_windows| active_windows.is_empty())
+    }
+
+    fn run_due_timers(&mut self, cx: &mut Context<Self>) {
+        let branch_keys = self
+            .branch_lookups
+            .iter_mut()
+            .filter_map(|(key, lookup)| std::mem::take(&mut lookup.timer_due).then(|| key.clone()))
+            .collect::<Vec<_>>();
+        for key in branch_keys {
+            self.start_refresh(key, RefreshReason::Requested, cx);
+        }
+        let link_keys = self
+            .link_lookups
+            .iter_mut()
+            .filter_map(|(key, lookup)| std::mem::take(&mut lookup.timer_due).then(|| key.clone()))
+            .collect::<Vec<_>>();
+        for key in link_keys {
+            self.start_link_refresh(key, RefreshReason::Requested, cx);
+        }
+    }
+
+    fn branch_timer_fired(&mut self, key: LookupKey, cx: &mut Context<Self>) {
+        if self.timers_paused() {
+            if let Some(lookup) = self.branch_lookups.get_mut(&key) {
+                lookup.timer_due = true;
+            }
+        } else {
+            self.start_refresh(key, RefreshReason::Requested, cx);
+        }
+    }
+
+    fn link_timer_fired(&mut self, key: PullRequestKey, cx: &mut Context<Self>) {
+        if self.timers_paused() {
+            if let Some(lookup) = self.link_lookups.get_mut(&key) {
+                lookup.timer_due = true;
+            }
+        } else {
+            self.start_link_refresh(key, RefreshReason::Requested, cx);
+        }
+    }
+
     /// Call after Zed pushed the repository's branch, so a pull request
     /// created for it shows up right away.
     pub fn repository_pushed(&mut self, repository: &Entity<Repository>, cx: &mut Context<Self>) {
@@ -658,7 +826,101 @@ impl PullRequestStore {
             repository_id: repository.entity_id(),
             branch,
         };
-        self.start_refresh(key, RefreshReason::Pushed, cx);
+        // The push usually shows in the branch state first, which already
+        // started a lookup after the push.
+        if self
+            .branch_lookups
+            .get(&key)
+            .is_some_and(|lookup| lookup.refresh.is_some() && lookup.refresh_is_push)
+        {
+            return;
+        }
+        self.push_detected(key, cx);
+    }
+
+    /// Looks the branch up right away and again after each of
+    /// `PUSH_FOLLOW_UPS`, until an open pull request appears.
+    fn push_detected(&mut self, key: LookupKey, cx: &mut Context<Self>) {
+        self.start_refresh(key.clone(), RefreshReason::Pushed, cx);
+        let Some(lookup) = self.branch_lookups.get_mut(&key) else {
+            return;
+        };
+        lookup.follow_ups = Some(cx.spawn(async move |this, cx| {
+            let mut waited = Duration::ZERO;
+            for follow_up in PUSH_FOLLOW_UPS {
+                cx.background_executor().timer(follow_up - waited).await;
+                waited = follow_up;
+                if this
+                    .update(cx, |this, cx| {
+                        this.start_refresh(key.clone(), RefreshReason::Requested, cx)
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Looks up the Thread's branches that have nothing left to push, as the
+    /// agent may have pushed or opened a pull request during its turn.
+    fn turn_ended(&mut self, thread: &Entity<AcpThread>, cx: &mut Context<Self>) {
+        let Some(thread_metadata) = ThreadMetadataStore::try_global(cx) else {
+            return;
+        };
+        let thread = thread.read(cx);
+        let agent_id = thread.connection().agent_id();
+        let Some(thread_id) = thread_metadata
+            .read(cx)
+            .entries()
+            .find(|metadata| {
+                metadata.session_id.as_ref() == Some(thread.session_id())
+                    && metadata.agent_id == agent_id
+            })
+            .map(|metadata| metadata.thread_id)
+        else {
+            return;
+        };
+        let Some(tracked) = self.threads.get(&thread_id) else {
+            return;
+        };
+        if tracked.metadata.archived {
+            return;
+        }
+        let keys = tracked
+            .folders
+            .iter()
+            .filter_map(|folder| match self.folder_lookup(&tracked.metadata, folder, cx) {
+                FolderLookup::Branch(key) => Some(key),
+                FolderLookup::Link(_) | FolderLookup::None => None,
+            })
+            .filter(|key| {
+                self.branch_lookups
+                    .get(key)
+                    .is_some_and(|lookup| matches!(lookup.branch.pushed_state(), Some(Some(_))))
+            })
+            .collect::<Vec<_>>();
+        for key in keys {
+            self.start_refresh(key, RefreshReason::Requested, cx);
+        }
+    }
+
+    /// Whether an unarchived Thread on the branch was active recently.
+    fn has_recent_thread(&self, key: &LookupKey, cx: &App) -> bool {
+        let since = Utc::now() - RECENT_THREAD_ACTIVITY;
+        self.threads.values().any(|thread| {
+            !thread.metadata.archived
+                && thread.metadata.updated_at.max(
+                    thread
+                        .metadata
+                        .interacted_at
+                        .unwrap_or(thread.metadata.updated_at),
+                ) >= since
+                && thread.folders.iter().any(|folder| {
+                    self.folder_lookup(&thread.metadata, folder, cx)
+                        == FolderLookup::Branch(key.clone())
+                })
+        })
     }
 
     fn refresh_all(&mut self, reason: RefreshReason, cx: &mut Context<Self>) {
@@ -753,11 +1015,14 @@ impl PullRequestStore {
         for lookup in self.branch_lookups.values_mut() {
             lookup.target = None;
             lookup.refresh = None;
-            lookup.poll = None;
+            lookup.timer = None;
+            lookup.timer_due = false;
+            lookup.follow_ups = None;
         }
         for lookup in self.link_lookups.values_mut() {
             lookup.refresh = None;
-            lookup.poll = None;
+            lookup.timer = None;
+            lookup.timer_due = false;
         }
         self.refresh_all(RefreshReason::BranchChanged, cx);
         cx.notify();
@@ -893,6 +1158,8 @@ impl PullRequestStore {
             };
             match self.branch_lookups.get_mut(&key) {
                 None => {
+                    // The first state seen is recorded without counting as a push.
+                    let pushed = branch.pushed_state();
                     self.branch_lookups.insert(
                         key.clone(),
                         BranchLookup {
@@ -906,15 +1173,34 @@ impl PullRequestStore {
                             links: HashMap::default(),
                             checked_links: HashSet::default(),
                             refresh: None,
-                            poll: None,
+                            refresh_is_push: false,
+                            timer: None,
+                            timer_due: false,
+                            pushed,
+                            follow_ups: None,
                         },
                     );
                     changed = true;
                     self.start_refresh(key, RefreshReason::BranchChanged, cx);
                 }
                 Some(lookup) if lookup.branch != branch => {
+                    let mut pushed = false;
+                    match (lookup.pushed.clone(), branch.pushed_state()) {
+                        (_, None) => {}
+                        (None, Some(state)) => lookup.pushed = Some(state),
+                        (Some(previous), Some(Some(state))) => {
+                            pushed = previous.as_ref() != Some(&state);
+                            lookup.pushed = Some(Some(state));
+                        }
+                        // Commits not pushed yet keep the last pushed state.
+                        (Some(_), Some(None)) => {}
+                    }
                     lookup.branch = branch;
-                    self.start_refresh(key, RefreshReason::BranchChanged, cx);
+                    if pushed && self.enabled {
+                        self.push_detected(key, cx);
+                    } else {
+                        self.start_refresh(key, RefreshReason::BranchChanged, cx);
+                    }
                 }
                 Some(lookup) => {
                     let has_unread_link = wanted_link_keys.get(&key).is_some_and(|links| {
@@ -1218,6 +1504,7 @@ impl PullRequestStore {
         }
         if changed {
             self.sync_lookups(cx);
+            self.start_missing_timers(cx);
             cx.notify();
         }
     }
@@ -1253,15 +1540,19 @@ impl PullRequestStore {
         if reason == RefreshReason::Requested && lookup.refresh.is_some() {
             return;
         }
+        // Taken now, so lookups started together search together.
+        let ticket = self.client.search_ticket();
+        lookup.refresh_is_push = reason == RefreshReason::Pushed;
         lookup.refresh = Some(cx.spawn({
             let key = key.clone();
             async move |this, cx| {
-                Self::refresh(this.clone(), key.clone(), reason, cx)
+                Self::refresh(this.clone(), key.clone(), reason, ticket, cx)
                     .await
                     .log_err();
                 this.update(cx, |this, _| {
                     if let Some(lookup) = this.branch_lookups.get_mut(&key) {
                         lookup.refresh = None;
+                        lookup.refresh_is_push = false;
                     }
                 })
                 .ok();
@@ -1273,6 +1564,7 @@ impl PullRequestStore {
         this: WeakEntity<Self>,
         key: LookupKey,
         reason: RefreshReason,
+        ticket: SearchTicket,
         cx: &mut AsyncApp,
     ) -> Result<()> {
         let Some(input) = this.read_with(cx, |this, cx| {
@@ -1397,7 +1689,7 @@ impl PullRequestStore {
             );
         };
 
-        let status = match find_branch_pull_request(&client, &target, &token).await {
+        let status = match find_branch_pull_request(&client, ticket, &target, &token).await {
             Ok(Some(pull_request)) => BranchPullRequest::PullRequest(pull_request),
             Ok(None) => BranchPullRequest::NoPullRequest,
             Err(error) => {
@@ -1519,18 +1811,9 @@ impl PullRequestStore {
                 .into_iter()
                 .chain(links.values())
                 .any(|pull_request| pull_request.state.is_open());
-            lookup.poll = is_open.then(|| {
-                let key = key.clone();
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(OPEN_PULL_REQUEST_REFRESH_INTERVAL)
-                        .await;
-                    this.update(cx, |this, cx| {
-                        this.start_refresh(key, RefreshReason::Requested, cx)
-                    })
-                    .ok();
-                })
-            });
+            if is_open {
+                lookup.follow_ups = None;
+            }
             lookup.target = target;
             lookup.checked_links.extend(links.keys().cloned());
             let mut changed =
@@ -1549,10 +1832,70 @@ impl PullRequestStore {
             for write in writes {
                 this.db_writes.unbounded_send(write).log_err();
             }
+            let interval = this.timer_interval(&key, cx);
+            this.start_branch_timer(key, interval, cx);
             if changed {
                 cx.notify();
             }
         })
+    }
+
+    /// How long until the branch is looked up again, without a trigger.
+    fn timer_interval(&self, key: &LookupKey, cx: &App) -> Option<Duration> {
+        let lookup = self.branch_lookups.get(key)?;
+        let is_open = lookup
+            .status
+            .pull_request()
+            .into_iter()
+            .chain(lookup.links.values())
+            .any(|pull_request| pull_request.state.is_open());
+        if is_open {
+            return Some(OPEN_PULL_REQUEST_REFRESH_INTERVAL);
+        }
+        let on_github = lookup.target.is_some() && lookup.branch.upstream_ref.is_some();
+        let no_open_pull_request = matches!(
+            lookup.status,
+            BranchPullRequest::NoPullRequest | BranchPullRequest::PullRequest(_)
+        );
+        (on_github && no_open_pull_request && self.has_recent_thread(key, cx))
+            .then_some(RECENT_BRANCH_REFRESH_INTERVAL)
+    }
+
+    fn start_branch_timer(
+        &mut self,
+        key: LookupKey,
+        interval: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lookup) = self.branch_lookups.get_mut(&key) else {
+            return;
+        };
+        lookup.timer_due = false;
+        lookup.timer = interval.map(|interval| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(interval).await;
+                this.update(cx, |this, cx| this.branch_timer_fired(key, cx))
+                    .ok();
+            })
+        });
+    }
+
+    /// Starts the timers of idle branches that a Thread change made due for
+    /// one, such as a new Thread on a branch that has no pull request yet.
+    fn start_missing_timers(&mut self, cx: &mut Context<Self>) {
+        let keys = self
+            .branch_lookups
+            .iter()
+            .filter(|(_, lookup)| {
+                lookup.timer.is_none() && lookup.refresh.is_none() && !lookup.timer_due
+            })
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in keys {
+            if let Some(interval) = self.timer_interval(&key, cx) {
+                self.start_branch_timer(key, Some(interval), cx);
+            }
+        }
     }
 
     fn start_link_refresh(
@@ -1605,16 +1948,15 @@ impl PullRequestStore {
                         let is_open = pull_request
                             .as_ref()
                             .is_some_and(|pull_request| pull_request.state.is_open());
-                        lookup.poll = is_open.then(|| {
+                        lookup.timer_due = false;
+                        lookup.timer = is_open.then(|| {
                             let key = key.clone();
                             cx.spawn(async move |this, cx| {
                                 cx.background_executor()
                                     .timer(OPEN_PULL_REQUEST_REFRESH_INTERVAL)
                                     .await;
-                                this.update(cx, |this, cx| {
-                                    this.start_link_refresh(key, RefreshReason::Requested, cx)
-                                })
-                                .ok();
+                                this.update(cx, |this, cx| this.link_timer_fired(key, cx))
+                                    .ok();
                             })
                         });
                         if pull_request.is_none() && lookup.discussion.take().is_some() {
@@ -1722,6 +2064,10 @@ fn branch_state(snapshot: &RepositorySnapshot, name: &SharedString) -> LocalBran
         upstream_ref: entry
             .and_then(|branch| branch.upstream.as_ref())
             .map(|upstream| upstream.ref_name.clone()),
+        ahead: entry
+            .and_then(|branch| branch.upstream.as_ref())
+            .and_then(|upstream| upstream.tracking.status())
+            .map(|status| status.ahead),
         tip: entry
             .and_then(|branch| branch.most_recent_commit.as_ref())
             .map(|commit| commit.sha.clone()),
@@ -1731,14 +2077,27 @@ fn branch_state(snapshot: &RepositorySnapshot, name: &SharedString) -> LocalBran
     }
 }
 
+/// The checked-out branch. Its upstream comes from its entry in the branch
+/// list, else from the checked-out branch summary, which is all older remote
+/// servers send.
 fn local_branch(snapshot: &RepositorySnapshot) -> Option<LocalBranch> {
-    let branch = snapshot.branch.as_ref()?;
+    let checked_out = snapshot.branch.as_ref()?;
+    let branch = snapshot
+        .branch_list
+        .iter()
+        .find(|branch| !branch.is_remote() && branch.name() == checked_out.name())
+        .unwrap_or(checked_out);
     Some(LocalBranch {
-        name: SharedString::from(branch.name().to_string()),
+        name: SharedString::from(checked_out.name().to_string()),
         upstream_ref: branch
             .upstream
             .as_ref()
             .map(|upstream| upstream.ref_name.clone()),
+        ahead: branch
+            .upstream
+            .as_ref()
+            .and_then(|upstream| upstream.tracking.status())
+            .map(|status| status.ahead),
         tip: snapshot
             .head_commit
             .as_ref()
@@ -1919,11 +2278,12 @@ fn github_repository(
 /// the branch tip.
 async fn find_branch_pull_request(
     client: &Client,
+    ticket: SearchTicket,
     target: &LookupTarget,
     token: &str,
 ) -> Result<Option<PullRequest>> {
-    let search = client
-        .search_branch(&target.repository, &target.head, token)
+    let search = ticket
+        .search(&target.repository, &target.head, token)
         .await?;
     if search
         .default_branch

@@ -25,7 +25,7 @@ use crate::{
 const PROJECT: &str = path!("/project");
 const OTHER: &str = path!("/other");
 
-fn init_thread_test(cx: &mut TestAppContext) -> FakeGitHubDependencies {
+pub(crate) fn init_thread_test(cx: &mut TestAppContext) -> FakeGitHubDependencies {
     let fakes = init_test(cx);
     fakes.env.set("GH_TOKEN", "env-token");
     cx.update(ThreadMetadataStore::init_global);
@@ -34,7 +34,7 @@ fn init_thread_test(cx: &mut TestAppContext) -> FakeGitHubDependencies {
 }
 
 /// Hours after the start of 2026, in UTC.
-fn time(hours: i64) -> DateTime<Utc> {
+pub(crate) fn time(hours: i64) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
         .unwrap()
         .with_timezone(&Utc)
@@ -92,7 +92,7 @@ fn detach_head(fs: &Arc<FakeFs>, root: &str) {
     .unwrap();
 }
 
-async fn open_project(fs: &Arc<FakeFs>, roots: &[&str], cx: &mut TestAppContext) -> Entity<Project> {
+pub(crate) async fn open_project(fs: &Arc<FakeFs>, roots: &[&str], cx: &mut TestAppContext) -> Entity<Project> {
     let project = Project::test(
         fs.clone(),
         roots.iter().map(|root| Path::new(*root)),
@@ -120,7 +120,7 @@ fn pull_request_key(name: &str, number: u64) -> PullRequestKey {
 }
 
 /// Creates a Thread in `folders`, as starting a Thread in the agent panel does.
-fn create_thread(folders: &[&str], created_at: DateTime<Utc>, cx: &mut TestAppContext) -> ThreadId {
+pub(crate) fn create_thread(folders: &[&str], created_at: DateTime<Utc>, cx: &mut TestAppContext) -> ThreadId {
     let thread_id = ThreadId::new();
     let metadata = ThreadMetadata {
         thread_id,
@@ -195,7 +195,7 @@ fn describe(linked: &LinkedPullRequest) -> String {
     description
 }
 
-fn linked(
+pub(crate) fn linked(
     store: &Entity<PullRequestStore>,
     thread_id: ThreadId,
     cx: &mut TestAppContext,

@@ -21,6 +21,7 @@ test-support = [
 ]
 
 [dependencies]
+acp_thread.workspace = true
 agent_ui.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
@@ -43,6 +44,8 @@ zed_actions.workspace = true
 zed_credentials_provider.workspace = true
 
 [dev-dependencies]
+acp_thread = { workspace = true, features = ["test-support"] }
+agent-client-protocol.workspace = true
 agent_ui = { workspace = true, features = ["test-support"] }
 credentials_provider = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
