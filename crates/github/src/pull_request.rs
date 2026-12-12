@@ -577,6 +577,8 @@ pub struct WatchStatus {
     pub stop_reason: Option<WatchStopReason>,
     /// A message is waiting for the Thread to be idle or loaded.
     pub queued: bool,
+    /// Newly failed checks wake the agent too.
+    pub wakes_on_failed_checks: bool,
 }
 
 /// What turning on a Watch did.

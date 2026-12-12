@@ -18,7 +18,7 @@ use crate::linked_pull_request_tests::{
 };
 use crate::pull_request_store_tests::{add_github_repository, start_store};
 use crate::test_support::{
-    FakeComment, FakeGitHubDependencies, FakePullRequest, FakeReviewConversation,
+    FakeCheck, FakeComment, FakeGitHubDependencies, FakePullRequest, FakeReviewConversation,
 };
 use crate::{
     NewComment, PullRequestKey, PullRequestStore, WatchStopReason, WatchedConversation,
@@ -828,4 +828,246 @@ fn test_watch_message_text() {
              back here instead."
         )
     );
+}
+
+const CHECKS_LINE: &str =
+    "Sent automatically by the Watch for octo/app#12: checks failed on the commit `app-tip`.";
+
+fn set_checks(fakes: &FakeGitHubDependencies, head_sha: &str, checks: &[(&str, &'static str)]) {
+    let head_sha = head_sha.to_string();
+    let checks = checks
+        .iter()
+        .map(|(context, state)| {
+            FakeCheck::status(
+                context,
+                state,
+                &format!("https://ci.example.com/{context}/{head_sha}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    fakes
+        .github
+        .update_pull_request("github.com", "octo", "app", 12, |pull_request| {
+            pull_request.head_sha = head_sha;
+            pull_request.check_contexts = checks;
+        });
+}
+
+async fn wake_on_failed_checks(
+    store: &Entity<PullRequestStore>,
+    wake: bool,
+    cx: &mut TestAppContext,
+) {
+    let task = store.update(cx, |store, cx| {
+        store.set_wake_on_failed_checks(&key(), wake, cx)
+    });
+    cx.run_until_parked();
+    task.await.expect("the option should change");
+}
+
+fn wakes_on_failed_checks(store: &Entity<PullRequestStore>, cx: &mut TestAppContext) -> bool {
+    store.read_with(cx, |store, _| {
+        store
+            .watch_status(&key())
+            .is_some_and(|watch| watch.wakes_on_failed_checks)
+    })
+}
+
+#[gpui::test]
+async fn test_new_failed_check_wakes_the_agent_once(cx: &mut TestAppContext) {
+    let Setup {
+        fakes,
+        store,
+        agent,
+        project: _project,
+        ..
+    } = setup(cx).await;
+    set_checks(
+        &fakes,
+        "app-tip",
+        &[("ci/lint", "FAILURE"), ("ci/build", "PENDING")],
+    );
+    watch(&store, agent.thread_id, cx).await;
+    // Off by default.
+    assert!(!wakes_on_failed_checks(&store, cx));
+    poll(cx);
+    assert_eq!(agent.messages(cx), Vec::<String>::new());
+
+    // What failed when the option turned on counts as reported.
+    wake_on_failed_checks(&store, true, cx).await;
+    assert!(wakes_on_failed_checks(&store, cx));
+    poll(cx);
+    assert_eq!(agent.messages(cx), Vec::<String>::new());
+
+    set_checks(
+        &fakes,
+        "app-tip",
+        &[("ci/lint", "FAILURE"), ("ci/build", "FAILURE")],
+    );
+    poll(cx);
+    let messages = agent.messages(cx);
+    assert_eq!(agent.first_lines(cx), vec![CHECKS_LINE]);
+    assert!(messages[0].contains(
+        "These checks failed on the pull request octo/app#12 for the branch `feature`:\n\n\
+         - `ci/build`: https://ci.example.com/ci/build/app-tip (not a GitHub Actions job"
+    ));
+    // Only the newly failed check is reported.
+    assert!(!messages[0].contains("ci/lint"));
+    agent.end_turn(cx);
+
+    // A re-run that fails again on the same head is not new.
+    set_checks(
+        &fakes,
+        "app-tip",
+        &[("ci/lint", "FAILURE"), ("ci/build", "PENDING")],
+    );
+    poll(cx);
+    set_checks(
+        &fakes,
+        "app-tip",
+        &[("ci/lint", "FAILURE"), ("ci/build", "FAILURE")],
+    );
+    poll(cx);
+    assert_eq!(agent.messages(cx).len(), 1);
+
+    // Turned off, nothing wakes it.
+    wake_on_failed_checks(&store, false, cx).await;
+    set_checks(&fakes, "app-tip", &[("ci/test", "FAILURE")]);
+    poll(cx);
+    assert_eq!(agent.messages(cx).len(), 1);
+}
+
+#[gpui::test]
+async fn test_new_head_commit_reports_the_same_failure_again(cx: &mut TestAppContext) {
+    let Setup {
+        fakes,
+        store,
+        agent,
+        project: _project,
+        ..
+    } = setup(cx).await;
+    watch(&store, agent.thread_id, cx).await;
+    wake_on_failed_checks(&store, true, cx).await;
+    set_checks(&fakes, "app-tip", &[("ci/lint", "FAILURE")]);
+    poll(cx);
+    agent.end_turn(cx);
+
+    // Pending on the new head reports nothing yet.
+    set_checks(&fakes, "app-tip-2", &[("ci/lint", "PENDING")]);
+    poll(cx);
+    assert_eq!(agent.messages(cx).len(), 1);
+    set_checks(&fakes, "app-tip-2", &[("ci/lint", "FAILURE")]);
+    poll(cx);
+    agent.end_turn(cx);
+    assert_eq!(
+        agent.first_lines(cx),
+        vec![
+            CHECKS_LINE.to_string(),
+            CHECKS_LINE.replace("`app-tip`", "`app-tip-2`"),
+        ]
+    );
+    let messages = agent.messages(cx);
+    assert!(messages[1].contains("https://ci.example.com/ci/lint/app-tip-2"));
+    poll(cx);
+    assert_eq!(agent.messages(cx).len(), 2);
+}
+
+#[gpui::test]
+async fn test_new_comments_and_failed_checks_go_out_as_one_message(cx: &mut TestAppContext) {
+    let Setup {
+        fakes,
+        store,
+        agent,
+        project: _project,
+        ..
+    } = setup(cx).await;
+    watch(&store, agent.thread_id, cx).await;
+    wake_on_failed_checks(&store, true, cx).await;
+    add_comment(
+        &fakes,
+        0,
+        comment("c2", "bob", "Also here", "2026-01-01T11:00:00Z"),
+    );
+    set_checks(&fakes, "app-tip", &[("ci/lint", "FAILURE")]);
+    poll(cx);
+    let messages = agent.messages(cx);
+    assert_eq!(agent.first_lines(cx), vec![WATCH_LINE]);
+    assert!(messages[0].contains("bob wrote (new):\n\n```text\nAlso here"));
+    assert!(messages[0].contains(&format!("\n\n{CHECKS_LINE}\n\n")));
+    agent.end_turn(cx);
+    assert_eq!(
+        store.read_with(cx, |store, _| store.watch_wakes(agent.thread_id)),
+        1
+    );
+    poll(cx);
+    assert_eq!(agent.messages(cx).len(), 1);
+}
+
+#[gpui::test]
+async fn test_failed_checks_dedupe_survives_restart_and_shares_the_wake_limit(
+    cx: &mut TestAppContext,
+) {
+    let Setup {
+        fakes,
+        store,
+        project,
+        agent,
+        ..
+    } = setup(cx).await;
+    watch(&store, agent.thread_id, cx).await;
+    wake_on_failed_checks(&store, true, cx).await;
+    for index in 0..8 {
+        add_comment(
+            &fakes,
+            0,
+            comment(
+                &format!("a{index}"),
+                "bob",
+                "More",
+                &format!("2026-01-01T11:0{index}:00Z"),
+            ),
+        );
+        poll(cx);
+        agent.end_turn(cx);
+    }
+    set_checks(&fakes, "app-tip", &[("ci/lint", "FAILURE")]);
+    poll(cx);
+    agent.end_turn(cx);
+    assert_eq!(agent.messages(cx).len(), 9);
+    assert_eq!(
+        store.read_with(cx, |store, _| store.watch_wakes(agent.thread_id)),
+        9
+    );
+
+    cx.run_until_parked();
+    drop(store);
+    drop(project);
+    drop(agent.thread);
+    let store = start_store(&fakes, cx);
+    let fs = FakeFs::new(cx.executor());
+    add_repository(&fs, PROJECT, "app", "feature", "app-tip").await;
+    let project = open_project(&fs, &[PROJECT], cx).await;
+    let agent = start_thread(&project, "Fix the login form", Some(agent.thread_id), cx).await;
+    assert!(wakes_on_failed_checks(&store, cx));
+    // The failure reported before the restart isn't reported again.
+    poll(cx);
+    assert_eq!(agent.messages(cx), Vec::<String>::new());
+
+    // A check that wasn't failing before is the tenth wake.
+    set_checks(
+        &fakes,
+        "app-tip",
+        &[("ci/lint", "FAILURE"), ("ci/test", "FAILURE")],
+    );
+    poll(cx);
+    agent.end_turn(cx);
+    assert_eq!(agent.first_lines(cx), vec![CHECKS_LINE]);
+    assert!(!agent.messages(cx)[0].contains("ci/lint"));
+    assert_eq!(
+        stop_reason(&store, cx),
+        Some(Some(WatchStopReason::WakeLimit))
+    );
+    set_checks(&fakes, "app-tip-2", &[("ci/lint", "FAILURE")]);
+    poll(cx);
+    assert_eq!(agent.messages(cx).len(), 1);
 }

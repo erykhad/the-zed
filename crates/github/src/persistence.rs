@@ -80,6 +80,11 @@ impl Domain for GitHubDb {
                 count INTEGER NOT NULL
             ) STRICT;
         ),
+        sql!(
+            ALTER TABLE github_watches ADD COLUMN wake_on_failed_checks INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE github_watches ADD COLUMN reported_checks_head TEXT;
+            ALTER TABLE github_watches ADD COLUMN reported_failed_checks TEXT;
+        ),
     ];
 }
 
@@ -202,6 +207,33 @@ pub(crate) struct WatchRecord {
     pub seen_comment_ids: Vec<SharedString>,
     /// Why it stopped. A stopped Watch is kept so its Thread can show why.
     pub stop_reason: Option<WatchStopReason>,
+    /// Also wakes the agent when checks fail.
+    pub wake_on_failed_checks: bool,
+    /// The failed checks already reported, with their head commit.
+    pub reported_checks: Option<ReportedChecks>,
+}
+
+/// The names of the failed checks already reported on one head commit.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReportedChecks {
+    pub head_sha: SharedString,
+    pub failed: Vec<SharedString>,
+}
+
+fn json_strings(json: &str) -> Result<Vec<SharedString>> {
+    Ok(serde_json::from_str::<Vec<String>>(json)?
+        .into_iter()
+        .map(SharedString::from)
+        .collect())
+}
+
+fn strings_json(strings: &[SharedString]) -> Result<String> {
+    Ok(serde_json::to_string(
+        &strings
+            .iter()
+            .map(|string| string.as_ref())
+            .collect::<Vec<&str>>(),
+    )?)
 }
 
 fn parse_time(time: &str) -> Result<DateTime<Utc>> {
@@ -221,6 +253,17 @@ impl Column for WatchRecord {
         let (seen_comment_ids, next_index): (String, i32) = Column::column(statement, next_index)?;
         let (stop_reason, next_index): (Option<String>, i32) =
             Column::column(statement, next_index)?;
+        let (wake_on_failed_checks, next_index): (bool, i32) =
+            Column::column(statement, next_index)?;
+        let (reported_checks_head, next_index): (Option<String>, i32) =
+            Column::column(statement, next_index)?;
+        let (reported_failed_checks, next_index): (Option<String>, i32) =
+            Column::column(statement, next_index)?;
+        let reported_failed_checks = reported_failed_checks
+            .as_deref()
+            .map(json_strings)
+            .transpose()?
+            .unwrap_or_default();
         Ok((
             WatchRecord {
                 key: PullRequestKey {
@@ -230,10 +273,7 @@ impl Column for WatchRecord {
                 thread_id,
                 started_at: parse_time(&started_at)?,
                 seen_through: seen_through.as_deref().map(parse_time).transpose()?,
-                seen_comment_ids: serde_json::from_str::<Vec<String>>(&seen_comment_ids)?
-                    .into_iter()
-                    .map(SharedString::from)
-                    .collect(),
+                seen_comment_ids: json_strings(&seen_comment_ids)?,
                 stop_reason: stop_reason
                     .as_deref()
                     .map(|reason| {
@@ -241,6 +281,11 @@ impl Column for WatchRecord {
                             .ok_or_else(|| anyhow!("unknown Watch stop reason {reason:?}"))
                     })
                     .transpose()?,
+                wake_on_failed_checks,
+                reported_checks: reported_checks_head.map(|head_sha| ReportedChecks {
+                    head_sha: head_sha.into(),
+                    failed: reported_failed_checks,
+                }),
             },
             next_index,
         ))
@@ -251,7 +296,8 @@ impl GitHubDb {
     pub fn list_watches(&self) -> Result<Vec<WatchRecord>> {
         self.select::<WatchRecord>(
             "SELECT host, owner, name, number, thread_id, started_at, seen_through, \
-             seen_comment_ids, stop_reason FROM github_watches",
+             seen_comment_ids, stop_reason, wake_on_failed_checks, reported_checks_head, \
+             reported_failed_checks FROM github_watches",
         )?()
     }
 
@@ -263,21 +309,26 @@ impl GitHubDb {
         let number = i64::try_from(record.key.number)?;
         let started_at = record.started_at.to_rfc3339();
         let seen_through = record.seen_through.map(|time| time.to_rfc3339());
-        let seen_comment_ids = serde_json::to_string(
-            &record
-                .seen_comment_ids
-                .iter()
-                .map(|id| id.as_ref())
-                .collect::<Vec<&str>>(),
-        )?;
+        let seen_comment_ids = strings_json(&record.seen_comment_ids)?;
         let stop_reason = record.stop_reason.map(|reason| reason.name().to_string());
+        let wake_on_failed_checks = record.wake_on_failed_checks;
+        let reported_checks_head = record
+            .reported_checks
+            .as_ref()
+            .map(|reported| reported.head_sha.to_string());
+        let reported_failed_checks = record
+            .reported_checks
+            .as_ref()
+            .map(|reported| strings_json(&reported.failed))
+            .transpose()?;
         let thread_id = record.thread_id;
         self.write(move |connection| {
             let mut statement = Statement::prepare(
                 connection,
                 "INSERT OR REPLACE INTO github_watches(host, owner, name, number, thread_id, \
-                 started_at, seen_through, seen_comment_ids, stop_reason) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 started_at, seen_through, seen_comment_ids, stop_reason, wake_on_failed_checks, \
+                 reported_checks_head, reported_failed_checks) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             let mut index = statement.bind(&host, 1)?;
             index = statement.bind(&owner, index)?;
@@ -287,7 +338,10 @@ impl GitHubDb {
             index = statement.bind(&started_at, index)?;
             index = statement.bind(&seen_through, index)?;
             index = statement.bind(&seen_comment_ids, index)?;
-            statement.bind(&stop_reason, index)?;
+            index = statement.bind(&stop_reason, index)?;
+            index = statement.bind(&wake_on_failed_checks, index)?;
+            index = statement.bind(&reported_checks_head, index)?;
+            statement.bind(&reported_failed_checks, index)?;
             statement.exec()
         })
         .await

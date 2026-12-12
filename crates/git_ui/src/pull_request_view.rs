@@ -1280,6 +1280,22 @@ impl PullRequestView {
                                 this.store
                                     .update(cx, |store, cx| store.stop_watching(&key, cx));
                             })),
+                    )
+                    .child(
+                        Checkbox::new(
+                            "wake-on-failed-checks",
+                            watch
+                                .as_ref()
+                                .is_some_and(|watch| watch.wakes_on_failed_checks)
+                                .into(),
+                        )
+                        .label("Also wake on failed checks")
+                        .label_size(LabelSize::Small)
+                        .on_click(cx.listener(
+                            |this, state: &ToggleState, window, cx| {
+                                this.set_wake_on_failed_checks(state.selected(), window, cx)
+                            },
+                        )),
                     );
             }
             (Some(watch), None) => {
@@ -1321,6 +1337,25 @@ impl PullRequestView {
             }
         }
         Some(row.into_any_element())
+    }
+
+    fn set_wake_on_failed_checks(
+        &mut self,
+        wake: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.store.update(cx, |store, cx| {
+            store.set_wake_on_failed_checks(&self.key, wake, cx)
+        });
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(error) = changed.await {
+                workspace.update(cx, |workspace, cx| workspace.show_error(error, cx))?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
     }
 
     fn start_watch(

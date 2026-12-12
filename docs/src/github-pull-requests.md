@@ -109,6 +109,14 @@ A Thread that watches shows an eye next to its pull request badge. A stopped Wat
 
 Watched pull requests are read every 2 minutes, also while no Zed window is focused. The Watch only runs while Zed runs: comments that arrive while it is closed are sent when it starts again, if the pull request is still open.
 
+### Wake on failed checks
+
+A Watch can also wake the agent when checks fail. This option is off by default. Turn it on while the pull request is watched: **Also Wake on Failed Checks** in the badge's menu, or **Also wake on failed checks** in the pull request's tab.
+
+- **Only new failures.** Checks that already failed when you turn the option on count as reported. After that, a check that fails sends the [Fix with agent](#fix-with-agent) message, with its log tail, after a first line such as "Sent automatically by the Watch for octo/app#12: checks failed on the commit `…`".
+- **Once per commit.** A failure is reported once for each head commit. Re-running a failed check that fails again doesn't wake the agent; the same check failing on a new commit does, and so does a check that wasn't failing before.
+- **Shared rules.** Failed checks and new comments found in the same read go out as one message. These messages wait for the Thread like the others and count toward the same wake limit, and the option stops with the Watch.
+
 ## Archive a finished Thread
 
 When every pull request of a Thread has merged or closed, Zed offers to archive the Thread. Zed never archives a Thread on its own.

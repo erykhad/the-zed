@@ -139,6 +139,35 @@ fn is_watching(watches: &[WatchStatus], key: &PullRequestKey) -> bool {
         .any(|watch| watch.key == *key && watch.stop_reason.is_none())
 }
 
+/// Whether the Thread's Watch of the pull request wakes on failed checks too.
+fn wakes_on_failed_checks(watches: &[WatchStatus], key: &PullRequestKey) -> bool {
+    watches.iter().any(|watch| {
+        watch.key == *key && watch.stop_reason.is_none() && watch.wakes_on_failed_checks
+    })
+}
+
+fn set_wake_on_failed_checks(key: &PullRequestKey, wake: bool, window: &mut Window, cx: &mut App) {
+    let Some(store) = PullRequestStore::global(cx) else {
+        return;
+    };
+    let Some(workspace) = Workspace::for_window(window, cx) else {
+        return;
+    };
+    let changed = store.update(cx, |store, cx| {
+        store.set_wake_on_failed_checks(key, wake, cx)
+    });
+    window
+        .spawn(cx, async move |cx| {
+            if let Err(error) = changed.await {
+                cx.update(|_, cx| {
+                    workspace.update(cx, |workspace, cx| workspace.show_error(error, cx))
+                })?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+}
+
 /// Turns the Thread's Watch of a pull request off, or on, moving it from
 /// another Thread with a notice.
 fn toggle_watch(
@@ -323,6 +352,7 @@ fn render_single(
     let folder = linked.folder.clone();
     let has_unresolved = pull_request.unresolved_review_conversations > 0;
     let watching = is_watching(watches, &pull_request.key);
+    let wakes_on_failed_checks = wakes_on_failed_checks(watches, &pull_request.key);
     right_click_menu(("thread-pull-request-menu", ix))
         .trigger(move |_, _, _| badge)
         .menu(move |window, cx| {
@@ -346,6 +376,18 @@ fn render_single(
                 .toggleable_entry("Watch PR", watching, IconPosition::Start, None, {
                     let key = key.clone();
                     move |window, cx| toggle_watch(thread_id, &key, watching, window, cx)
+                })
+                .when(watching, |menu| {
+                    let key = key.clone();
+                    menu.toggleable_entry(
+                        "Also Wake on Failed Checks",
+                        wakes_on_failed_checks,
+                        IconPosition::Start,
+                        None,
+                        move |window, cx| {
+                            set_wake_on_failed_checks(&key, !wakes_on_failed_checks, window, cx)
+                        },
+                    )
                 })
                 .separator()
                 .entry("Link PR…", None, move |window, cx| {

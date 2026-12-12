@@ -169,6 +169,21 @@ pub fn fix_checks_message(request: &FixChecks) -> String {
     message
 }
 
+/// The automatic message the Watch sends for checks that newly failed on
+/// the head commit `head_sha`: the "Fix with agent" message, after a line
+/// saying the Watch sent it.
+pub fn watch_checks_message(request: &FixChecks, head_sha: &str) -> String {
+    let key = &request.key;
+    format!(
+        "Sent automatically by the Watch for {}/{}#{}: checks failed on the commit `{}`.\n\n{}",
+        key.repository.owner,
+        key.repository.name,
+        key.number,
+        single_line(head_sha),
+        fix_checks_message(request)
+    )
+}
+
 fn single_line(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()

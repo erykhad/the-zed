@@ -1,6 +1,6 @@
 //! The **Watch**: polls a pull request held by one Thread and sends that
 //! Thread's agent an automatic message when new comments arrive in its
-//! Review Conversations.
+//! Review Conversations, and, if asked, when checks fail.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,7 +17,8 @@ use gpui::{App, Context, Entity, Global, SharedString, Task};
 use util::ResultExt as _;
 
 use super::{DbWrite, PullRequestStore};
-use crate::persistence::WatchRecord;
+use crate::checks::{Check, FixChecks, PullRequestChecks, watch_checks_message};
+use crate::persistence::{ReportedChecks, WatchRecord};
 use crate::pull_request::{
     PullRequestDiscussion, PullRequestKey, PullRequestState, WatchStarted, WatchStatus,
     WatchStopReason,
@@ -78,6 +79,8 @@ impl Watch {
 struct PendingWake {
     message: String,
     cursor: Cursor,
+    /// The failed checks reported once the Thread accepts it.
+    checks: Option<ReportedChecks>,
     load_requested: bool,
 }
 
@@ -141,10 +144,43 @@ fn published_comments(
         .filter_map(|comment| Some((comment.published_at?, &comment.id)))
 }
 
+/// The failed checks not reported yet, and what is reported once they are.
+/// A new head commit reports every failure again.
+fn new_failures(
+    record: &WatchRecord,
+    checks: &PullRequestChecks,
+) -> Option<(ReportedChecks, Vec<Check>)> {
+    let reported = record
+        .reported_checks
+        .as_ref()
+        .filter(|reported| reported.head_sha == checks.head_sha);
+    let new = checks
+        .failed()
+        .filter(|check| !reported.is_some_and(|reported| reported.failed.contains(&check.name)))
+        .cloned()
+        .collect::<Vec<_>>();
+    if new.is_empty() {
+        return None;
+    }
+    let mut failed = reported
+        .map(|reported| reported.failed.clone())
+        .unwrap_or_default();
+    failed.extend(new.iter().map(|check| check.name.clone()));
+    Some((
+        ReportedChecks {
+            head_sha: checks.head_sha.clone(),
+            failed,
+        },
+        new,
+    ))
+}
+
 enum PollOutcome {
     Open {
         discussion: PullRequestDiscussion,
         viewer: SharedString,
+        /// Read only when the Watch wakes on failed checks.
+        checks: Option<PullRequestChecks>,
     },
     Finished(PullRequestState),
 }
@@ -259,6 +295,8 @@ impl PullRequestStore {
                     seen_through: cursor.seen_through,
                     seen_comment_ids: cursor.seen_comment_ids,
                     stop_reason: None,
+                    wake_on_failed_checks: false,
+                    reported_checks: None,
                 };
                 this.db_writes
                     .unbounded_send(DbWrite::SaveWatch(record.clone()))
@@ -271,6 +309,68 @@ impl PullRequestStore {
                 WatchStarted { moved_from }
             })
         })
+    }
+
+    /// Turns the option to also wake the agent on failed checks on or off.
+    /// Checks failing when it turns on count as reported.
+    pub fn set_wake_on_failed_checks(
+        &mut self,
+        key: &PullRequestKey,
+        wake: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        if !self.watches_pull_request(key) {
+            return Task::ready(Err(anyhow!(
+                "{}/{}#{} isn't watched.",
+                key.repository.owner,
+                key.repository.name,
+                key.number
+            )));
+        }
+        if !wake {
+            self.update_failed_checks_option(key, false, None, cx);
+            return Task::ready(Ok(()));
+        }
+        let client = self.client.clone();
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let host = key.repository.host.clone();
+            let token = client
+                .token(&host, cx)
+                .await
+                .with_context(|| format!("Zed has no GitHub token for {host}."))?;
+            let checks = client.checks(&key, &token).await.with_context(|| {
+                format!(
+                    "Couldn't read the checks of {}/{}#{}",
+                    key.repository.owner, key.repository.name, key.number
+                )
+            })?;
+            let reported = checks.map(|checks| ReportedChecks {
+                failed: checks.failed().map(|check| check.name.clone()).collect(),
+                head_sha: checks.head_sha,
+            });
+            this.update(cx, |this, cx| {
+                this.update_failed_checks_option(&key, true, reported, cx)
+            })
+        })
+    }
+
+    fn update_failed_checks_option(
+        &mut self,
+        key: &PullRequestKey,
+        wake: bool,
+        reported: Option<ReportedChecks>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(watch) = self.watches.get_mut(key).filter(|watch| watch.is_active()) else {
+            return;
+        };
+        watch.record.wake_on_failed_checks = wake;
+        watch.record.reported_checks = reported;
+        self.db_writes
+            .unbounded_send(DbWrite::SaveWatch(watch.record.clone()))
+            .log_err();
+        cx.notify();
     }
 
     /// Turns the Watch off, or clears a stopped one.
@@ -393,6 +493,7 @@ impl PullRequestStore {
             return;
         }
         let client = self.client.clone();
+        let read_checks = watch.record.wake_on_failed_checks;
         watch.poll = Some(cx.spawn(async move |this, cx| {
             let outcome = async {
                 let host = key.repository.host.clone();
@@ -409,7 +510,16 @@ impl PullRequestStore {
                 }
                 let viewer = client.viewer_login(&host, &token).await?;
                 let discussion = client.discussion(&key, &token).await?;
-                anyhow::Ok(PollOutcome::Open { discussion, viewer })
+                let checks = if read_checks {
+                    client.checks(&key, &token).await?
+                } else {
+                    None
+                };
+                anyhow::Ok(PollOutcome::Open {
+                    discussion,
+                    viewer,
+                    checks,
+                })
             }
             .await;
             this.update(cx, |this, cx| this.watch_polled(key, outcome, cx))
@@ -451,23 +561,28 @@ impl PullRequestStore {
                 self.stop_watch(&key, reason, cx);
                 return;
             }
-            Ok(PollOutcome::Open { discussion, viewer }) => {
+            Ok(PollOutcome::Open {
+                discussion,
+                viewer,
+                checks,
+            }) => {
                 watch.failed_polls = 0;
-                // Comments found while a message is on its way are read
-                // again once the cursor moved past what it carries.
+                // What is found while a message is on its way is read again
+                // once the record moved past what it carries.
                 if watch.delivery.is_none() {
-                    self.process_discussion(&key, &discussion, &viewer, cx);
+                    self.process_poll(&key, &discussion, &viewer, checks.as_ref(), cx);
                 }
             }
         }
         self.start_watch_timer(&key, cx);
     }
 
-    fn process_discussion(
+    fn process_poll(
         &mut self,
         key: &PullRequestKey,
         discussion: &PullRequestDiscussion,
         viewer: &SharedString,
+        checks: Option<&PullRequestChecks>,
         cx: &mut Context<Self>,
     ) {
         let Some(watch) = self.watches.get_mut(key) else {
@@ -481,10 +596,10 @@ impl PullRequestStore {
             watch.restored = false;
             watch.arrived_while_closed = new_comments.iter().map(|(_, id)| (*id).clone()).collect();
         }
-        if new_comments.is_empty() {
-            return;
-        }
         let next_cursor = cursor.advanced(new_comments);
+        let failures = checks
+            .filter(|_| watch.record.wake_on_failed_checks)
+            .and_then(|checks| Some((checks, new_failures(&watch.record, checks)?)));
 
         let conversations = discussion
             .review_conversations
@@ -511,13 +626,15 @@ impl PullRequestStore {
             })
             .collect::<Vec<_>>();
 
-        if conversations.is_empty() {
-            // Only the developer's own comments are new.
-            watch.record.seen_through = next_cursor.seen_through;
-            watch.record.seen_comment_ids = next_cursor.seen_comment_ids;
-            self.db_writes
-                .unbounded_send(DbWrite::SaveWatch(watch.record.clone()))
-                .log_err();
+        if conversations.is_empty() && failures.is_none() {
+            if next_cursor != cursor {
+                // Only the developer's own comments are new.
+                watch.record.seen_through = next_cursor.seen_through;
+                watch.record.seen_comment_ids = next_cursor.seen_comment_ids;
+                self.db_writes
+                    .unbounded_send(DbWrite::SaveWatch(watch.record.clone()))
+                    .log_err();
+            }
             return;
         }
 
@@ -537,13 +654,36 @@ impl PullRequestStore {
             .repository_for_path(&folder)
             .map(|repository| repository.read(cx).display_name())
             .unwrap_or_else(|| key.repository.name.clone());
-        let message = watch_message(&repository_name, &folder, key, &conversations);
+        let mut parts = Vec::new();
+        if !conversations.is_empty() {
+            parts.push(watch_message(
+                &repository_name,
+                &folder,
+                key,
+                &conversations,
+            ));
+        }
+        let mut reported_checks = None;
+        if let Some((checks, (reported, failed))) = failures {
+            parts.push(watch_checks_message(
+                &FixChecks {
+                    repository_name,
+                    folder,
+                    key: key.clone(),
+                    branch: checks.head_ref_name.clone(),
+                    failed,
+                },
+                &checks.head_sha,
+            ));
+            reported_checks = Some(reported);
+        }
         let Some(watch) = self.watches.get_mut(key) else {
             return;
         };
         watch.pending = Some(PendingWake {
-            message,
+            message: parts.join("\n\n"),
             cursor: next_cursor,
+            checks: reported_checks,
             load_requested: false,
         });
         cx.notify();
@@ -604,6 +744,7 @@ impl PullRequestStore {
             return;
         };
         let cursor = pending.cursor.clone();
+        let reported_checks = pending.checks.clone();
         let content = vec![acp_v2::ContentBlock::Text(acp_v2::TextContent::new(
             pending.message.clone(),
         ))];
@@ -612,7 +753,7 @@ impl PullRequestStore {
         watch.delivery = Some(cx.spawn(async move |this, cx| {
             let result = submission.await;
             this.update(cx, |this, cx| {
-                this.watch_message_sent(key, cursor, result, cx)
+                this.watch_message_sent(key, cursor, reported_checks, result, cx)
             })
             .ok();
         }));
@@ -622,6 +763,7 @@ impl PullRequestStore {
         &mut self,
         key: PullRequestKey,
         cursor: Cursor,
+        reported_checks: Option<ReportedChecks>,
         result: Result<Option<acp_thread::SubmissionResponse>>,
         cx: &mut Context<Self>,
     ) {
@@ -643,6 +785,9 @@ impl PullRequestStore {
         }
         watch.record.seen_through = cursor.seen_through;
         watch.record.seen_comment_ids = cursor.seen_comment_ids;
+        if reported_checks.is_some() {
+            watch.record.reported_checks = reported_checks;
+        }
         self.db_writes
             .unbounded_send(DbWrite::SaveWatch(watch.record.clone()))
             .log_err();
@@ -693,5 +838,6 @@ fn status(key: &PullRequestKey, watch: &Watch) -> WatchStatus {
         thread_id: watch.record.thread_id,
         stop_reason: watch.record.stop_reason,
         queued: watch.pending.is_some(),
+        wakes_on_failed_checks: watch.record.wake_on_failed_checks,
     }
 }
