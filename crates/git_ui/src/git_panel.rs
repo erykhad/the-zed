@@ -6494,6 +6494,7 @@ impl GitPanel {
                 Some(render_pull_request_section(
                     &pull_request,
                     unpushed.as_ref(),
+                    repository,
                     cx,
                 ))
             }

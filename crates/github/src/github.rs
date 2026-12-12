@@ -4,6 +4,7 @@
 //! computer, so it works the same for local, SSH, WSL and container projects
 //! (ADR 0011).
 
+mod checks;
 mod client;
 mod hand_off;
 mod merge;
@@ -16,6 +17,8 @@ pub mod test_support;
 
 #[cfg(test)]
 mod archive_offer_tests;
+#[cfg(test)]
+mod checks_tests;
 #[cfg(test)]
 mod create_pull_request_tests;
 #[cfg(test)]
@@ -46,6 +49,7 @@ use gpui::{App, actions};
 use http_client::HttpClient;
 use settings::{RegisterSetting, Settings};
 
+pub use checks::*;
 pub use client::token_credentials_url;
 pub use hand_off::*;
 pub use merge::*;

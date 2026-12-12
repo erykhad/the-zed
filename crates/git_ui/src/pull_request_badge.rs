@@ -1,7 +1,8 @@
 use github::{
     ChecksStatus, Mergeability, PullRequest, PullRequestState, ReviewDecision, UnpushedCommits,
 };
-use gpui::{Action as _, AnyElement};
+use gpui::{Action as _, AnyElement, Entity};
+use project::git_store::Repository;
 use ui::{ButtonLike, ContextMenu, Tooltip, prelude::*, right_click_menu};
 
 pub(crate) fn state_style(state: PullRequestState) -> (&'static str, Color) {
@@ -115,8 +116,18 @@ pub(crate) fn render_pull_request_badge(pull_request: &PullRequest) -> AnyElemen
 pub(crate) fn render_pull_request_section(
     pull_request: &PullRequest,
     unpushed: Option<&UnpushedCommits>,
+    repository: &Entity<Repository>,
     cx: &App,
 ) -> AnyElement {
+    let fix_button = (pull_request.checks == Some(ChecksStatus::Failing)).then(|| {
+        crate::pull_request_checks::render_fix_with_agent_button(
+            "pull-request-section-fix",
+            &pull_request.key,
+            Some(crate::pull_request_checks::HandOffFolder::of_repository(
+                repository, cx,
+            )),
+        )
+    });
     let merge_button = (pull_request.state == PullRequestState::Open).then(|| {
         crate::merge_pull_request_modal::render_merge_button(
             "pull-request-section-merge",
@@ -199,7 +210,15 @@ pub(crate) fn render_pull_request_section(
                         ),
                 ),
         )
-        .children(merge_button)
+        .when(merge_button.is_some() || fix_button.is_some(), |this| {
+            this.child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .children(merge_button)
+                    .children(fix_button),
+            )
+        })
         .into_any_element()
 }
 

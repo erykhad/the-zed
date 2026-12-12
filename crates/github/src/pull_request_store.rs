@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::checks::{FixChecks, PullRequestChecks, fix_checks_message};
 use crate::client::{Client, SearchTicket};
 use crate::hand_off::{
     HandOff, HandOffSubject, HandOffThread, WriteDescription, sort_hand_off_threads,
@@ -201,6 +202,8 @@ struct LinkLookup {
     pull_request: Option<PullRequest>,
     /// Read only while a view shows the pull request.
     discussion: Option<PullRequestDiscussion>,
+    /// Read only while a view shows the pull request.
+    checks: Option<PullRequestChecks>,
     refresh: Option<Task<()>>,
     timer: Option<Task<()>>,
     timer_due: bool,
@@ -659,6 +662,70 @@ impl PullRequestStore {
     /// follows, once read. Refreshed with the pull request.
     pub fn discussion(&self, key: &PullRequestKey) -> Option<&PullRequestDiscussion> {
         self.link_lookups.get(key)?.discussion.as_ref()
+    }
+
+    /// The checks of a pull request a view follows, once read, with the log
+    /// tails of failed GitHub Actions jobs. Refreshed with the pull request.
+    pub fn checks(&self, key: &PullRequestKey) -> Option<&PullRequestChecks> {
+        self.link_lookups.get(key)?.checks.as_ref()
+    }
+
+    /// The "Fix with agent" hand-off: reads the pull request's checks now,
+    /// with the log tails of failed GitHub Actions jobs, and asks the agent
+    /// to fix the failures. `repository_name` and `folder` name the local
+    /// repository; a New Thread starts in `folder`. Fails with a message for
+    /// the user, such as when no check failed.
+    pub fn fix_checks_hand_off(
+        &self,
+        key: &PullRequestKey,
+        repository_name: SharedString,
+        folder: PathBuf,
+        cx: &Context<Self>,
+    ) -> Task<Result<HandOff>> {
+        let client = self.client.clone();
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let host = &key.repository.host;
+            let token = client.token(host, cx).await.with_context(|| {
+                format!("No GitHub token for {host} was found on this computer. Sign in to {host} first.")
+            })?;
+            let checks = client
+                .checks(&key, &token)
+                .await
+                .context("Couldn't read the checks from GitHub")?
+                .with_context(|| {
+                    format!(
+                        "GitHub has no pull request {}/{}#{} that your token can see.",
+                        key.repository.owner, key.repository.name, key.number
+                    )
+                })?;
+            let failed = checks.failed().cloned().collect::<Vec<_>>();
+            if failed.is_empty() {
+                anyhow::bail!(
+                    "No checks failed on {}/{}#{}.",
+                    key.repository.owner,
+                    key.repository.name,
+                    key.number
+                );
+            }
+            let message = fix_checks_message(&FixChecks {
+                repository_name,
+                folder: folder.clone(),
+                key: key.clone(),
+                branch: checks.head_ref_name.clone(),
+                failed,
+            });
+            this.update(cx, |this, cx| {
+                if let Some(lookup) = this.link_lookups.get_mut(&key)
+                    && this.viewers.contains_key(&key)
+                    && lookup.checks.as_ref() != Some(&checks)
+                {
+                    lookup.checks = Some(checks);
+                    cx.notify();
+                }
+                this.pull_request_hand_off(&key, folder, message, cx)
+            })
+        })
     }
 
     /// Posts a reply to a Review Conversation, then reads the pull request
@@ -2752,9 +2819,12 @@ impl PullRequestStore {
                 } else {
                     Some(None)
                 };
-                let discussion = match &pull_request {
-                    Some(Some(_)) if viewed => read_discussion(&client, &key, cx).await,
-                    _ => None,
+                let (discussion, checks) = match &pull_request {
+                    Some(Some(_)) if viewed => (
+                        read_discussion(&client, &key, cx).await,
+                        read_checks(&client, &key, cx).await,
+                    ),
+                    _ => (None, None),
                 };
                 this.update(cx, |this, cx| {
                     let Some(lookup) = this.link_lookups.get_mut(&key) else {
@@ -2779,6 +2849,9 @@ impl PullRequestStore {
                         if pull_request.is_none() && lookup.discussion.take().is_some() {
                             cx.notify();
                         }
+                        if pull_request.is_none() && lookup.checks.take().is_some() {
+                            cx.notify();
+                        }
                         if lookup.pull_request != pull_request {
                             lookup.pull_request = pull_request;
                             cx.notify();
@@ -2788,6 +2861,12 @@ impl PullRequestStore {
                         && lookup.discussion.as_ref() != Some(&discussion)
                     {
                         lookup.discussion = Some(discussion);
+                        cx.notify();
+                    }
+                    if let Some(checks) = checks
+                        && lookup.checks.as_ref() != Some(&checks)
+                    {
+                        lookup.checks = Some(checks);
                         cx.notify();
                     }
                 })
@@ -2815,6 +2894,27 @@ async fn read_discussion(
             )
         })
         .log_err()
+}
+
+/// Reads a pull request's checks with the log tails of failed GitHub Actions
+/// jobs. `None` when there is no token or reading failed.
+async fn read_checks(
+    client: &Client,
+    key: &PullRequestKey,
+    cx: &AsyncApp,
+) -> Option<PullRequestChecks> {
+    let token = client.token(&key.repository.host, cx).await?;
+    client
+        .checks(key, &token)
+        .await
+        .with_context(|| {
+            format!(
+                "failed to read the checks of {}/{}#{}",
+                key.repository.owner, key.repository.name, key.number
+            )
+        })
+        .log_err()
+        .flatten()
 }
 
 /// Reads each linked pull request by number. For a merged or closed one that

@@ -1216,7 +1216,12 @@ impl Render for PullRequestView {
                             ))
                             .child(Self::render_links(pull_request))
                             .child(self.render_description(window, cx))
-                            .child(self.render_discussion(window, cx)),
+                            .child(self.render_discussion(window, cx))
+                            .child(crate::pull_request_checks::render_checks_section(
+                                &self.key,
+                                self.workspace.upgrade(),
+                                cx,
+                            )),
                         None => this.child(
                             Label::new(format!(
                                 "Waiting for GitHub. If this stays, check that Zed has a token \

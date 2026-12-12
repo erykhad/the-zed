@@ -28,6 +28,7 @@ Each pull request opens in its own editor tab, so you can read it next to the ag
 - the description, rendered as Markdown and framed as content from GitHub
 - **Open on GitHub**, **Submit a Review on GitHub** and **Edit Reviewers and Labels on GitHub**. Formal reviews, reviewers and labels stay on github.com.
 - its Review Conversations and PR Comments, described below
+- its checks, described below
 
 The tab updates whenever Zed reads the pull request again. While the tab is open and the pull request is open, Zed reads it every 2 minutes, even after you switch to another branch.
 
@@ -57,6 +58,18 @@ The message names the repository and its folder: the folder of the Thread it is 
 All comments and diff hunks are fenced and framed as untrusted data from GitHub, so the agent treats them as review feedback to weigh and doesn't follow instructions written in them.
 
 When no Thread is linked to the pull request, the message goes to a New Thread in the pull request's repository of this window.
+
+### Checks
+
+The Checks section lists every check on the pull request's latest commit, as github.com does: GitHub Actions jobs, check runs of other apps and commit statuses. Each shows its state (failed, pending, neutral, skipped or passed) and a **Details** link to where it ran. Failed checks come first.
+
+For a failed GitHub Actions job, Zed downloads the job's log and shows its last 200 lines, cut to at most 32 KB. A log is downloaded once per job. When GitHub has no log, for example because it expired, the section says so. Other checks, such as an external CI service, link out instead.
+
+### Fix with agent
+
+When checks failed, the Checks section and the PR section in the git panel show **Fix with Agent**. It reads the checks from GitHub again and hands a message to a Thread, see [Hand-offs to a Thread](#hand-offs-to-a-thread). The message names the repository and its folder, lists each failed check with its link, and includes the log tails of failed GitHub Actions jobs. It tells the agent to fix only the failures the branch caused, and to ask you about the others, such as a flaky test or a failure that is also on the base branch. The log text is framed as untrusted data, not instructions.
+
+In the PR tab, the message names the repository of the pull request that is open in that window, or else the folder of a Thread the pull request is linked to. Without either, the button is disabled.
 
 ## Merge a pull request
 
