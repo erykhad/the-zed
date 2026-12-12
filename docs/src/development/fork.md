@@ -15,7 +15,7 @@ The reasons behind the fork's scope are recorded as ADRs (architecture decision 
 - [Linux, macOS and Windows only](../../adr/0010-linux-macos-and-windows-only.md)
 - [GitHub through its API from the local Zed process](../../adr/0011-github-through-its-api-from-the-local-zed-process.md)
 
-ADRs 0001 to 0003 record how Paired Devices work.
+ADRs 0002, 0003 and 0012 record how Threads keep running on a Host and how Paired Devices reach it.
 
 ## Removed
 
