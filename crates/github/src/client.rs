@@ -1,10 +1,12 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use collections::HashMap;
+use futures::channel::oneshot;
 use futures::{AsyncReadExt as _, FutureExt as _};
-use gpui::{AsyncApp, BackgroundExecutor, SharedString};
+use gpui::{AsyncApp, BackgroundExecutor, SharedString, Task};
 use http_client::{AsyncBody, Method, Request, StatusCode, Url, http::HeaderMap};
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -21,6 +23,8 @@ const GH_TIMEOUT: Duration = Duration::from_secs(10);
 const GH_TOKEN_CACHE_DURATION: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
 const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60 * 60);
+const MAX_BATCH_WAIT: Duration = Duration::from_secs(1);
+const MAX_BATCH_SIZE: usize = 20;
 
 const TOKEN_CREDENTIALS_USERNAME: &str = "token";
 
@@ -84,6 +88,74 @@ struct ClientState {
     saved_tokens: HashMap<SharedString, Option<String>>,
     gh_tokens: HashMap<SharedString, (Instant, Option<String>)>,
     tip_in_pull_request: HashMap<(PullRequestKey, SharedString), bool>,
+    batch: SearchBatch,
+}
+
+/// Branch searches waiting to go out together in one GraphQL request.
+#[derive(Default)]
+struct SearchBatch {
+    /// Lookups that may still search, so the batch waits for them.
+    preparing: usize,
+    queued: Vec<QueuedSearch>,
+    /// Sends the batch anyway after `MAX_BATCH_WAIT`, so one slow lookup
+    /// doesn't hold the others back.
+    deadline: Option<Task<()>>,
+}
+
+struct QueuedSearch {
+    repository: GitHubRepository,
+    head: SharedString,
+    token: String,
+    respond: oneshot::Sender<Result<BranchSearch>>,
+}
+
+/// A lookup that may search for a branch. Lookups that start together send
+/// their searches in one request: the batch goes out once every ticket has
+/// either searched or been dropped.
+pub(crate) struct SearchTicket {
+    client: Arc<Client>,
+    done: bool,
+}
+
+impl SearchTicket {
+    /// Searches the repository, and its fork parent, for pull requests from
+    /// the branch `head`, newest first.
+    pub async fn search(
+        mut self,
+        repository: &GitHubRepository,
+        head: &SharedString,
+        token: &str,
+    ) -> Result<BranchSearch> {
+        let (respond, response) = oneshot::channel();
+        {
+            let mut state = self.client.state.lock();
+            state.batch.preparing = state.batch.preparing.saturating_sub(1);
+            state.batch.queued.push(QueuedSearch {
+                repository: repository.clone(),
+                head: head.clone(),
+                token: token.to_string(),
+                respond,
+            });
+        }
+        self.done = true;
+        self.client.send_batch_when_ready();
+        response
+            .await
+            .map_err(|_| anyhow!("the branch search was cancelled"))?
+    }
+}
+
+impl Drop for SearchTicket {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        {
+            let mut state = self.client.state.lock();
+            state.batch.preparing = state.batch.preparing.saturating_sub(1);
+        }
+        self.client.send_batch_when_ready();
+    }
 }
 
 /// The pull requests whose head branch has a given name, in the push
@@ -210,9 +282,114 @@ impl Client {
         token
     }
 
-    /// Searches the repository, and its fork parent, for pull requests from
-    /// the branch `head`, newest first.
-    pub async fn search_branch(
+    /// Registers a lookup that may search for a branch soon. Searches of
+    /// lookups that start together go out in one request.
+    pub fn search_ticket(self: &Arc<Self>) -> SearchTicket {
+        self.state.lock().batch.preparing += 1;
+        SearchTicket {
+            client: self.clone(),
+            done: false,
+        }
+    }
+
+    fn send_batch_when_ready(self: &Arc<Self>) {
+        let mut state = self.state.lock();
+        let batch = &mut state.batch;
+        if batch.queued.is_empty() {
+            batch.deadline = None;
+            return;
+        }
+        if batch.preparing > 0 {
+            if batch.deadline.is_none() {
+                let client = Arc::downgrade(self);
+                let executor = self.executor.clone();
+                batch.deadline = Some(self.executor.spawn(async move {
+                    executor.timer(MAX_BATCH_WAIT).await;
+                    if let Some(client) = client.upgrade() {
+                        client.send_batch();
+                    }
+                }));
+            }
+            return;
+        }
+        drop(state);
+        self.send_batch();
+    }
+
+    fn send_batch(self: &Arc<Self>) {
+        let queued = {
+            let mut state = self.state.lock();
+            state.batch.deadline = None;
+            std::mem::take(&mut state.batch.queued)
+        };
+        let mut groups = Vec::<Vec<QueuedSearch>>::new();
+        for search in queued {
+            match groups.iter_mut().find(|group| {
+                group.len() < MAX_BATCH_SIZE
+                    && group[0].repository.host == search.repository.host
+                    && group[0].token == search.token
+            }) {
+                Some(group) => group.push(search),
+                None => groups.push(vec![search]),
+            }
+        }
+        for group in groups {
+            let client = self.clone();
+            self.executor
+                .spawn(async move { client.search_branches(group).await })
+                .detach();
+        }
+    }
+
+    async fn search_branches(&self, mut searches: Vec<QueuedSearch>) {
+        if searches.len() == 1
+            && let Some(search) = searches.pop()
+        {
+            let result = self
+                .search_branch(&search.repository, &search.head, &search.token)
+                .await;
+            search.respond.send(result).ok();
+            return;
+        }
+        let Some(first) = searches.first() else {
+            return;
+        };
+        let host = first.repository.host.clone();
+        let token = first.token.clone();
+        let mut variables = serde_json::Map::new();
+        for (index, search) in searches.iter().enumerate() {
+            variables.insert(format!("owner{index}"), json!(search.repository.owner));
+            variables.insert(format!("name{index}"), json!(search.repository.name));
+            variables.insert(format!("head{index}"), json!(search.head));
+        }
+        let result = self
+            .graphql::<HashMap<String, Option<RepositoryNode>>>(
+                &host,
+                &token,
+                &batched_branch_pull_requests_query(searches.len()),
+                serde_json::Value::Object(variables),
+            )
+            .await;
+        match result {
+            Ok(mut data) => {
+                for (index, search) in searches.into_iter().enumerate() {
+                    let node = data.remove(&format!("b{index}")).flatten();
+                    let result = self
+                        .branch_search_from(node, &search.repository, &search.token)
+                        .await;
+                    search.respond.send(result).ok();
+                }
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                for search in searches {
+                    search.respond.send(Err(anyhow!(message.clone()))).ok();
+                }
+            }
+        }
+    }
+
+    async fn search_branch(
         &self,
         repository: &GitHubRepository,
         head: &str,
@@ -230,33 +407,8 @@ impl Client {
                 }),
             )
             .await?;
-        let Some(node) = data.repository else {
-            return Ok(BranchSearch {
-                default_branch: None,
-                own: Vec::new(),
-                parent: Vec::new(),
-            });
-        };
-        let own = self
-            .complete_all(pull_requests_from(node.pull_requests, repository), token)
-            .await?;
-        let parent = match node.parent {
-            Some(parent) => {
-                let parent_repository =
-                    GitHubRepository::new(repository.host.clone(), parent.owner.login, parent.name);
-                self.complete_all(
-                    pull_requests_from(parent.pull_requests, &parent_repository),
-                    token,
-                )
-                .await?
-            }
-            None => Vec::new(),
-        };
-        Ok(BranchSearch {
-            default_branch: node.default_branch_ref.map(|branch| branch.name.into()),
-            own,
-            parent,
-        })
+        self.branch_search_from(data.repository, repository, token)
+            .await
     }
 
     /// Reads a pull request by its number. `None` when GitHub has no such
@@ -288,6 +440,41 @@ impl Client {
         self.count_remaining_review_conversations(&mut pull_request, next_page, token)
             .await?;
         Ok(Some(pull_request))
+    }
+
+    async fn branch_search_from(
+        &self,
+        node: Option<RepositoryNode>,
+        repository: &GitHubRepository,
+        token: &str,
+    ) -> Result<BranchSearch> {
+        let Some(node) = node else {
+            return Ok(BranchSearch {
+                default_branch: None,
+                own: Vec::new(),
+                parent: Vec::new(),
+            });
+        };
+        let own = self
+            .complete_all(pull_requests_from(node.pull_requests, repository), token)
+            .await?;
+        let parent = match node.parent {
+            Some(parent) => {
+                let parent_repository =
+                    GitHubRepository::new(repository.host.clone(), parent.owner.login, parent.name);
+                self.complete_all(
+                    pull_requests_from(parent.pull_requests, &parent_repository),
+                    token,
+                )
+                .await?
+            }
+            None => Vec::new(),
+        };
+        Ok(BranchSearch {
+            default_branch: node.default_branch_ref.map(|branch| branch.name.into()),
+            own,
+            parent,
+        })
     }
 
     async fn complete_all(
@@ -655,6 +842,38 @@ query BranchPullRequests($owner: String!, $name: String!, $head: String!) {
   }
 }
 ";
+
+/// Searches several branches at once: `b0`, `b1`, ... are `BranchPullRequests`
+/// for `$owner0`, `$name0`, `$head0` and so on.
+fn batched_branch_pull_requests_query(count: usize) -> String {
+    let parameters = (0..count)
+        .map(|index| format!("$owner{index}: String!, $name{index}: String!, $head{index}: String!"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let selections = (0..count)
+        .map(|index| {
+            format!(
+                "  b{index}: repository(owner: $owner{index}, name: $name{index}) {{
+    defaultBranchRef {{ name }}
+    pullRequests(headRefName: $head{index}, first: 10, orderBy: {{field: CREATED_AT, direction: DESC}}) {{
+      nodes {{ ...PullRequestFields }}
+    }}
+    parent {{
+      name
+      owner {{ login }}
+      pullRequests(headRefName: $head{index}, first: 10, orderBy: {{field: CREATED_AT, direction: DESC}}) {{
+        nodes {{ ...PullRequestFields }}
+      }}
+    }}
+  }}
+"
+            )
+        })
+        .collect::<String>();
+    format!(
+        "query BatchedBranchPullRequests({parameters}) {{\n{selections}}}\n{PULL_REQUEST_FIELDS_FRAGMENT}"
+    )
+}
 
 const PULL_REQUEST_FIELDS_FRAGMENT: &str = "
 fragment PullRequestFields on PullRequest {
