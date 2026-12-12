@@ -1173,7 +1173,7 @@ impl Client {
         }
     }
 
-    /// Reads the repository's default branch and its fork parent, if any.
+    /// Reads the repository's branches and its fork parent's, if it has one.
     /// `None` when GitHub has no such repository, or it isn't visible with this token.
     pub async fn repository_with_parent(
         &self,
@@ -1189,11 +1189,11 @@ impl Client {
             )
             .await?;
         Ok(data.repository.map(|node| RepositoryWithParent {
-            default_branch: node.default_branch_ref.map(|branch| branch.name.into()),
+            branches: repository_branches(node.default_branch_ref, node.refs),
             parent: node.parent.map(|parent| {
                 (
                     GitHubRepository::new(repository.host.clone(), parent.owner.login, parent.name),
-                    parent.default_branch_ref.map(|branch| branch.name.into()),
+                    repository_branches(parent.default_branch_ref, parent.refs),
                 )
             }),
         }))
@@ -1742,20 +1742,60 @@ struct PullRequestChoiceNode {
 }
 
 pub(crate) struct RepositoryWithParent {
+    pub branches: RepositoryBranches,
+    /// The repository this one is a fork of, with its branches.
+    pub parent: Option<(GitHubRepository, RepositoryBranches)>,
+}
+
+pub(crate) struct RepositoryBranches {
     pub default_branch: Option<SharedString>,
-    /// The repository this one is a fork of, with its default branch.
-    pub parent: Option<(GitHubRepository, Option<SharedString>)>,
+    /// The default branch first, then the others by most recent commit.
+    pub branches: Vec<SharedString>,
+}
+
+/// The most branches a repository's branch list holds.
+pub(crate) const BRANCH_LIST_LIMIT: usize = 100;
+
+fn repository_branches(
+    default_branch_ref: Option<RefNode>,
+    refs: Option<RefConnection>,
+) -> RepositoryBranches {
+    let default_branch = default_branch_ref.map(|branch| SharedString::from(branch.name));
+    let others = refs
+        .map(|refs| refs.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .map(|branch| SharedString::from(branch.name))
+        .filter(|branch| Some(branch) != default_branch.as_ref());
+    let branches = default_branch
+        .iter()
+        .cloned()
+        .chain(others)
+        .take(BRANCH_LIST_LIMIT)
+        .collect();
+    RepositoryBranches {
+        default_branch,
+        branches,
+    }
 }
 
 const REPOSITORY_WITH_PARENT_QUERY: &str = "
 query RepositoryWithParent($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    defaultBranchRef { name }
+    ...RepositoryBranches
     parent {
       name
       owner { login }
-      defaultBranchRef { name }
+      ...RepositoryBranches
     }
+  }
+}
+
+fragment RepositoryBranches on Repository {
+  defaultBranchRef { name }
+  refs(refPrefix: \"refs/heads/\", first: 100, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) {
+    nodes { name }
   }
 }
 ";
@@ -1769,6 +1809,7 @@ struct RepositoryWithParentData {
 #[serde(rename_all = "camelCase")]
 struct RepositoryWithParentNode {
     default_branch_ref: Option<RefNode>,
+    refs: Option<RefConnection>,
     parent: Option<ParentRepositoryNode>,
 }
 
@@ -1778,6 +1819,13 @@ struct ParentRepositoryNode {
     name: String,
     owner: OwnerNode,
     default_branch_ref: Option<RefNode>,
+    refs: Option<RefConnection>,
+}
+
+#[derive(Deserialize)]
+struct RefConnection {
+    #[serde(default)]
+    nodes: Vec<Option<RefNode>>,
 }
 
 /// A pull request as GitHub's REST API returns it.

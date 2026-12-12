@@ -375,6 +375,9 @@ impl FakePullRequest {
 #[derive(Default)]
 struct FakeGitHubState {
     repositories: HashMap<(String, String, String), FakeRepository>,
+    /// Branches besides the default branch, with the time of their last
+    /// commit in RFC 3339, by the `(host, owner, name)` of their repository.
+    branches: HashMap<(String, String, String), Vec<(String, String)>>,
     /// Pull requests by the `(host, owner, name)` of their base repository.
     pull_requests: HashMap<(String, String, String), Vec<FakePullRequest>>,
     comparisons: HashMap<(String, String, String, String, String), String>,
@@ -429,6 +432,25 @@ impl FakeGitHub {
             .lock()
             .repositories
             .insert(repository_key(host, owner, name), repository);
+    }
+
+    /// Adds a branch to `owner/name` whose last commit is at `committed_at`
+    /// (RFC 3339). The default branch counts as the oldest unless it's added
+    /// with a time too.
+    pub fn add_branch(
+        &self,
+        host: &str,
+        owner: &str,
+        name: &str,
+        branch: &str,
+        committed_at: &str,
+    ) {
+        self.state
+            .lock()
+            .branches
+            .entry(repository_key(host, owner, name))
+            .or_default()
+            .push((branch.to_string(), committed_at.to_string()));
     }
 
     /// Adds a pull request into `owner/name`. Later ones count as newer.
@@ -1489,24 +1511,54 @@ fn repository_with_parent(state: &FakeGitHubState, host: &str, owner: &str, name
         .parent
         .as_ref()
         .map(|(parent_owner, parent_name)| {
-            let default_branch = state
+            let parent = state
                 .repositories
-                .get(&repository_key(host, parent_owner, parent_name))
-                .map(|parent| json!({ "name": parent.default_branch }));
+                .get(&repository_key(host, parent_owner, parent_name));
             json!({
                 "name": parent_name,
                 "owner": { "login": parent_owner },
-                "defaultBranchRef": default_branch,
+                "defaultBranchRef": parent.map(|parent| json!({ "name": parent.default_branch })),
+                "refs": parent.map(|parent| branch_refs(state, host, parent_owner, parent_name, parent)),
             })
         });
     json!({
         "data": {
             "repository": {
                 "defaultBranchRef": { "name": repository.default_branch },
+                "refs": branch_refs(state, host, owner, name, repository),
                 "parent": parent,
             }
         }
     })
+}
+
+/// The first 100 branches of `owner/name` by most recent commit, as the
+/// `refs` connection of `RepositoryWithParent` returns them.
+fn branch_refs(
+    state: &FakeGitHubState,
+    host: &str,
+    owner: &str,
+    name: &str,
+    repository: &FakeRepository,
+) -> Value {
+    let mut branches = state
+        .branches
+        .get(&repository_key(host, owner, name))
+        .cloned()
+        .unwrap_or_default();
+    if !branches
+        .iter()
+        .any(|(branch, _)| *branch == repository.default_branch)
+    {
+        branches.push((repository.default_branch.clone(), String::new()));
+    }
+    branches.sort_by(|(_, first), (_, second)| second.cmp(first));
+    let nodes = branches
+        .into_iter()
+        .take(crate::client::BRANCH_LIST_LIMIT)
+        .map(|(branch, _)| json!({ "name": branch }))
+        .collect::<Vec<_>>();
+    json!({ "nodes": nodes })
 }
 
 /// `POST repos/{owner}/{name}/pulls`, with GitHub's validation errors for a

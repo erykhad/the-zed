@@ -197,7 +197,7 @@ Run `git: Create Pull Request` from the command palette, click **Create PR** in 
 
 - **Repository**: in a project with several repositories, the one to create the pull request in. It starts with the active repository.
 - **Target Repository**: the repository the branch pushes to. If GitHub reports that repository as a fork, the repository it was forked from is offered too, marked "fork parent". Zed never targets the parent unless you pick it.
-- **Base**: the branch to merge into. It starts with the target repository's default branch.
+- **Base**: the branch to merge into, picked from the target repository's branches on GitHub: the default branch first, then up to 99 others, most recently committed first. Type to search them. To use a branch that isn't listed, such as an older one, type its full name and pick **Use "name"**. The base starts with the target repository's default branch, and goes back to it when you pick another target repository.
 - **Title** and **Description**. The description starts with the repository's pull request template: the first `pull_request_template.md` in `.github/`, then the root, then `docs/`, with any capitalization. A folder of several templates, such as `.github/PULL_REQUEST_TEMPLATE/`, is ignored.
 - **Draft**, to create a draft pull request.
 

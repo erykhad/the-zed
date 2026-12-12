@@ -392,6 +392,9 @@ pub struct PullRequestTarget {
     pub repository: GitHubRepository,
     /// The base the dialog starts with.
     pub default_branch: Option<SharedString>,
+    /// The branches the dialog offers as the base: the default branch first,
+    /// then the others by most recent commit, at most 100.
+    pub branches: Vec<SharedString>,
     /// The head to send: the branch name in the push remote's own repository,
     /// `owner:branch` in its fork parent.
     pub head: SharedString,

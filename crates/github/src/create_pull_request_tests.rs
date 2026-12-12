@@ -153,18 +153,88 @@ async fn test_defaults_target_the_fork_and_offer_its_parent(cx: &mut TestAppCont
                 PullRequestTarget {
                     repository: GitHubRepository::new("github.com", "erykhad", "the-zed"),
                     default_branch: Some("main".into()),
+                    branches: vec!["main".into()],
                     head: "feature".into(),
                     is_fork_parent: false,
                 },
                 PullRequestTarget {
                     repository: GitHubRepository::new("github.com", "zed-industries", "zed"),
                     default_branch: Some("main".into()),
+                    branches: vec!["main".into()],
                     head: "erykhad:feature".into(),
                     is_fork_parent: true,
                 },
             ],
             template: None,
         }
+    );
+}
+
+#[gpui::test]
+async fn test_defaults_list_each_target_branches_default_first(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.env.set("GH_TOKEN", "env-token");
+    add_fork(&fakes);
+    let github = &fakes.github;
+    github.add_branch(
+        "github.com",
+        "erykhad",
+        "the-zed",
+        "main",
+        "2026-01-01T00:00:00Z",
+    );
+    github.add_branch(
+        "github.com",
+        "erykhad",
+        "the-zed",
+        "old",
+        "2025-06-01T00:00:00Z",
+    );
+    github.add_branch(
+        "github.com",
+        "erykhad",
+        "the-zed",
+        "newest",
+        "2026-03-01T00:00:00Z",
+    );
+    github.add_branch(
+        "github.com",
+        "erykhad",
+        "the-zed",
+        "newer",
+        "2026-02-01T00:00:00Z",
+    );
+    for minute in 0..105 {
+        github.add_branch(
+            "github.com",
+            "zed-industries",
+            "zed",
+            &format!("parent-{minute:03}"),
+            &format!("2026-01-01T{:02}:{:02}:00Z", minute / 60, minute % 60),
+        );
+    }
+    let store = start_store(&fakes, cx);
+    let (_fs, _project, repository) = open_project(json!({}), "erykhad", "the-zed", true, cx).await;
+
+    let defaults = defaults(&store, &repository, cx).await.unwrap();
+    let branches = |index: usize| -> Vec<String> {
+        defaults.targets[index]
+            .branches
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    };
+    assert_eq!(branches(0), ["main", "newest", "newer", "old"]);
+
+    // The parent's default branch is older than its 100 most recent
+    // branches, and still comes first.
+    let parent_branches = branches(1);
+    assert!(defaults.targets[1].is_fork_parent);
+    assert_eq!(parent_branches.len(), 100);
+    assert_eq!(parent_branches[..3], ["main", "parent-104", "parent-103"]);
+    assert_eq!(
+        parent_branches.last().map(String::as_str),
+        Some("parent-006")
     );
 }
 

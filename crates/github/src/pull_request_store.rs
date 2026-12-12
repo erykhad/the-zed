@@ -1420,7 +1420,7 @@ impl PullRequestStore {
 
     /// What the Create PR dialog starts with for the repository's checked-out
     /// branch: the push remote's GitHub repository and its fork parent, each
-    /// with its default branch, and the pull request template.
+    /// with its branches, and the pull request template.
     pub fn pull_request_defaults(
         &mut self,
         repository: &Entity<Repository>,
@@ -1460,14 +1460,16 @@ impl PullRequestStore {
 
             let mut targets = vec![PullRequestTarget {
                 repository: own.clone(),
-                default_branch: repository_info.default_branch,
+                default_branch: repository_info.branches.default_branch,
+                branches: repository_info.branches.branches,
                 head: head.clone(),
                 is_fork_parent: false,
             }];
-            if let Some((parent, default_branch)) = repository_info.parent {
+            if let Some((parent, branches)) = repository_info.parent {
                 targets.push(PullRequestTarget {
                     repository: parent,
-                    default_branch,
+                    default_branch: branches.default_branch,
+                    branches: branches.branches,
                     head: format!("{}:{head}", own.owner).into(),
                     is_fork_parent: true,
                 });

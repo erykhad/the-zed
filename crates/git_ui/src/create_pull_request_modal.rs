@@ -1,15 +1,19 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use askpass::AskPassDelegate;
 use editor::Editor;
+use fuzzy::{StringMatch, StringMatchCandidate};
 use git_ui_core::askpass_modal::AskPassModal;
 use github::{NewPullRequest, PullRequest, PullRequestDefaults, PullRequestStore};
-use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Task, WeakEntity};
+use gpui::{Anchor, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Task, WeakEntity};
 use notifications::status_toast::StatusToast;
+use picker::{Picker, PickerDelegate};
 use project::git_store::Repository;
 use ui::{
-    Checkbox, ContextMenu, DropdownMenu, DropdownStyle, Modal, ModalFooter, ModalHeader, Section,
-    ToggleState, prelude::*,
+    Checkbox, ContextMenu, DropdownMenu, DropdownStyle, HighlightedLabel, ListItem,
+    ListItemSpacing, Modal, ModalFooter, ModalHeader, PopoverMenu, Section, ToggleState,
+    prelude::*,
 };
 use ui_input::InputField;
 use url::Url;
@@ -100,7 +104,7 @@ pub(crate) struct CreatePullRequestModal {
     repository: Entity<Repository>,
     defaults: Defaults,
     target_index: usize,
-    base_input: Entity<InputField>,
+    base: SharedString,
     title_input: Entity<InputField>,
     body_editor: Entity<Editor>,
     draft: bool,
@@ -138,11 +142,6 @@ impl CreatePullRequestModal {
             editor.set_show_gutter(false, cx);
             editor
         });
-        let base_input = cx.new(|cx| {
-            InputField::new(window, cx, "main")
-                .label("Base")
-                .tab_index(2)
-        });
         let mut this = Self {
             workspace,
             store,
@@ -150,7 +149,7 @@ impl CreatePullRequestModal {
             repository,
             defaults: Defaults::Failed(SharedString::default()),
             target_index: 0,
-            base_input,
+            base: SharedString::default(),
             title_input,
             body_editor,
             draft: false,
@@ -180,7 +179,7 @@ impl CreatePullRequestModal {
                                 .update(cx, |editor, cx| editor.set_text(template, window, cx));
                         }
                         this.defaults = Defaults::Loaded(defaults);
-                        this.reset_base(window, cx);
+                        this.reset_base();
                     }
                     Err(error) => this.defaults = Defaults::Failed(format!("{error:#}").into()),
                 }
@@ -192,13 +191,16 @@ impl CreatePullRequestModal {
         cx.notify();
     }
 
-    fn reset_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let default_branch = self
+    fn reset_base(&mut self) {
+        self.base = self
             .target()
             .and_then(|target| target.default_branch.clone())
             .unwrap_or_default();
-        self.base_input
-            .update(cx, |input, cx| input.set_text(&default_branch, window, cx));
+    }
+
+    fn set_base(&mut self, base: SharedString, cx: &mut Context<Self>) {
+        self.base = base;
+        cx.notify();
     }
 
     fn target(&self) -> Option<&github::PullRequestTarget> {
@@ -223,9 +225,9 @@ impl CreatePullRequestModal {
         self.load_defaults(window, cx);
     }
 
-    fn select_target(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_target(&mut self, index: usize, cx: &mut Context<Self>) {
         self.target_index = index;
-        self.reset_base(window, cx);
+        self.reset_base();
         cx.notify();
     }
 
@@ -234,7 +236,7 @@ impl CreatePullRequestModal {
         Some(NewPullRequest {
             target: target.repository.clone(),
             head: target.head.clone(),
-            base: self.base_input.read(cx).text(cx).trim().to_string().into(),
+            base: self.base.clone(),
             title: self.title_input.read(cx).text(cx).trim().to_string(),
             body: self.body_editor.read(cx).text(cx),
             draft: self.draft,
@@ -379,8 +381,8 @@ impl CreatePullRequestModal {
             ContextMenu::build(window, cx, move |mut menu, _, _| {
                 for (index, label) in labels.into_iter().enumerate() {
                     let this = this.clone();
-                    menu = menu.entry(label, None, move |window, cx| {
-                        this.update(cx, |this, cx| this.select_target(index, window, cx))
+                    menu = menu.entry(label, None, move |_, cx| {
+                        this.update(cx, |this, cx| this.select_target(index, cx))
                             .ok();
                     });
                 }
@@ -390,6 +392,213 @@ impl CreatePullRequestModal {
         .style(DropdownStyle::Outlined)
         .full_width(true)
         .into_any_element()
+    }
+
+    fn render_base_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let target = self.target();
+        let branches = target
+            .map(|target| target.branches.clone())
+            .unwrap_or_default();
+        let modal = cx.weak_entity();
+        let base = self.base.clone();
+        let label = if base.is_empty() {
+            SharedString::from("Choose a branch")
+        } else {
+            base.clone()
+        };
+        PopoverMenu::new("create-pull-request-base")
+            .full_width(true)
+            .menu(move |window, cx| {
+                let delegate = BasePickerDelegate {
+                    modal: modal.clone(),
+                    branches: branches.clone(),
+                    base: base.clone(),
+                    entries: Vec::new(),
+                    selected_index: 0,
+                };
+                Some(cx.new(|cx| {
+                    Picker::uniform_list(delegate, window, cx)
+                        .initial_width(rems(24.))
+                        .popover()
+                }))
+            })
+            .trigger(
+                Button::new("create-pull-request-base-trigger", label)
+                    .style(ButtonStyle::Outlined)
+                    .end_icon(
+                        Icon::new(IconName::ChevronUpDown)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .full_width()
+                    .disabled(target.is_none())
+                    .tab_index(2isize),
+            )
+            .attach(Anchor::BottomLeft)
+            .anchor(Anchor::TopLeft)
+            .into_any_element()
+    }
+}
+
+/// A base the base picker offers.
+enum BaseEntry {
+    /// A branch from GitHub, matching the query.
+    Branch(StringMatch),
+    /// The typed name, for a branch beyond the ones GitHub listed.
+    Typed(SharedString),
+}
+
+/// The query's matches, then the typed name unless it is one of the branches.
+fn base_entries(
+    matches: Vec<StringMatch>,
+    query: &str,
+    branches: &[SharedString],
+) -> Vec<BaseEntry> {
+    let query = query.trim();
+    let mut entries = matches
+        .into_iter()
+        .map(BaseEntry::Branch)
+        .collect::<Vec<_>>();
+    if !query.is_empty() && !branches.iter().any(|branch| branch.as_ref() == query) {
+        entries.push(BaseEntry::Typed(query.to_string().into()));
+    }
+    entries
+}
+
+struct BasePickerDelegate {
+    modal: WeakEntity<CreatePullRequestModal>,
+    /// The target repository's branches, default branch first.
+    branches: Vec<SharedString>,
+    /// The base chosen when the picker opened.
+    base: SharedString,
+    entries: Vec<BaseEntry>,
+    selected_index: usize,
+}
+
+impl PickerDelegate for BasePickerDelegate {
+    type ListItem = ListItem;
+
+    fn name() -> &'static str {
+        "create pull request base"
+    }
+
+    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+        "Search branches or type a name…".into()
+    }
+
+    fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
+        Some("No branches".into())
+    }
+
+    fn match_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    fn set_selected_index(
+        &mut self,
+        index: usize,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) {
+        self.selected_index = index;
+    }
+
+    fn update_matches(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Task<()> {
+        let candidates = self
+            .branches
+            .iter()
+            .enumerate()
+            .map(|(index, branch)| StringMatchCandidate::new(index, branch))
+            .collect::<Vec<_>>();
+        cx.spawn_in(window, async move |picker, cx| {
+            let matches = if query.trim().is_empty() {
+                candidates
+                    .into_iter()
+                    .map(|candidate| StringMatch {
+                        candidate_id: candidate.id,
+                        string: candidate.string,
+                        positions: Vec::new(),
+                        score: 0.0,
+                    })
+                    .collect()
+            } else {
+                fuzzy::match_strings(
+                    &candidates,
+                    query.trim(),
+                    true,
+                    true,
+                    candidates.len(),
+                    &Default::default(),
+                    cx.background_executor().clone(),
+                )
+                .await
+            };
+            picker
+                .update(cx, |picker, _| {
+                    let delegate = &mut picker.delegate;
+                    delegate.entries = base_entries(matches, &query, &delegate.branches);
+                    delegate.selected_index = if query.trim().is_empty() {
+                        delegate
+                            .entries
+                            .iter()
+                            .position(|entry| {
+                                matches!(entry, BaseEntry::Branch(branch) if branch.string == delegate.base.as_ref())
+                            })
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                })
+                .log_err();
+        })
+    }
+
+    fn confirm(&mut self, _secondary: bool, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let base = match self.entries.get(self.selected_index) {
+            Some(BaseEntry::Branch(branch)) => self.branches.get(branch.candidate_id).cloned(),
+            Some(BaseEntry::Typed(name)) => Some(name.clone()),
+            None => None,
+        };
+        let Some(base) = base else {
+            return;
+        };
+        self.modal
+            .update(cx, |modal, cx| modal.set_base(base, cx))
+            .log_err();
+        cx.emit(DismissEvent);
+    }
+
+    fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        cx.emit(DismissEvent);
+    }
+
+    fn render_match(
+        &self,
+        index: usize,
+        selected: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        let item = ListItem::new(("create-pull-request-base", index))
+            .inset(true)
+            .spacing(ListItemSpacing::Sparse)
+            .toggle_state(selected);
+        Some(match self.entries.get(index)? {
+            BaseEntry::Branch(branch) => item.child(HighlightedLabel::new(
+                branch.string.clone(),
+                branch.positions.clone(),
+            )),
+            BaseEntry::Typed(name) => item.child(Label::new(format!("Use \"{name}\""))),
+        })
     }
 }
 
@@ -458,7 +667,7 @@ impl Render for CreatePullRequestModal {
                                     this.child(labeled("Target Repository", picker))
                                 })
                                 .children(status.map(|label| label.size(LabelSize::Small)))
-                                .child(self.base_input.clone())
+                                .child(labeled("Base", self.render_base_picker(cx)))
                                 .child(self.title_input.clone())
                                 .child(labeled(
                                     "Description",
@@ -636,4 +845,51 @@ fn askpass_delegate(
                 .ok();
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries(matched: &[&str], query: &str, branches: &[&str]) -> Vec<String> {
+        let branches = branches
+            .iter()
+            .map(|branch| SharedString::from(branch.to_string()))
+            .collect::<Vec<_>>();
+        let matches = matched
+            .iter()
+            .enumerate()
+            .map(|(index, branch)| StringMatch {
+                candidate_id: index,
+                score: 0.0,
+                positions: Vec::new(),
+                string: branch.to_string(),
+            })
+            .collect();
+        base_entries(matches, query, &branches)
+            .into_iter()
+            .map(|entry| match entry {
+                BaseEntry::Branch(branch) => branch.string,
+                BaseEntry::Typed(name) => format!("typed {name}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_a_typed_name_not_in_the_list_can_be_the_base() {
+        let branches = ["main", "release-1", "release-2"];
+        assert_eq!(entries(&branches, "", &branches), branches);
+        assert_eq!(
+            entries(&["release-1", "release-2"], "release", &branches),
+            ["release-1", "release-2", "typed release"]
+        );
+        assert_eq!(
+            entries(&["release-1"], " release-1 ", &branches),
+            ["release-1"]
+        );
+        assert_eq!(
+            entries(&[], "old-release", &branches),
+            ["typed old-release"]
+        );
+    }
 }
