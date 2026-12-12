@@ -705,13 +705,9 @@ async fn test_gh_that_hangs_times_out(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
-async fn test_enterprise_host_uses_only_enterprise_env_tokens(cx: &mut TestAppContext) {
-    let fakes = init_test(cx);
-    fakes.env.set("GH_TOKEN", "public-token");
-    fakes.env.set("GITHUB_TOKEN", "public-token");
+fn add_enterprise_pull_request(fakes: &FakeGitHubDependencies, host: &str) {
     fakes.github.add_repository(
-        "github.example.com",
+        host,
         "corp",
         "app",
         FakeRepository {
@@ -720,11 +716,20 @@ async fn test_enterprise_host_uses_only_enterprise_env_tokens(cx: &mut TestAppCo
         },
     );
     fakes.github.add_pull_request(
-        "github.example.com",
+        host,
         "corp",
         "app",
         FakePullRequest::open(5, "corp", "app", "feature", "tip"),
     );
+}
+
+#[gpui::test]
+async fn test_enterprise_env_tokens_go_only_to_the_gh_host(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.env.set("GH_TOKEN", "public-token");
+    fakes.env.set("GITHUB_TOKEN", "public-token");
+    fakes.env.set("GITHUB_ENTERPRISE_TOKEN", "enterprise-token");
+    add_enterprise_pull_request(&fakes, "github.example.com");
     let store = start_store(&fakes, cx);
     let (_fs, _project, repository) = open_project(
         Some("feature"),
@@ -734,6 +739,7 @@ async fn test_enterprise_host_uses_only_enterprise_env_tokens(cx: &mut TestAppCo
     )
     .await;
 
+    // The host is GitHub only by its name, so no token from the environment goes to it.
     assert_eq!(
         describe_status(&store, &repository, cx),
         "missing token for github.example.com"
@@ -741,7 +747,7 @@ async fn test_enterprise_host_uses_only_enterprise_env_tokens(cx: &mut TestAppCo
     assert_eq!(fakes.github.requests(), Vec::new());
     assert_eq!(fakes.gh.calls(), vec!["github.example.com".to_string()]);
 
-    fakes.env.set("GITHUB_ENTERPRISE_TOKEN", "enterprise-token");
+    fakes.env.set("GH_HOST", "GitHub.Example.com");
     cx.update(|cx| store.update(cx, |store, cx| store.window_activated(cx)));
     cx.run_until_parked();
     assert_eq!(
@@ -751,6 +757,89 @@ async fn test_enterprise_host_uses_only_enterprise_env_tokens(cx: &mut TestAppCo
     let requests = fakes.github.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].url, "https://github.example.com/api/graphql");
+    assert_eq!(
+        requests[0].authorization.as_deref(),
+        Some("Bearer enterprise-token")
+    );
+}
+
+#[gpui::test]
+async fn test_host_named_like_github_gets_no_env_token(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.env.set("GH_TOKEN", "public-token");
+    fakes.env.set("GITHUB_TOKEN", "public-token");
+    fakes.env.set("GH_ENTERPRISE_TOKEN", "enterprise-token");
+    fakes.env.set("GITHUB_ENTERPRISE_TOKEN", "enterprise-token");
+    fakes.env.set("GH_HOST", "github.corp.example");
+    add_enterprise_pull_request(&fakes, "github.evil.io");
+    let store = start_store(&fakes, cx);
+    let (_fs, _project, repository) = open_project(
+        Some("feature"),
+        "tip",
+        &[("origin", "https://github.evil.io/corp/app.git")],
+        cx,
+    )
+    .await;
+    assert_eq!(
+        describe_status(&store, &repository, cx),
+        "missing token for github.evil.io"
+    );
+    assert_eq!(fakes.github.requests(), Vec::new());
+
+    // A token saved for the host, or one from `gh`, still shows its badges.
+    fakes.gh.set_token("github.evil.io", "gh-cli-token");
+    cx.executor().advance_clock(Duration::from_secs(10 * 60));
+    cx.update(|cx| store.update(cx, |store, cx| store.window_activated(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        describe_status(&store, &repository, cx),
+        "corp/app#5 Open, Mergeable"
+    );
+    let authorizations = fakes
+        .github
+        .requests()
+        .into_iter()
+        .map(|request| request.authorization)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        authorizations,
+        vec![Some("Bearer gh-cli-token".to_string())]
+    );
+}
+
+#[gpui::test]
+async fn test_ghe_com_hosts_take_enterprise_env_tokens(cx: &mut TestAppContext) {
+    let fakes = init_test(cx);
+    fakes.env.set("GH_ENTERPRISE_TOKEN", "enterprise-token");
+    add_enterprise_pull_request(&fakes, "octo.ghe.com");
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store
+                .set_user_settings(
+                    r#"{
+                        "git_hosting_providers": [
+                            { "provider": "github", "base_url": "https://octo.ghe.com", "name": "Octo" }
+                        ]
+                    }"#,
+                    cx,
+                )
+                .unwrap();
+        })
+    });
+    let store = start_store(&fakes, cx);
+    let (_fs, _project, repository) = open_project(
+        Some("feature"),
+        "tip",
+        &[("origin", "https://octo.ghe.com/corp/app.git")],
+        cx,
+    )
+    .await;
+    assert_eq!(
+        describe_status(&store, &repository, cx),
+        "corp/app#5 Open, Mergeable"
+    );
+    let requests = fakes.github.requests();
+    assert_eq!(requests[0].url, "https://api.octo.ghe.com/graphql");
     assert_eq!(
         requests[0].authorization.as_deref(),
         Some("Bearer enterprise-token")
@@ -1507,6 +1596,7 @@ async fn test_saved_token_is_used_only_for_its_host(cx: &mut TestAppContext) {
 async fn test_saved_token_comes_before_enterprise_env_tokens(cx: &mut TestAppContext) {
     let fakes = init_test(cx);
     fakes.env.set("GH_ENTERPRISE_TOKEN", "enterprise-env-token");
+    fakes.env.set("GH_HOST", "github.example.com");
     fakes.github.add_repository(
         "github.example.com",
         "corp",

@@ -28,6 +28,7 @@ collections.workspace = true
 editor.workspace = true
 fs.workspace = true
 git.workspace = true
+git_ui.workspace = true
 github.workspace = true
 gpui.workspace = true
 itertools.workspace = true

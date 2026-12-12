@@ -3,9 +3,9 @@ use std::rc::Rc;
 
 use agent_ui::hand_off::{HandOffDestination, hand_off};
 use agent_ui::{AgentPanel, ThreadId, ThreadPullRequestBadge};
+use git_ui::{checks_style, state_style};
 use github::{
-    ChecksStatus, LinkedPullRequest, PullRequest, PullRequestKey, PullRequestState,
-    PullRequestStore, WatchStatus,
+    ChecksStatus, LinkedPullRequest, PullRequest, PullRequestKey, PullRequestStore, WatchStatus,
 };
 use gpui::{AnyElement, Focusable as _};
 use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*, right_click_menu};
@@ -22,7 +22,7 @@ pub(crate) fn init(cx: &mut App) {
         render_thread_badge(0, thread_id, cx)
     })));
     cx.set_global(github::WatchThreadLoader(Rc::new(|thread_id, cx| {
-        if !agent_ui::hand_off::load_thread_without_focus(thread_id, cx) {
+        if !agent_ui::hand_off::load_thread_in_background(thread_id, cx) {
             log::info!("no window shows the project of watched Thread {thread_id:?}");
         }
     })));
@@ -277,23 +277,6 @@ fn folder_name(folder: &Path) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-fn state_style(state: PullRequestState) -> (&'static str, Color) {
-    match state {
-        PullRequestState::Draft => ("Draft", Color::Muted),
-        PullRequestState::Open => ("Open", Color::Success),
-        PullRequestState::Merged => ("Merged", Color::Accent),
-        PullRequestState::Closed => ("Closed", Color::Error),
-    }
-}
-
-fn checks_style(checks: ChecksStatus) -> (IconName, Color, &'static str) {
-    match checks {
-        ChecksStatus::Pending => (IconName::Circle, Color::Warning, "Checks pending"),
-        ChecksStatus::Passing => (IconName::Check, Color::Success, "Checks passing"),
-        ChecksStatus::Failing => (IconName::XCircle, Color::Error, "Checks failing"),
-    }
 }
 
 fn summary(pull_request: &PullRequest) -> String {

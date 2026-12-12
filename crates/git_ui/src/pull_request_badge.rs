@@ -5,7 +5,7 @@ use gpui::{Action as _, AnyElement, Entity};
 use project::git_store::Repository;
 use ui::{ButtonLike, ContextMenu, Tooltip, prelude::*, right_click_menu};
 
-pub(crate) fn state_style(state: PullRequestState) -> (&'static str, Color) {
+pub fn state_style(state: PullRequestState) -> (&'static str, Color) {
     match state {
         PullRequestState::Draft => ("Draft", Color::Muted),
         PullRequestState::Open => ("Open", Color::Success),
@@ -14,7 +14,7 @@ pub(crate) fn state_style(state: PullRequestState) -> (&'static str, Color) {
     }
 }
 
-pub(crate) fn checks_style(checks: ChecksStatus) -> (IconName, Color, &'static str) {
+pub fn checks_style(checks: ChecksStatus) -> (IconName, Color, &'static str) {
     match checks {
         ChecksStatus::Pending => (IconName::Circle, Color::Warning, "Checks pending"),
         ChecksStatus::Passing => (IconName::Check, Color::Success, "Checks passing"),

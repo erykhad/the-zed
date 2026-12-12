@@ -3637,24 +3637,38 @@ impl AgentPanel {
         if held_threads.is_empty() {
             return;
         }
-        // Attaching a Thread mustn't change the agent that new Threads use.
-        let selected_agent = self.selected_agent.clone();
         for (thread_id, agent) in held_threads {
-            if self.conversation_view_for_id(&thread_id, cx).is_some() {
-                continue;
-            }
-            let thread = self.create_agent_thread_with_server(
-                agent,
-                None,
-                Some(thread_id),
-                None,
-                None,
-                None,
-                window,
-                cx,
-            );
-            self.insert_retained_thread(thread_id, thread.conversation_view, cx);
+            self.load_agent_thread_in_background(agent, thread_id, None, None, window, cx);
         }
+    }
+
+    /// Loads a Thread into this panel without showing it, so it can run and
+    /// take messages in the background.
+    pub fn load_agent_thread_in_background(
+        &mut self,
+        agent: Agent,
+        thread_id: ThreadId,
+        work_dirs: Option<PathList>,
+        title: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conversation_view_for_id(&thread_id, cx).is_some() {
+            return;
+        }
+        // Loading a Thread mustn't change the agent that new Threads use.
+        let selected_agent = self.selected_agent.clone();
+        let thread = self.create_agent_thread_with_server(
+            agent,
+            None,
+            Some(thread_id),
+            work_dirs,
+            title,
+            None,
+            window,
+            cx,
+        );
+        self.insert_retained_thread(thread_id, thread.conversation_view, cx);
         if self.selected_agent != selected_agent {
             match selected_agent {
                 Some(selected_agent) => self.set_selected_agent_and_persist(selected_agent, cx),
@@ -5177,7 +5191,8 @@ impl AgentPanel {
                         .gap_1()
                         .when(matches!(mode, ToolbarMode::ActiveThread), |this| {
                             this.children(self.active_thread_id(cx).and_then(|thread_id| {
-                                let badge = cx.try_global::<crate::ThreadPullRequestBadge>()?.0.clone();
+                                let badge =
+                                    cx.try_global::<crate::ThreadPullRequestBadge>()?.0.clone();
                                 badge(thread_id, window, cx)
                             }))
                         })
@@ -10105,6 +10120,34 @@ mod tests {
                 panel.retained_threads.contains_key(&thread_id_a),
                 "Retained thread should be keyed by thread A's thread ID"
             );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_loading_a_thread_in_the_background_keeps_the_active_thread(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, mut cx) = setup_panel(cx).await;
+        open_thread_with_connection(&panel, StubAgentConnection::new(), &mut cx);
+        send_message(&panel, &mut cx);
+        let active = active_thread_id(&panel, &cx);
+        let other_agent = Agent::Custom {
+            id: AgentId::new("other"),
+        };
+        panel.update(&mut cx, |panel, _| {
+            panel.test_select_agent(other_agent.clone())
+        });
+
+        let background = ThreadId::new();
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.load_agent_thread_in_background(Agent::Stub, background, None, None, window, cx)
+        });
+        cx.run_until_parked();
+
+        panel.read_with(&cx, |panel, cx| {
+            assert_eq!(panel.active_thread_id(cx), Some(active));
+            assert!(panel.retained_threads.contains_key(&background));
+            assert_eq!(panel.selected_agent, Some(other_agent));
         });
     }
 

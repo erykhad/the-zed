@@ -116,9 +116,9 @@ pub fn hand_off(
 }
 
 /// Loads a Thread in the agent panel of a workspace for its folders, in
-/// any window, without focusing it, so an automatic message can reach it.
+/// any window, without showing it, so an automatic message can reach it.
 /// Returns false when no window has such a workspace.
-pub fn load_thread_without_focus(thread_id: ThreadId, cx: &mut App) -> bool {
+pub fn load_thread_in_background(thread_id: ThreadId, cx: &mut App) -> bool {
     let Some(metadata) = ThreadMetadataStore::try_global(cx)
         .and_then(|store| store.read(cx).entry(thread_id).cloned())
     else {
@@ -142,12 +142,11 @@ pub fn load_thread_without_focus(thread_id: ThreadId, cx: &mut App) -> bool {
         multi_workspace
             .update(cx, |_, window, cx| {
                 panel.update(cx, |panel, cx| {
-                    panel.load_agent_thread(
+                    panel.load_agent_thread_in_background(
                         Agent::from(metadata.agent_id.clone()),
                         thread_id,
                         Some(metadata.folder_paths().clone()),
                         metadata.title.clone(),
-                        false,
                         window,
                         cx,
                     )

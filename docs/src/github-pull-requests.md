@@ -53,9 +53,9 @@ PR Comments are the general comments on the pull request, not anchored to code. 
 
 **Send to Agent** on a Review Conversation or a PR Comment hands it to a Thread's agent (see [Hand-offs to a Thread](#hand-offs-to-a-thread)). To send several Review Conversations as one message, check them and use **Send Selected to Agent** at the top of the list.
 
-The message names the repository and its folder: the folder of the Thread it is meant for, which matters for a Thread that works in several repositories. For each item it lists the path, the line or range of lines, the diff hunk, and each comment with its author. Outdated and resolved Review Conversations are marked as such, and an outdated one's line is where it was left. It asks the agent to address the items and then reply on GitHub with `gh`, or report back in the Thread when `gh` isn't installed or signed in.
+The message names the repository and its folder: the folder of the Thread that gets it, also when you pick the Thread, which matters for a Thread that works in several repositories. For each item it lists the path, the line or range of lines, the diff hunk, and each comment with its author. Outdated and resolved Review Conversations are marked as such, and an outdated one's line is where it was left. It asks the agent to address the items. It doesn't ask the agent to reply on GitHub: reply yourself once you've checked the changes.
 
-All comments and diff hunks are fenced and framed as untrusted data from GitHub, so the agent treats them as review feedback to weigh and doesn't follow instructions written in them.
+All paths, comments and diff hunks are quoted and framed as untrusted data from GitHub, so the agent treats them as review feedback to weigh and doesn't follow instructions written in them.
 
 When no Thread is linked to the pull request, the message goes to a New Thread in the pull request's repository of this window.
 
@@ -101,7 +101,7 @@ What the Watch does:
 - **One Thread per pull request.** Turning the Watch on in another Thread moves it there, with the notice "Watching moved from" the other Thread. One Thread can watch the pull requests of all its repositories.
 - **Only new comments.** Everything on the pull request when you turn the Watch on counts as seen. After that, a new Review Conversation, or a new comment in one, wakes the agent, from anyone but you, review bots included. PR Comments never wake it, and neither do edited comments. Comments in a review count from when the review was submitted, so a comment written early in a review submitted late is still caught.
 - **One message.** The new comments go out as one message, sent for you. Its first line says the Watch sent it, for example "Sent automatically by the Watch for octo/app#12". Like **Send to Agent**, it names the repository and folder, frames GitHub text as untrusted data, and marks which comments are new; the rest of each Review Conversation is there for context. Comments that arrived while Zed was closed are marked as such.
-- **A busy Thread waits.** While the agent is working or waiting for your permission, the message waits and goes out once the Thread is idle. A Thread that isn't open is opened in the agent panel of its project's window. The comments count as seen only once the Thread accepts the message, so none are lost or sent twice, also across restarts.
+- **A busy Thread waits.** While the agent is working or waiting for your permission, the message waits and goes out once the Thread is idle. A Thread that isn't loaded is loaded in the background, in the agent panel of its project's window, without changing the Thread you see. A message the Thread doesn't take, for example because the send was cancelled, goes out again with the next read. The comments count as seen only once the Thread accepts the message, so none are lost or sent twice, also across restarts.
 - **Wake limit.** After 10 automatic messages in a row, the Thread's Watches stop, so bots can't loop your agent. Any message you send in the Thread resets the count; restarting Zed doesn't.
 - **Stopping.** A Watch stops when the pull request merges or closes, when GitHub couldn't be read 8 times in a row, or when its Thread is archived, deleted or the pull request is unlinked from it. A stopped Watch never moves to another Thread.
 
@@ -133,10 +133,10 @@ Zed needs a GitHub token on this computer, not on the remote machine. It uses th
 
 1. A token saved in Zed for the host. See [Sign in](#sign-in).
 2. For `github.com` and `*.ghe.com`: the `GH_TOKEN` environment variable, then `GITHUB_TOKEN`.
-3. For other GitHub Enterprise hosts: `GH_ENTERPRISE_TOKEN`, then `GITHUB_ENTERPRISE_TOKEN`.
+3. For `*.ghe.com`, the host in the `GH_HOST` environment variable, and hosts listed with `"provider": "github"` in the `git_hosting_providers` setting of your user settings: `GH_ENTERPRISE_TOKEN`, then `GITHUB_ENTERPRISE_TOKEN`.
 4. The token of the [GitHub CLI](https://cli.github.com): `gh auth token --hostname <host>`.
 
-A token from `GH_TOKEN` or `GITHUB_TOKEN` is never sent to a host other than `github.com` and `*.ghe.com`, so a repository whose remote points somewhere else can't capture it.
+Tokens from environment variables only go to the hosts above, so a repository whose remote points somewhere else can't capture them. A host Zed recognizes as GitHub only because its name contains `github` gets a token saved in Zed or from `gh`, never one from an environment variable; to use `GH_ENTERPRISE_TOKEN` with it, set `GH_HOST` or add it to `git_hosting_providers`. The setting counts only in your user settings, not in a project's `.zed/settings.json`, which a repository could bring.
 
 The quickest way to connect is to sign in from Zed. To use an environment variable instead, set it before starting Zed, for example `GH_TOKEN` in your shell profile. To use the GitHub CLI, run `gh auth login` on this computer, then switch back to Zed. Zed asks `gh` for its token again every few minutes.
 

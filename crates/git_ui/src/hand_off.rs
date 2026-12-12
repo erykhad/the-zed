@@ -23,7 +23,7 @@ pub(crate) fn deliver(
         HandOffTarget::Thread(thread_id) => hand_off(
             &workspace,
             HandOffDestination::Thread(thread_id),
-            hand_off_message.message,
+            hand_off_message.message_for(thread_id).to_string(),
             window,
             cx,
         ),
@@ -107,7 +107,7 @@ fn pick_thread(
                         hand_off(
                             &workspace,
                             HandOffDestination::Thread(thread_id),
-                            hand_off_message.message,
+                            hand_off_message.message_for(thread_id).to_string(),
                             window,
                             cx,
                         );

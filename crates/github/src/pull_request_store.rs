@@ -89,7 +89,7 @@ impl Global for GlobalPullRequestStore {}
 pub struct PullRequestStore {
     client: Arc<Client>,
     enabled: bool,
-    db_writes: mpsc::UnboundedSender<DbWrite>,
+    db_writes: mpsc::UnboundedSender<DatabaseWrite>,
     git_stores: HashMap<EntityId, TrackedGitStore>,
     repositories: HashMap<EntityId, TrackedRepository>,
     branch_lookups: HashMap<LookupKey, BranchLookup>,
@@ -131,11 +131,11 @@ enum DatabaseRows {
 }
 
 #[derive(Debug)]
-enum DbWrite {
+enum DatabaseWrite {
     SaveFolder(ThreadId, ThreadFolder),
     DeleteFolder(ThreadId, PathBuf),
     DeleteThread(ThreadId),
-    SaveHandOffThread(String, ThreadId),
+    SaveHandOffThread(HandOffSubject, ThreadId),
     SaveUnlinked(ThreadId, PathBuf, Vec<PullRequestKey>),
     SaveWatch(WatchRecord),
     DeleteWatch(PullRequestKey),
@@ -408,29 +408,29 @@ impl PullRequestStore {
         let enabled = GitHubSettings::get_global(cx).github_integration;
         let db = GitHubDb::global(cx);
 
-        let (db_writes, mut writes) = mpsc::unbounded::<DbWrite>();
+        let (db_writes, mut writes) = mpsc::unbounded::<DatabaseWrite>();
         let db_writer = cx.background_spawn({
             let db = db.clone();
             async move {
                 while let Some(write) = writes.next().await {
                     let result = match write {
-                        DbWrite::SaveFolder(thread_id, folder) => {
+                        DatabaseWrite::SaveFolder(thread_id, folder) => {
                             db.save_thread_folder(thread_id, folder).await
                         }
-                        DbWrite::DeleteFolder(thread_id, path) => {
+                        DatabaseWrite::DeleteFolder(thread_id, path) => {
                             db.delete_thread_folder(thread_id, path).await
                         }
-                        DbWrite::DeleteThread(thread_id) => db.delete_thread(thread_id).await,
-                        DbWrite::SaveHandOffThread(subject, thread_id) => {
-                            db.save_hand_off_thread(subject, thread_id).await
+                        DatabaseWrite::DeleteThread(thread_id) => db.delete_thread(thread_id).await,
+                        DatabaseWrite::SaveHandOffThread(subject, thread_id) => {
+                            db.save_hand_off_thread(&subject, thread_id).await
                         }
-                        DbWrite::SaveUnlinked(thread_id, path, unlinked) => {
+                        DatabaseWrite::SaveUnlinked(thread_id, path, unlinked) => {
                             db.save_unlinked_pull_requests(thread_id, path, unlinked)
                                 .await
                         }
-                        DbWrite::SaveWatch(record) => db.save_watch(record).await,
-                        DbWrite::DeleteWatch(key) => db.delete_watch(key).await,
-                        DbWrite::SaveWatchWakes(thread_id, count) => {
+                        DatabaseWrite::SaveWatch(record) => db.save_watch(record).await,
+                        DatabaseWrite::DeleteWatch(key) => db.delete_watch(key).await,
+                        DatabaseWrite::SaveWatchWakes(thread_id, count) => {
                             db.save_watch_wakes(thread_id, count).await
                         }
                     };
@@ -905,7 +905,7 @@ impl PullRequestStore {
         }
         thread_folder.link = Some(Link { key, source });
         self.db_writes
-            .unbounded_send(DbWrite::SaveFolder(thread_id, thread_folder.clone()))
+            .unbounded_send(DatabaseWrite::SaveFolder(thread_id, thread_folder.clone()))
             .log_err();
         self.sync_lookups(cx);
         cx.notify();
@@ -949,7 +949,7 @@ impl PullRequestStore {
                 {
                     thread_folder.unlinked.retain(|unlinked| *unlinked != key);
                     this.db_writes
-                        .unbounded_send(DbWrite::SaveUnlinked(
+                        .unbounded_send(DatabaseWrite::SaveUnlinked(
                             thread_id,
                             folder.clone(),
                             thread_folder.unlinked.clone(),
@@ -1008,13 +1008,13 @@ impl PullRequestStore {
         {
             thread_folder.link = None;
             self.db_writes
-                .unbounded_send(DbWrite::SaveFolder(thread_id, thread_folder.clone()))
+                .unbounded_send(DatabaseWrite::SaveFolder(thread_id, thread_folder.clone()))
                 .log_err();
         }
         if !thread_folder.unlinked.contains(key) {
             thread_folder.unlinked.push(key.clone());
             self.db_writes
-                .unbounded_send(DbWrite::SaveUnlinked(
+                .unbounded_send(DatabaseWrite::SaveUnlinked(
                     thread_id,
                     thread_folder.path.clone(),
                     thread_folder.unlinked.clone(),
@@ -1520,7 +1520,7 @@ impl PullRequestStore {
                 source: LinkSource::CreatedInZed,
             });
             self.db_writes
-                .unbounded_send(DbWrite::SaveFolder(thread_id, folder.clone()))
+                .unbounded_send(DatabaseWrite::SaveFolder(thread_id, folder.clone()))
                 .log_err();
         }
         if let Some(lookup) = self.branch_lookups.get_mut(&key) {
@@ -1584,9 +1584,10 @@ impl PullRequestStore {
     }
 
     /// The "Send to agent" hand-off for Review Conversations and PR Comments
-    /// of a pull request, offered to its Linked Threads. The message names the
-    /// folder of the Thread offered first, else `fallback_folder`, such as the
-    /// pull request's repository in the window. `None` when there is neither.
+    /// of a pull request, offered to its Linked Threads. Each Thread's message
+    /// names its own folder. A New Thread starts in the folder of the Thread
+    /// offered first, else in `fallback_folder`, such as the pull request's
+    /// repository in the window. `None` when there is neither.
     pub fn send_to_agent_hand_off(
         &self,
         key: &PullRequestKey,
@@ -1601,6 +1602,9 @@ impl PullRequestStore {
             .map(|thread| thread.folder.clone())
             .or(fallback_folder)?;
         hand_off.message = self.send_to_agent_message(key, &hand_off.folder, items, cx);
+        for thread in &mut hand_off.threads {
+            thread.message = Some(self.send_to_agent_message(key, &thread.folder, items, cx));
+        }
         Some(hand_off)
     }
 
@@ -1895,9 +1899,9 @@ impl PullRequestStore {
         if self.hand_off_threads.get(&key) == Some(&thread_id) {
             return;
         }
-        self.hand_off_threads.insert(key.clone(), thread_id);
+        self.hand_off_threads.insert(key, thread_id);
         self.db_writes
-            .unbounded_send(DbWrite::SaveHandOffThread(key, thread_id))
+            .unbounded_send(DatabaseWrite::SaveHandOffThread(subject.clone(), thread_id))
             .log_err();
         cx.notify();
     }
@@ -1931,6 +1935,7 @@ impl PullRequestStore {
                 .map_or(metadata.updated_at, |interacted_at| {
                     interacted_at.max(metadata.updated_at)
                 }),
+            message: None,
         })
     }
 
@@ -2275,7 +2280,7 @@ impl PullRequestStore {
                 source: LinkSource::Discovered,
             });
             self.db_writes
-                .unbounded_send(DbWrite::SaveFolder(thread_id, folder.clone()))
+                .unbounded_send(DatabaseWrite::SaveFolder(thread_id, folder.clone()))
                 .log_err();
             if let Some(lookup) = self.branch_lookups.get_mut(&key) {
                 lookup.checked_links.insert(pull_request.key.clone());
@@ -2385,7 +2390,7 @@ impl PullRequestStore {
                         );
                     }
                 }
-                writes.extend(rows.into_keys().map(DbWrite::DeleteThread));
+                writes.extend(rows.into_keys().map(DatabaseWrite::DeleteThread));
                 changed = true;
             }
             DatabaseRows::Merged => {}
@@ -2394,7 +2399,7 @@ impl PullRequestStore {
         self.threads.retain(|thread_id, _| {
             let present = thread_metadata.entry(*thread_id).is_some();
             if !present {
-                writes.push(DbWrite::DeleteThread(*thread_id));
+                writes.push(DatabaseWrite::DeleteThread(*thread_id));
                 changed = true;
             }
             present
@@ -2435,7 +2440,7 @@ impl PullRequestStore {
                 writes.extend(
                     folders
                         .iter()
-                        .map(|folder| DbWrite::SaveFolder(thread_id, folder.clone())),
+                        .map(|folder| DatabaseWrite::SaveFolder(thread_id, folder.clone())),
                 );
                 self.threads
                     .insert(thread_id, TrackedThread { metadata, folders });
@@ -2482,7 +2487,7 @@ impl PullRequestStore {
                             link: None,
                             unlinked: Vec::new(),
                         };
-                        writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
+                        writes.push(DatabaseWrite::SaveFolder(thread_id, folder.clone()));
                         folder
                     }
                 };
@@ -2498,7 +2503,7 @@ impl PullRequestStore {
                     {
                         folder.link = None;
                     }
-                    writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
+                    writes.push(DatabaseWrite::SaveFolder(thread_id, folder.clone()));
                 }
                 folders.push(folder);
             }
@@ -2506,7 +2511,7 @@ impl PullRequestStore {
                 thread
                     .folders
                     .drain(..)
-                    .map(|folder| DbWrite::DeleteFolder(thread_id, folder.path)),
+                    .map(|folder| DatabaseWrite::DeleteFolder(thread_id, folder.path)),
             );
             thread.folders = folders;
             thread.metadata = metadata;
@@ -2815,7 +2820,7 @@ impl PullRequestStore {
                     changed = true;
                 }
                 if changed {
-                    writes.push(DbWrite::SaveFolder(thread_id, folder.clone()));
+                    writes.push(DatabaseWrite::SaveFolder(thread_id, folder.clone()));
                 }
             }
 

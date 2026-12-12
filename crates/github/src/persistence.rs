@@ -10,6 +10,7 @@ use db::sqlez::{
 use db::sqlez_macros::sql;
 use gpui::SharedString;
 
+use crate::hand_off::HandOffSubject;
 use crate::merge::MergeMethod;
 use crate::pull_request::{GitHubRepository, LinkSource, PullRequestKey, WatchStopReason};
 
@@ -564,7 +565,12 @@ impl GitHubDb {
         )
     }
 
-    pub async fn save_hand_off_thread(&self, subject: String, thread_id: ThreadId) -> Result<()> {
+    pub async fn save_hand_off_thread(
+        &self,
+        subject: &HandOffSubject,
+        thread_id: ThreadId,
+    ) -> Result<()> {
+        let subject = subject.storage_key();
         self.write(move |connection| {
             let mut statement = Statement::prepare(
                 connection,

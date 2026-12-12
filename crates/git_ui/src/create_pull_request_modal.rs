@@ -16,7 +16,7 @@ use url::Url;
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
 
-use crate::git_panel::create_pull_request_url;
+use crate::git_panel::GitPanel;
 
 /// Opens the Create PR dialog for the active repository. Returns `false`
 /// when the repository isn't on GitHub, so the caller can open the browser.
@@ -287,7 +287,7 @@ impl CreatePullRequestModal {
     fn open_in_browser(&mut self, cx: &mut Context<Self>) {
         let url = match self.new_pull_request(cx) {
             Some(request) => compare_url(&request),
-            None => create_pull_request_url(&self.repository, cx).log_err(),
+            None => GitPanel::repository_create_pull_request_url(&self.repository, cx).log_err(),
         };
         if let Some(url) = url {
             cx.open_url(url.as_str());

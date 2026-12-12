@@ -27,20 +27,25 @@ impl HandOffSubject {
     pub(crate) fn storage_key(&self) -> String {
         match self {
             Self::PullRequest(key) => format!(
-                "pull_request:{}/{}/{}#{}",
-                key.repository.host.to_lowercase(),
-                key.repository.owner.to_lowercase(),
-                key.repository.name.to_lowercase(),
+                "pull_request:{}#{}",
+                repository_key(&key.repository),
                 key.number
             ),
-            Self::NewPullRequest { repository, head } => format!(
-                "new_pull_request:{}/{}/{}:{head}",
-                repository.host.to_lowercase(),
-                repository.owner.to_lowercase(),
-                repository.name.to_lowercase(),
-            ),
+            Self::NewPullRequest { repository, head } => {
+                format!("new_pull_request:{}:{head}", repository_key(repository))
+            }
         }
     }
+}
+
+/// GitHub compares repository names case-insensitively.
+fn repository_key(repository: &GitHubRepository) -> String {
+    format!(
+        "{}/{}/{}",
+        repository.host.to_lowercase(),
+        repository.owner.to_lowercase(),
+        repository.name.to_lowercase()
+    )
 }
 
 /// A Thread that can take a hand-off.
@@ -53,6 +58,9 @@ pub struct HandOffThread {
     pub folder: PathBuf,
     /// When the Thread was last updated or sent a message.
     pub last_active: DateTime<Utc>,
+    /// The message for this Thread when it differs from [`HandOff::message`],
+    /// such as one that names this Thread's folder.
+    pub message: Option<String>,
 }
 
 /// A prepared message and the Threads that could take it.
@@ -61,6 +69,7 @@ pub struct HandOff {
     pub subject: HandOffSubject,
     /// The repository folder a New Thread starts in.
     pub folder: PathBuf,
+    /// The message for a New Thread, and for Threads without their own.
     pub message: String,
     /// The Thread chosen last time for this subject first, then the others
     /// by most recent activity.
@@ -78,6 +87,15 @@ pub enum HandOffTarget {
 }
 
 impl HandOff {
+    /// The message `thread_id` gets.
+    pub fn message_for(&self, thread_id: ThreadId) -> &str {
+        self.threads
+            .iter()
+            .find(|thread| thread.thread_id == thread_id)
+            .and_then(|thread| thread.message.as_deref())
+            .unwrap_or(&self.message)
+    }
+
     /// The Thread a hand-off started from (such as its badge) takes it.
     /// Otherwise the focused Thread does if it can, else the only Thread that
     /// can, else the user picks. With no Thread to offer, it goes to a New

@@ -6,7 +6,8 @@ use chrono::{DateTime, Utc};
 use collections::HashMap;
 use futures::channel::oneshot;
 use futures::{AsyncReadExt as _, FutureExt as _};
-use gpui::{AsyncApp, BackgroundExecutor, SharedString, Task};
+use git_hosting_providers::GitHostingProviderSettings;
+use gpui::{App, AsyncApp, BackgroundExecutor, SharedString, Task};
 use http_client::{
     AsyncBody, HttpRequestExt as _, Method, RedirectPolicy, Request, StatusCode, Url,
     http::HeaderMap,
@@ -14,6 +15,7 @@ use http_client::{
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
+use settings::{GitHostingProviderKind, Settings as _};
 use util::ResultExt as _;
 
 use crate::GitHubDependencies;
@@ -22,9 +24,8 @@ use crate::checks::{
     PullRequestChecks, log_tail, sort_checks,
 };
 use crate::pull_request::{
-    ChecksStatus, Comment, CreatePullRequestError, GitHubRepository, Mergeability,
-    NewPullRequest, PullRequest, PullRequestChoice, PullRequestDiscussion, PullRequestKey,
-    PullRequestState,
+    ChecksStatus, Comment, CreatePullRequestError, GitHubRepository, Mergeability, NewPullRequest,
+    PullRequest, PullRequestChoice, PullRequestDiscussion, PullRequestKey, PullRequestState,
     ReviewConversation, ReviewDecision,
 };
 
@@ -60,15 +61,25 @@ pub(crate) fn parse_host(input: &str) -> Result<SharedString> {
         .with_context(|| format!("\"{input}\" is not a host name, such as github.com"))
 }
 
-/// Hosts that share the github.com identity, so `GH_TOKEN` and `GITHUB_TOKEN`
-/// apply to them. Every other GitHub host gets the enterprise variables only,
-/// so a github.com token never goes to a host taken from a remote URL.
-fn uses_github_com_env_tokens(host: &str) -> bool {
+/// Hosts whose API is at `api.{host}`.
+fn has_api_subdomain(host: &str) -> bool {
     host == "github.com" || host.ends_with(".ghe.com")
 }
 
+fn is_github_host_in_user_settings(host: &str, cx: &App) -> bool {
+    GitHostingProviderSettings::get_global(cx)
+        .git_hosting_providers
+        .iter()
+        .filter(|provider| matches!(provider.provider, GitHostingProviderKind::Github))
+        .filter_map(|provider| Url::parse(&provider.base_url).ok())
+        .any(|url| {
+            url.host_str()
+                .is_some_and(|provider_host| provider_host.eq_ignore_ascii_case(host))
+        })
+}
+
 fn graphql_url(host: &str) -> String {
-    if uses_github_com_env_tokens(host) {
+    if has_api_subdomain(host) {
         format!("https://api.{host}/graphql")
     } else {
         format!("https://{host}/api/graphql")
@@ -76,7 +87,7 @@ fn graphql_url(host: &str) -> String {
 }
 
 fn rest_url(host: &str, path: &str) -> String {
-    if uses_github_com_env_tokens(host) {
+    if has_api_subdomain(host) {
         format!("https://api.{host}/{path}")
     } else {
         format!("https://{host}/api/v3/{path}")
@@ -195,18 +206,44 @@ impl Client {
             return Some(token);
         }
 
-        let env_var_names: &[&str] = if uses_github_com_env_tokens(host) {
-            &["GH_TOKEN", "GITHUB_TOKEN"]
-        } else {
-            &["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]
-        };
-        for name in env_var_names {
+        for name in self.env_token_names(host, cx) {
             if let Some(token) = (self.dependencies.env_var)(name).and_then(non_empty) {
                 return Some(token);
             }
         }
 
         self.gh_token(host).await
+    }
+
+    /// The environment variables that may hold a token for `host`. A host
+    /// counts as GitHub also when only its name contains "github", and a
+    /// remote URL can name any host, so environment tokens go only to hosts
+    /// the user named: github.com, *.ghe.com, GitHub hosts in the user's
+    /// `git_hosting_providers` setting and `GH_HOST`. Project settings don't
+    /// count, as a repository could bring them.
+    fn env_token_names(&self, host: &str, cx: &AsyncApp) -> &'static [&'static str] {
+        const GITHUB_COM: &[&str] = &["GH_TOKEN", "GITHUB_TOKEN"];
+        const ENTERPRISE: &[&str] = &["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+        const GHE_COM: &[&str] = &[
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        ];
+        if host == "github.com" {
+            return GITHUB_COM;
+        }
+        if host.ends_with(".ghe.com") {
+            return GHE_COM;
+        }
+        let is_gh_host = (self.dependencies.env_var)("GH_HOST")
+            .and_then(|gh_host| parse_host(&gh_host).ok())
+            .is_some_and(|gh_host| gh_host.eq_ignore_ascii_case(host));
+        if is_gh_host || cx.update(|cx| is_github_host_in_user_settings(host, cx)) {
+            ENTERPRISE
+        } else {
+            &[]
+        }
     }
 
     /// Saves a token for `host` in the keychain. Lookups use it right away.
@@ -339,8 +376,10 @@ impl Client {
         for search in queued {
             match groups.iter_mut().find(|group| {
                 group.len() < MAX_BATCH_SIZE
-                    && group[0].repository.host == search.repository.host
-                    && group[0].token == search.token
+                    && group.first().is_some_and(|first| {
+                        first.repository.host == search.repository.host
+                            && first.token == search.token
+                    })
             }) {
                 Some(group) => group.push(search),
                 None => groups.push(vec![search]),
@@ -925,8 +964,9 @@ impl Client {
                 String::from_utf8_lossy(&response.body)
             );
         }
-        let response: GraphQlResponse<serde_json::Value> = serde_json::from_slice(&response.body)
-            .with_context(|| format!("failed to parse GitHub's response from {host}"))?;
+        let response: GraphQlResponse<serde_json::Value> =
+            serde_json::from_slice(&response.body)
+                .with_context(|| format!("failed to parse GitHub's response from {host}"))?;
         let Some(error) = response.errors.into_iter().next() else {
             return Ok(());
         };
@@ -993,16 +1033,14 @@ impl Client {
             );
         };
         let choices = |repository: GitHubRepository, nodes: Vec<PullRequestChoiceNode>| {
-            nodes
-                .into_iter()
-                .map(move |node| PullRequestChoice {
-                    key: PullRequestKey {
-                        repository: repository.clone(),
-                        number: node.number,
-                    },
-                    title: node.title.into(),
-                    head_ref_name: node.head_ref_name.into(),
-                })
+            nodes.into_iter().map(move |node| PullRequestChoice {
+                key: PullRequestKey {
+                    repository: repository.clone(),
+                    number: node.number,
+                },
+                title: node.title.into(),
+                head_ref_name: node.head_ref_name.into(),
+            })
         };
         let mut result = choices(repository.clone(), node.pull_requests.nodes).collect::<Vec<_>>();
         if let Some(parent) = node.parent {
@@ -1280,7 +1318,9 @@ query BranchPullRequests($owner: String!, $name: String!, $head: String!) {
 /// for `$owner0`, `$name0`, `$head0` and so on.
 fn batched_branch_pull_requests_query(count: usize) -> String {
     let parameters = (0..count)
-        .map(|index| format!("$owner{index}: String!, $name{index}: String!, $head{index}: String!"))
+        .map(|index| {
+            format!("$owner{index}: String!, $name{index}: String!, $head{index}: String!")
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let selections = (0..count)
@@ -1999,7 +2039,10 @@ impl ReviewConversationNode {
             can_resolve: self.viewer_can_resolve,
             can_unresolve: self.viewer_can_unresolve,
             diff_hunk: diff_hunk.into(),
-            comments: comments.into_iter().map(CommentNode::into_comment).collect(),
+            comments: comments
+                .into_iter()
+                .map(CommentNode::into_comment)
+                .collect(),
         }
     }
 }

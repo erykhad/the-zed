@@ -16,7 +16,7 @@ use collections::HashSet;
 use gpui::{App, Context, Entity, Global, SharedString, Task};
 use util::ResultExt as _;
 
-use super::{DbWrite, PullRequestStore};
+use super::{DatabaseWrite, PullRequestStore};
 use crate::checks::{Check, FixChecks, PullRequestChecks, watch_checks_message};
 use crate::persistence::{ReportedChecks, WatchRecord};
 use crate::pull_request::{
@@ -299,7 +299,7 @@ impl PullRequestStore {
                     reported_checks: None,
                 };
                 this.db_writes
-                    .unbounded_send(DbWrite::SaveWatch(record.clone()))
+                    .unbounded_send(DatabaseWrite::SaveWatch(record.clone()))
                     .log_err();
                 this.watches.insert(key.clone(), Watch::new(record));
                 // Turning a Watch on is the developer engaging with the Thread.
@@ -368,7 +368,7 @@ impl PullRequestStore {
         watch.record.wake_on_failed_checks = wake;
         watch.record.reported_checks = reported;
         self.db_writes
-            .unbounded_send(DbWrite::SaveWatch(watch.record.clone()))
+            .unbounded_send(DatabaseWrite::SaveWatch(watch.record.clone()))
             .log_err();
         cx.notify();
     }
@@ -377,7 +377,7 @@ impl PullRequestStore {
     pub fn stop_watching(&mut self, key: &PullRequestKey, cx: &mut Context<Self>) {
         if self.watches.remove(key).is_some() {
             self.db_writes
-                .unbounded_send(DbWrite::DeleteWatch(key.clone()))
+                .unbounded_send(DatabaseWrite::DeleteWatch(key.clone()))
                 .log_err();
             cx.notify();
         }
@@ -398,7 +398,7 @@ impl PullRequestStore {
         watch.pending = None;
         watch.delivery = None;
         self.db_writes
-            .unbounded_send(DbWrite::SaveWatch(watch.record.clone()))
+            .unbounded_send(DatabaseWrite::SaveWatch(watch.record.clone()))
             .log_err();
         cx.notify();
     }
@@ -407,7 +407,7 @@ impl PullRequestStore {
         let previous = self.watch_wakes.insert(thread_id, count).unwrap_or(0);
         if previous != count {
             self.db_writes
-                .unbounded_send(DbWrite::SaveWatchWakes(thread_id, count))
+                .unbounded_send(DatabaseWrite::SaveWatchWakes(thread_id, count))
                 .log_err();
         }
     }
@@ -632,7 +632,7 @@ impl PullRequestStore {
                 watch.record.seen_through = next_cursor.seen_through;
                 watch.record.seen_comment_ids = next_cursor.seen_comment_ids;
                 self.db_writes
-                    .unbounded_send(DbWrite::SaveWatch(watch.record.clone()))
+                    .unbounded_send(DatabaseWrite::SaveWatch(watch.record.clone()))
                     .log_err();
             }
             return;
@@ -773,15 +773,28 @@ impl PullRequestStore {
         watch.delivery = None;
         // The next poll builds the message again from the cursor.
         watch.pending = None;
-        if let Err(error) = result {
-            log::error!(
-                "the Thread didn't accept the Watch message for {}/{}#{}: {error:#}",
-                key.repository.owner,
-                key.repository.name,
-                key.number
-            );
-            cx.notify();
-            return;
+        match result {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                log::info!(
+                    "the Watch message for {}/{}#{} was cancelled; the next poll sends it again",
+                    key.repository.owner,
+                    key.repository.name,
+                    key.number
+                );
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                log::error!(
+                    "the Thread didn't accept the Watch message for {}/{}#{}: {error:#}",
+                    key.repository.owner,
+                    key.repository.name,
+                    key.number
+                );
+                cx.notify();
+                return;
+            }
         }
         watch.record.seen_through = cursor.seen_through;
         watch.record.seen_comment_ids = cursor.seen_comment_ids;
@@ -789,7 +802,7 @@ impl PullRequestStore {
             watch.record.reported_checks = reported_checks;
         }
         self.db_writes
-            .unbounded_send(DbWrite::SaveWatch(watch.record.clone()))
+            .unbounded_send(DatabaseWrite::SaveWatch(watch.record.clone()))
             .log_err();
         let thread_id = watch.record.thread_id;
         let wakes = self.watch_wakes(thread_id) + 1;
