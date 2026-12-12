@@ -34,24 +34,24 @@ The tab updates whenever Zed reads the pull request again. While the tab is open
 
 Zed needs a GitHub token on this computer, not on the remote machine. It uses the first one it finds:
 
-1. A token saved in Zed for the host.
+1. A token saved in Zed for the host. See [Sign in](#sign-in).
 2. For `github.com` and `*.ghe.com`: the `GH_TOKEN` environment variable, then `GITHUB_TOKEN`.
 3. For other GitHub Enterprise hosts: `GH_ENTERPRISE_TOKEN`, then `GITHUB_ENTERPRISE_TOKEN`.
-4. The token of the [GitHub CLI](https://cli.github.com): `gh auth token --hostname <host>`. Run `gh auth login` once to sign in.
+4. The token of the [GitHub CLI](https://cli.github.com): `gh auth token --hostname <host>`.
 
 A token from `GH_TOKEN` or `GITHUB_TOKEN` is never sent to a host other than `github.com` and `*.ghe.com`, so a repository whose remote points somewhere else can't capture it.
 
-The quickest way to connect is the GitHub CLI: run `gh auth login` on this computer, then switch back to Zed. Zed asks `gh` for its token again every few minutes. To use an environment variable instead, set it before starting Zed, for example `GH_TOKEN` in your shell profile.
+The quickest way to connect is to sign in from Zed. To use an environment variable instead, set it before starting Zed, for example `GH_TOKEN` in your shell profile. To use the GitHub CLI, run `gh auth login` on this computer, then switch back to Zed. Zed asks `gh` for its token again every few minutes.
 
-Without a token, Zed shows no badge. When the branch's push remote is on GitHub and no token was found, the git panel shows "Connect GitHub to see pull requests" above the branch name, with **Sign In With Token** and a link to this section. In a remote project, it adds that the token must be on this computer, not on the remote machine.
+Without a token, Zed shows no badge. When the branch's push remote is on GitHub and no token was found, the git panel shows "Sign in to GitHub to see pull requests" above the branch name, with a **Sign In** button. In a remote project, the line says to sign in on this computer, because the token must be on this computer, not on the remote machine.
 
-### Sign in with a token
+### Sign in
 
-Run `github: Sign In With Token` from the command palette, or click **Sign In With Token** in the git panel. Enter the host, such as `github.com` or your GitHub Enterprise host, and a token. A [personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) works if it can read the repositories and their pull requests. `gh auth token` prints the token the GitHub CLI uses.
+Run `github: Sign In` from the command palette, or click **Sign In** in the git panel. Enter the host, such as `github.com` or your GitHub Enterprise host, and a token. A [personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) works if it can read the repositories and their pull requests. `gh auth token` prints the token the GitHub CLI uses.
 
 Zed saves the token in the system keychain for that host only. It takes precedence over `GH_TOKEN`, `GITHUB_TOKEN`, the enterprise variables and `gh` for that host, and other hosts keep using theirs. Badges update right away, without a restart.
 
-If the keychain can't save the token, the dialog shows the error. On Linux, this happens when no Secret Service keyring, such as GNOME Keyring or KWallet, is running. Use `gh auth login` or an environment variable instead.
+If the keychain can't save the token, the dialog shows the error. On Linux, this happens when no Secret Service keyring, such as GNOME Keyring or KWallet, is running. Use an environment variable or `gh auth login` instead.
 
 ### Sign out
 

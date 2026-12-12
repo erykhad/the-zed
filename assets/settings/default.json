@@ -1736,8 +1736,8 @@
     },
     // Whether to look up GitHub pull requests for branches and show their
     // badges in the git panel. Zed calls the GitHub API from this computer
-    // with a token from `gh`, `GH_TOKEN` or `GITHUB_TOKEN`. When false, Zed
-    // makes no GitHub requests.
+    // with a token saved in Zed (`github: Sign In`), `GH_TOKEN`, `GITHUB_TOKEN`
+    // or `gh`. When false, Zed makes no GitHub requests.
     "github_integration": true,
   },
   // The list of custom Git hosting providers.

@@ -128,7 +128,7 @@ impl Render for GitHubTokenModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (headline, description, button_label) = match self.action {
             GitHubTokenAction::SignIn => (
-                "Sign In to GitHub With a Token",
+                "Sign In to GitHub",
                 "Zed saves the token in your system keychain and uses it for this host \
                  before GH_TOKEN, GITHUB_TOKEN and the GitHub CLI.",
                 "Sign In",
