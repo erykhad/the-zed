@@ -5,17 +5,18 @@ use collections::{HashMap, HashSet};
 use editor::{Editor, scroll::Autoscroll};
 use git::repository::RepoPath;
 use github::{
-    Comment, PullRequest, PullRequestDiscussion, PullRequestKey, PullRequestStore,
+    Comment, DiscussionItem, PullRequest, PullRequestDiscussion, PullRequestKey, PullRequestStore,
     ReviewConversation, ReviewConversationFile,
 };
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString,
-    Subscription, WeakEntity, Window,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Render,
+    SharedString, Subscription, WeakEntity, Window,
 };
 use language::LanguageRegistry;
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
+use project::git_store::Repository;
 use time::OffsetDateTime;
-use ui::{Disclosure, Headline, HeadlineSize, Tooltip, prelude::*};
+use ui::{Checkbox, Disclosure, Headline, HeadlineSize, Tooltip, prelude::*};
 use workspace::{
     Workspace,
     item::{Item, ItemEvent, TabTooltipContent},
@@ -55,6 +56,9 @@ pub struct PullRequestView {
     /// Review Conversations with a reply, resolve or unresolve in flight.
     pending_conversations: HashSet<SharedString>,
     conversation_errors: HashMap<SharedString, SharedString>,
+    /// Review Conversations checked for "Send Selected to Agent".
+    selected_conversations: HashSet<SharedString>,
+    send_to_agent_error: Option<SharedString>,
     focus_handle: FocusHandle,
     _store_subscription: Subscription,
 }
@@ -136,6 +140,8 @@ impl PullRequestView {
             reply_editors: HashMap::default(),
             pending_conversations: HashSet::default(),
             conversation_errors: HashMap::default(),
+            selected_conversations: HashSet::default(),
+            send_to_agent_error: None,
             focus_handle: cx.focus_handle(),
             _store_subscription: store_subscription,
         };
@@ -159,12 +165,20 @@ impl PullRequestView {
             .map(|comment| comment.id.clone())
             .collect::<HashSet<_>>();
         self.comment_bodies.retain(|id, _| ids.contains(id));
+        self.selected_conversations.retain(|id| {
+            discussion
+                .review_conversations
+                .iter()
+                .any(|conversation| conversation.id == *id)
+        });
         for comment in comments {
             match self.comment_bodies.get_mut(&comment.id) {
                 Some((source, _)) if *source == comment.body => {}
                 Some((source, markdown)) => {
                     *source = comment.body.clone();
-                    markdown.update(cx, |markdown, cx| markdown.replace(comment.body.clone(), cx));
+                    markdown.update(cx, |markdown, cx| {
+                        markdown.replace(comment.body.clone(), cx)
+                    });
                 }
                 None => {
                     let markdown = cx.new(|cx| {
@@ -292,28 +306,7 @@ impl PullRequestView {
             .workspace
             .upgrade()
             .context("The workspace was closed.")?;
-        let project_repositories = workspace
-            .read(cx)
-            .project()
-            .read(cx)
-            .git_store()
-            .read(cx)
-            .repositories()
-            .values()
-            .map(|repository| repository.entity_id())
-            .collect::<HashSet<_>>();
-        let repository = self
-            .store
-            .read(cx)
-            .repositories_for(&self.key, cx)
-            .into_iter()
-            .find(|repository| project_repositories.contains(&repository.entity_id()))
-            .with_context(|| {
-                format!(
-                    "No repository of {}/{} is open in this window.",
-                    self.key.repository.owner, self.key.repository.name
-                )
-            })?;
+        let repository = self.workspace_repository(&workspace, cx)?;
         let repo_path = RepoPath::new(conversation.path.as_ref())?;
         let project_path = repository
             .read(cx)
@@ -351,6 +344,116 @@ impl PullRequestView {
         })
         .detach_and_log_err(cx);
         Ok(())
+    }
+
+    /// The repository of this workspace that the pull request belongs to.
+    fn workspace_repository(
+        &self,
+        workspace: &Entity<Workspace>,
+        cx: &App,
+    ) -> anyhow::Result<Entity<Repository>> {
+        let project_repositories = workspace
+            .read(cx)
+            .project()
+            .read(cx)
+            .git_store()
+            .read(cx)
+            .repositories()
+            .values()
+            .map(|repository| repository.entity_id())
+            .collect::<HashSet<_>>();
+        self.store
+            .read(cx)
+            .repositories_for(&self.key, cx)
+            .into_iter()
+            .find(|repository| project_repositories.contains(&repository.entity_id()))
+            .with_context(|| {
+                format!(
+                    "No repository of {}/{} is open in this window.",
+                    self.key.repository.owner, self.key.repository.name
+                )
+            })
+    }
+
+    /// Hands Review Conversations or PR Comments to a Linked Thread, or to a
+    /// New Thread in the pull request's repository of this window.
+    fn send_to_agent(
+        &mut self,
+        items: Vec<DiscussionItem>,
+        new_thread: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let repository = self.workspace_repository(&workspace, cx);
+        let fallback_folder = repository
+            .as_ref()
+            .ok()
+            .map(|repository| repository.read(cx).work_directory_abs_path.to_path_buf());
+        let hand_off =
+            self.store
+                .read(cx)
+                .send_to_agent_hand_off(&self.key, &items, fallback_folder, cx);
+        let Some(hand_off) = hand_off else {
+            let error = repository
+                .err()
+                .map_or_else(String::new, |error| format!("{error:#}"));
+            self.send_to_agent_error =
+                Some(format!("{error} No Thread is linked to this pull request either.").into());
+            cx.notify();
+            return;
+        };
+        self.send_to_agent_error = None;
+        cx.notify();
+        // Delivering updates the workspace, which may be mid-update now.
+        window.defer(cx, move |window, cx| {
+            if new_thread {
+                crate::hand_off::deliver_to_new_thread(workspace, hand_off, window, cx);
+            } else {
+                crate::hand_off::deliver(workspace, hand_off, None, window, cx);
+            }
+        });
+    }
+
+    fn send_selected_to_agent(
+        &mut self,
+        new_thread: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(discussion) = self.store.read(cx).discussion(&self.key).cloned() else {
+            return;
+        };
+        let items = discussion
+            .review_conversations_by_file()
+            .into_iter()
+            .flat_map(|file| file.review_conversations)
+            .filter(|conversation| self.selected_conversations.contains(&conversation.id))
+            .map(DiscussionItem::ReviewConversation)
+            .collect::<Vec<_>>();
+        if items.is_empty() {
+            return;
+        }
+        self.selected_conversations.clear();
+        self.send_to_agent(items, new_thread, window, cx);
+    }
+
+    /// A "Send to Agent" button, with New Thread in its dropdown.
+    fn render_send_to_agent_button(
+        id: SharedString,
+        label: &'static str,
+        items: Vec<DiscussionItem>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let this = cx.weak_entity();
+        crate::hand_off::render_hand_off_button(id, label, false, move |new_thread, window, cx| {
+            this.update(cx, |this, cx| {
+                this.send_to_agent(items.clone(), new_thread, window, cx)
+            })
+            .ok();
+        })
     }
 
     fn pull_request(&self, cx: &App) -> Option<PullRequest> {
@@ -572,13 +675,54 @@ impl PullRequestView {
             pr_comments,
         } = &discussion;
         let files = discussion.review_conversations_by_file();
+        let selected = self.selected_conversations.len();
         v_flex()
             .gap_2()
-            .child(Self::render_section_header(
-                "Review Conversations",
-                (!review_conversations.is_empty())
-                    .then(|| format!("{} unresolved", discussion.unresolved_count())),
-            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_between()
+                    .child(Self::render_section_header(
+                        "Review Conversations",
+                        (!review_conversations.is_empty())
+                            .then(|| format!("{} unresolved", discussion.unresolved_count())),
+                    ))
+                    .when(selected > 0, |this| {
+                        let view = cx.weak_entity();
+                        this.child(
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    Label::new(format!("{selected} selected"))
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                )
+                                .child(crate::hand_off::render_hand_off_button(
+                                    "send-selected-to-agent",
+                                    "Send Selected to Agent",
+                                    false,
+                                    move |new_thread, window, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.send_selected_to_agent(new_thread, window, cx)
+                                        })
+                                        .ok();
+                                    },
+                                )),
+                        )
+                    }),
+            )
+            .when_some(self.send_to_agent_error.clone(), |this, error| {
+                this.child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Icon::new(IconName::Warning)
+                                .size(IconSize::Small)
+                                .color(Color::Error),
+                        )
+                        .child(Label::new(error).size(LabelSize::Small).color(Color::Error)),
+                )
+            })
             .when(review_conversations.is_empty(), |this| {
                 this.child(
                     Label::new("No Review Conversations.")
@@ -603,12 +747,26 @@ impl PullRequestView {
                 )
             })
             .children(pr_comments.iter().map(|comment| {
-                div()
+                h_flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
                     .border_1()
                     .border_color(cx.theme().colors().border_variant)
                     .rounded_md()
                     .p_2()
-                    .child(self.render_comment(comment, window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.render_comment(comment, window, cx)),
+                    )
+                    .child(Self::render_send_to_agent_button(
+                        format!("send-pr-comment-{}", comment.id).into(),
+                        "Send to Agent",
+                        vec![DiscussionItem::PrComment(comment.clone())],
+                        cx,
+                    ))
             }))
             .into_any_element()
     }
@@ -676,6 +834,23 @@ impl PullRequestView {
                 h_flex()
                     .gap_1()
                     .child(
+                        Checkbox::new(
+                            element_id("select-conversation", &id),
+                            self.selected_conversations.contains(&id).into(),
+                        )
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |this, state: &ToggleState, _, cx| {
+                                if state.selected() {
+                                    this.selected_conversations.insert(id.clone());
+                                } else {
+                                    this.selected_conversations.remove(&id);
+                                }
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
                         Disclosure::new(element_id("toggle-conversation", &id), is_expanded)
                             .on_click(cx.listener({
                                 let id = id.clone();
@@ -730,6 +905,12 @@ impl PullRequestView {
             .child(
                 h_flex()
                     .gap_1()
+                    .child(Self::render_send_to_agent_button(
+                        format!("send-conversation-{id}").into(),
+                        "Send to Agent",
+                        vec![DiscussionItem::ReviewConversation(conversation.clone())],
+                        cx,
+                    ))
                     .when(
                         conversation.can_reply && !self.reply_editors.contains_key(&id),
                         |this| {
@@ -793,9 +974,12 @@ impl PullRequestView {
                         .border_color(border_color)
                         .child(self.render_comment(comment, window, cx))
                 }))
-                .when_some(self.reply_editors.get(&id).cloned(), |this, editor| {
-                    this.child(self.render_reply_box(id.clone(), editor, is_pending, cx))
-                })
+                .when_some(
+                    self.reply_editors.get(&id).cloned(),
+                    |this, editor| {
+                        this.child(self.render_reply_box(id.clone(), editor, is_pending, cx))
+                    },
+                )
             })
             .when_some(self.conversation_errors.get(&id).cloned(), |this, error| {
                 this.child(
@@ -862,9 +1046,9 @@ impl PullRequestView {
                             .size(ButtonSize::Compact)
                             .label_size(LabelSize::Small)
                             .disabled(is_pending)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send_reply(id.clone(), cx)
-                            })),
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.send_reply(id.clone(), cx)),
+                            ),
                     ),
             )
     }

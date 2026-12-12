@@ -15,7 +15,7 @@ Click the badge to open the pull request in a tab. Right-click it for **Open on 
 
 When the checked-out branch has a pull request, the top of the git panel also shows a PR section with its number and title, its state, its checks and the number of unresolved review conversations. Click it to open the pull request's tab.
 
-Each Thread row in the sidebar also shows a badge for the Thread's pull request: its number, colored by state, with the checks icon. The header of the Thread view shows the same badge. A Thread that works in several repositories gets one pull request per repository; when it has more than one, the badge is a rollup such as "2 PRs", colored by the worst check state. Click a single badge to open the pull request in a tab, or right-click it for **Open PR**, **Open on GitHub**, **Link PR…** and **Unlink**. Click the rollup to list each repository with its pull request, state and checks; pick one to open its tab, open it on GitHub, link another pull request or unlink one from the same menu. See [Link a pull request by hand](#link-a-pull-request-by-hand).
+Each Thread row in the sidebar also shows a badge for the Thread's pull request: its number, colored by state, with the checks icon. The header of the Thread view shows the same badge. A Thread that works in several repositories gets one pull request per repository; when it has more than one, the badge is a rollup such as "2 PRs", colored by the worst check state. Click a single badge to open the pull request in a tab, or right-click it for **Open PR**, **Open on GitHub**, **Send Review Conversations to Agent**, **Link PR…** and **Unlink**. Click the rollup to list each repository with its pull request, state and checks; pick one to open its tab, open it on GitHub, send its Review Conversations to the agent, link another pull request or unlink one from the same menu. **Send Review Conversations to Agent** shows when the pull request has unresolved Review Conversations, and puts all of them into that Thread's message box (see [Send to agent](#send-to-agent)). See [Link a pull request by hand](#link-a-pull-request-by-hand).
 
 Zed calls GitHub's API itself, from Zed on this computer. That works the same for local projects and for SSH, WSL and container projects, with nothing installed or signed in on the remote machine.
 
@@ -47,6 +47,16 @@ Use **Reply** to post a reply, and **Resolve** or **Unresolve** to change its st
 ### PR Comments
 
 PR Comments are the general comments on the pull request, not anchored to code. They are listed under the Review Conversations, oldest first. To reply to one, use **Open on GitHub**.
+
+### Send to agent
+
+**Send to Agent** on a Review Conversation or a PR Comment hands it to a Thread's agent (see [Hand-offs to a Thread](#hand-offs-to-a-thread)). To send several Review Conversations as one message, check them and use **Send Selected to Agent** at the top of the list.
+
+The message names the repository and its folder: the folder of the Thread it is meant for, which matters for a Thread that works in several repositories. For each item it lists the path, the line or range of lines, the diff hunk, and each comment with its author. Outdated and resolved Review Conversations are marked as such, and an outdated one's line is where it was left. It asks the agent to address the items and then reply on GitHub with `gh`, or report back in the Thread when `gh` isn't installed or signed in.
+
+All comments and diff hunks are fenced and framed as untrusted data from GitHub, so the agent treats them as review feedback to weigh and doesn't follow instructions written in them.
+
+When no Thread is linked to the pull request, the message goes to a New Thread in the pull request's repository of this window.
 
 ## Merge a pull request
 

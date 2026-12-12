@@ -123,11 +123,12 @@ fn pick_thread(
 /// A hand-off button with a dropdown that offers New Thread instead.
 /// `on_hand_off` gets whether New Thread was chosen.
 pub(crate) fn render_hand_off_button(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: &'static str,
     disabled: bool,
     on_hand_off: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> SplitButton {
+    let id = id.into();
     let on_hand_off = std::rc::Rc::new(on_hand_off);
     let menu = PopoverMenu::new(SharedString::from(format!("{id}-menu")))
         .trigger(
@@ -149,7 +150,7 @@ pub(crate) fn render_hand_off_button(
             }
         });
     SplitButton::new(
-        ButtonLike::new_rounded_left(id)
+        ButtonLike::new_rounded_left(id.clone())
             .size(ButtonSize::Compact)
             .disabled(disabled)
             .child(Label::new(label).size(LabelSize::Small).mx_0p5())
