@@ -100,7 +100,10 @@ fn a_prompt_waiting_for_you_holds_the_restart_back() {
             .expect("restart when idle");
         scheduler.advance_clock(IDLE_TIMEOUT * 6);
         scheduler.run();
-        assert!(!exit.is_ready(), "a prompt waiting for you holds the restart back");
+        assert!(
+            !exit.is_ready(),
+            "a prompt waiting for you holds the restart back"
+        );
 
         responder
             .respond(json!({"outcome": {"outcome": "selected", "optionId": "allow"}}))

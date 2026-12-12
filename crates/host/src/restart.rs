@@ -98,7 +98,10 @@ pub(crate) fn with_version(mut response: Value, version: Option<&HostVersion>) -
             .entry("_meta")
             .or_insert_with(|| json!({}))
             .as_object_mut()
-        && let Some(zed) = meta.entry("zed").or_insert_with(|| json!({})).as_object_mut()
+        && let Some(zed) = meta
+            .entry("zed")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
     {
         zed.insert("host".into(), version);
     }

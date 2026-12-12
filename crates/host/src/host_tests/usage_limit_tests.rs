@@ -463,7 +463,10 @@ fn a_usage_reset_wait_holds_a_restart_when_idle_back() {
             .expect("restart when idle");
         scheduler.advance_clock(IDLE_TIMEOUT * 6);
         scheduler.run();
-        assert!(!exit.is_ready(), "the wait for the reset holds the restart back");
+        assert!(
+            !exit.is_ready(),
+            "the wait for the reset holds the restart back"
+        );
 
         host.set_continue_after_usage_limit(false);
         scheduler.run();
