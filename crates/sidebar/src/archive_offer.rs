@@ -11,7 +11,7 @@ use workspace::MultiWorkspace;
 use crate::{ListEntry, Sidebar};
 
 /// Lets Thread views offer to archive their Thread through the sidebar.
-pub fn init(cx: &mut App) {
+pub(crate) fn init(cx: &mut App) {
     cx.set_global(ThreadArchiveOffer(Rc::new(|thread_id, _, cx| {
         cx.new(|cx| ArchiveOfferCallout::new(thread_id, cx)).into()
     })));

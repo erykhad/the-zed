@@ -12,6 +12,7 @@ mod diagnostics;
 pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
+pub mod hand_off;
 mod host_threads;
 mod mention_image;
 mod mention_set;
@@ -437,6 +438,14 @@ impl Agent {
         }
     }
 }
+
+/// Renders the pull request badge of a Thread in the Thread view header. The
+/// GitHub integration sets it, because it depends on this crate.
+pub struct ThreadPullRequestBadge(
+    pub Rc<dyn Fn(ThreadId, &mut Window, &mut App) -> Option<gpui::AnyElement>>,
+);
+
+impl gpui::Global for ThreadPullRequestBadge {}
 
 /// Content to initialize a new agent with.
 pub enum AgentInitialContent {

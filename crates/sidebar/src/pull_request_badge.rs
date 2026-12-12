@@ -1,36 +1,94 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use github::{ChecksStatus, LinkedPullRequest, PullRequest, PullRequestKey, PullRequestState};
-use gpui::AnyElement;
+use agent_ui::{AgentPanel, ThreadId, ThreadPullRequestBadge};
+use github::{
+    ChecksStatus, LinkedPullRequest, PullRequest, PullRequestKey, PullRequestState,
+    PullRequestStore,
+};
+use gpui::{AnyElement, Focusable as _};
 use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*, right_click_menu};
+use workspace::Workspace;
 use zed_actions::git::CreatePullRequestInFolder;
 
-/// Opens a pull request's tab.
-pub(crate) type OpenPullRequest = Rc<dyn Fn(&PullRequestKey, &mut Window, &mut App)>;
+use crate::link_pull_request_modal::open_link_pull_request;
 
-/// The badge for a Thread row's Linked Pull Requests: the pull request itself
-/// when there is one, which opens its tab, or a rollup colored by the worst
-/// check state, which lists each repository's pull request and offers
-/// Create PR for the Thread's repositories without one.
-pub(crate) fn render_linked_pull_requests(
+/// Shows the badge in the Thread view header too, which `agent_ui` can't
+/// render itself because the GitHub integration depends on it.
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(ThreadPullRequestBadge(Rc::new(|thread_id, _window, cx| {
+        render_thread_badge(0, thread_id, cx)
+    })));
+    cx.observe_new::<AgentPanel>(|_, _, cx| {
+        if let Some(store) = PullRequestStore::global(cx) {
+            cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        }
+    })
+    .detach();
+}
+
+/// The badge for a Thread's Linked Pull Requests, the same on its sidebar
+/// row and in the Thread view header.
+pub(crate) fn render_thread_badge(ix: usize, thread_id: ThreadId, cx: &App) -> Option<AnyElement> {
+    let store = PullRequestStore::global(cx)?;
+    let store = store.read(cx);
+    render_linked_pull_requests(
+        ix,
+        thread_id,
+        store.linked_pull_requests(thread_id, cx),
+        store.folders_without_pull_request(thread_id, cx),
+    )
+}
+
+/// The pull request itself when there is one, which opens its tab, or a
+/// rollup colored by the worst check state, which lists each repository's
+/// pull request and offers Create PR for the Thread's repositories without
+/// one. Both menus offer Link PR… and Unlink.
+fn render_linked_pull_requests(
     ix: usize,
+    thread_id: ThreadId,
     linked: Vec<LinkedPullRequest>,
     folders_without_pull_request: Vec<PathBuf>,
-    open: OpenPullRequest,
 ) -> Option<AnyElement> {
     match linked.as_slice() {
         [] => None,
         [linked] if folders_without_pull_request.is_empty() => {
-            Some(render_single(ix, &linked.pull_request, open))
+            Some(render_single(ix, thread_id, linked))
         }
         _ => Some(render_rollup(
             ix,
+            thread_id,
             linked,
             folders_without_pull_request,
-            open,
         )),
     }
+}
+
+/// Opens a pull request's tab in the window's active workspace. The action
+/// is dispatched from the workspace, so it works from outside it, as from
+/// the sidebar.
+fn open_pull_request(key: &PullRequestKey, window: &mut Window, cx: &mut App) {
+    if let Some(workspace) = Workspace::for_window(window, cx) {
+        workspace
+            .read(cx)
+            .focus_handle(cx)
+            .dispatch_action(&key.open_action(), window, cx);
+    }
+}
+
+fn unlink(thread_id: ThreadId, folder: &Path, key: &PullRequestKey, cx: &mut App) {
+    if let Some(store) = PullRequestStore::global(cx) {
+        store.update(cx, |store, cx| {
+            store.unlink_pull_request(thread_id, folder, key, cx)
+        });
+    }
+}
+
+fn reference(key: &PullRequestKey) -> String {
+    format!(
+        "{}/{}#{}",
+        key.repository.owner, key.repository.name, key.number
+    )
 }
 
 fn folder_name(folder: &Path) -> String {
@@ -67,7 +125,8 @@ fn summary(pull_request: &PullRequest) -> String {
         .join(" · ")
 }
 
-fn render_single(ix: usize, pull_request: &PullRequest, open: OpenPullRequest) -> AnyElement {
+fn render_single(ix: usize, thread_id: ThreadId, linked: &LinkedPullRequest) -> AnyElement {
+    let pull_request = &linked.pull_request;
     let (_, state_color) = state_style(pull_request.state);
     let checks = pull_request.checks.map(checks_style);
     let title = SharedString::from(format!(
@@ -99,21 +158,29 @@ fn render_single(ix: usize, pull_request: &PullRequest, open: OpenPullRequest) -
         )
         .tooltip(move |_, cx| Tooltip::with_meta(title.clone(), None, details.clone(), cx))
         .on_click({
-            let open = open.clone();
             let key = pull_request.key.clone();
-            move |_, window, cx| open(&key, window, cx)
+            move |_, window, cx| open_pull_request(&key, window, cx)
         });
     let key = pull_request.key.clone();
     let url = pull_request.url.clone();
+    let folder = linked.folder.clone();
     right_click_menu(("thread-pull-request-menu", ix))
         .trigger(move |_, _, _| badge)
         .menu(move |window, cx| {
-            let open = open.clone();
             let key = key.clone();
             let url = url.clone();
+            let folder = folder.clone();
             ContextMenu::build(window, cx, move |menu, _, _| {
-                menu.entry("Open PR", None, move |window, cx| open(&key, window, cx))
-                    .entry("Open on GitHub", None, move |_, cx| cx.open_url(&url))
+                menu.entry("Open PR", None, {
+                    let key = key.clone();
+                    move |window, cx| open_pull_request(&key, window, cx)
+                })
+                .entry("Open on GitHub", None, move |_, cx| cx.open_url(&url))
+                .separator()
+                .entry("Link PR…", None, move |window, cx| {
+                    open_link_pull_request(thread_id, window, cx)
+                })
+                .entry("Unlink", None, move |_, cx| unlink(thread_id, &folder, &key, cx))
             })
         })
         .into_any_element()
@@ -121,9 +188,9 @@ fn render_single(ix: usize, pull_request: &PullRequest, open: OpenPullRequest) -
 
 fn render_rollup(
     ix: usize,
+    thread_id: ThreadId,
     linked: Vec<LinkedPullRequest>,
     folders_without_pull_request: Vec<PathBuf>,
-    open: OpenPullRequest,
 ) -> AnyElement {
     let worst_checks = linked
         .iter()
@@ -160,7 +227,6 @@ fn render_rollup(
         )
         .menu(move |window, cx| {
             let linked = linked.clone();
-            let open = open.clone();
             let folders_without_pull_request = folders_without_pull_request.clone();
             Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                 for linked in &linked {
@@ -173,19 +239,15 @@ fn render_rollup(
                         pull_request.key.number,
                         summary(pull_request)
                     );
-                    let open = open.clone();
                     let key = pull_request.key.clone();
-                    menu = menu.entry(label, None, move |window, cx| open(&key, window, cx));
+                    menu = menu.entry(label, None, move |window, cx| {
+                        open_pull_request(&key, window, cx)
+                    });
                 }
                 menu = menu.separator().header("Open on GitHub");
                 for linked in &linked {
                     let pull_request = &linked.pull_request;
-                    let label = format!(
-                        "{}/{}#{}",
-                        pull_request.key.repository.owner,
-                        pull_request.key.repository.name,
-                        pull_request.key.number,
-                    );
+                    let label = reference(&pull_request.key);
                     let url = pull_request.url.clone();
                     menu = menu.entry(label, None, move |_, cx| cx.open_url(&url));
                 }
@@ -203,6 +265,21 @@ fn render_rollup(
                             cx,
                         );
                     });
+                }
+                menu = menu
+                    .separator()
+                    .entry("Link PR…", None, move |window, cx| {
+                        open_link_pull_request(thread_id, window, cx)
+                    });
+                for linked in &linked {
+                    let label = format!(
+                        "Unlink {}: {}",
+                        folder_name(&linked.folder),
+                        reference(&linked.pull_request.key)
+                    );
+                    let folder = linked.folder.clone();
+                    let key = linked.pull_request.key.clone();
+                    menu = menu.entry(label, None, move |_, cx| unlink(thread_id, &folder, &key, cx));
                 }
                 menu
             }))

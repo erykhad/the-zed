@@ -4894,6 +4894,7 @@ name = "git_ui"
 version = "0.1.0"
 dependencies = [
  "agent_settings",
+ "agent_ui",
  "anyhow",
  "askpass",
  "async-channel 2.5.0",
@@ -12440,6 +12441,7 @@ dependencies = [
  "async-channel 2.5.0",
  "chrono",
  "client",
+ "collections",
  "db",
  "editor",
  "extension",
@@ -12455,6 +12457,7 @@ dependencies = [
  "menu",
  "node_runtime",
  "notifications",
+ "picker",
  "platform_title_bar",
  "pretty_assertions",
  "project",

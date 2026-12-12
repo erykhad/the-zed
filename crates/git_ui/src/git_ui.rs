@@ -54,6 +54,7 @@ pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
 mod github_token_modal;
+mod hand_off;
 mod merge_pull_request_modal;
 pub mod multi_diff_view;
 pub mod picker_prompt;

@@ -1,4 +1,5 @@
-pub mod archive_offer;
+mod archive_offer;
+mod link_pull_request_modal;
 mod pull_request_badge;
 mod thread_switcher;
 
@@ -102,6 +103,12 @@ gpui::actions!(
         DumpWorkspaceInfo,
     ]
 );
+
+/// Shows each Thread's pull request badge in the Thread view header too.
+pub fn init(cx: &mut App) {
+    archive_offer::init(cx);
+    pull_request_badge::init(cx);
+}
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum SerializedSidebarView {
@@ -6275,14 +6282,13 @@ impl Sidebar {
             (thread.icon, thread.icon_from_external_svg.clone())
         };
 
-        let pull_request_badge = github::PullRequestStore::global(cx).and_then(|store| {
-            let store = store.read(cx);
-            pull_request_badge::render_linked_pull_requests(
-                ix,
-                store.linked_pull_requests(thread.metadata.thread_id, cx),
-                store.folders_without_pull_request(thread.metadata.thread_id, cx),
-                self.pull_request_opener(),
-            )
+        let pull_request_badge =
+            pull_request_badge::render_thread_badge(ix, thread.metadata.thread_id, cx);
+        let can_link_pull_request = github::PullRequestStore::global(cx).is_some_and(|store| {
+            !store
+                .read(cx)
+                .link_folders(thread.metadata.thread_id, cx)
+                .is_empty()
         });
 
         let archive_offer =
@@ -6523,6 +6529,14 @@ impl Sidebar {
                                         });
                                     }
                                 }
+                            });
+                        }
+
+                        if can_link_pull_request {
+                            menu = menu.entry("Link PR…", None, move |window, cx| {
+                                link_pull_request_modal::open_link_pull_request(
+                                    thread_id, window, cx,
+                                )
                             });
                         }
 
@@ -7503,24 +7517,6 @@ impl Sidebar {
             )
             .child(div().flex_1())
             .child(self.render_recent_projects_button(cx))
-    }
-
-    /// Opens a pull request's tab in the active workspace. The sidebar isn't
-    /// inside the workspace, so the action is dispatched from its focused pane.
-    fn pull_request_opener(&self) -> pull_request_badge::OpenPullRequest {
-        let multi_workspace = self.multi_workspace.clone();
-        Rc::new(move |key, window, cx| {
-            let Some(workspace) = multi_workspace
-                .upgrade()
-                .map(|multi_workspace| multi_workspace.read(cx).workspace().clone())
-            else {
-                return;
-            };
-            workspace
-                .read(cx)
-                .focus_handle(cx)
-                .dispatch_action(&key.open_action(), window, cx);
-        })
     }
 
     fn active_workspace(&self, cx: &App) -> Option<Entity<Workspace>> {
