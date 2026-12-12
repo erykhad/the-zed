@@ -33,12 +33,15 @@ pub enum ExitReason {
     Unattended,
 }
 
-/// Whether a Thread in `status` keeps the Host up. Running and waiting (for
-/// you, or for the usage reset) do; needs sign-in and stopped don't.
+/// Whether a Thread in `status` keeps the Host up. A usage-reset wait counts
+/// through `Host::is_waiting_for_usage_reset` instead, which leaves out a
+/// wait with no known reset time.
 pub(crate) fn keeps_host_up(status: ThreadStatus) -> bool {
     match status {
         ThreadStatus::Running => true,
-        ThreadStatus::Stopped | ThreadStatus::Unknown => false,
+        ThreadStatus::Stopped | ThreadStatus::WaitingForUsageReset | ThreadStatus::Unknown => {
+            false
+        }
     }
 }
 

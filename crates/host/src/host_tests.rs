@@ -13,6 +13,7 @@ use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 mod lifecycle_tests;
 mod records_tests;
+mod usage_limit_tests;
 
 const AGENT_ID: &str = "claude-acp";
 /// The test clock's time when a test starts, as records report it.

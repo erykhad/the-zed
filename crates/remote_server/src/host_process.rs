@@ -11,7 +11,9 @@ use futures::{
 };
 use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
 use gpui_tokio::Tokio;
-use host::{AgentLauncher, AgentProcess, ExitRules, Host, HostNotice, LaunchDescription};
+use host::{
+    AgentLauncher, AgentProcess, ClaudeUsageEndpoint, ExitRules, Host, HostNotice, LaunchDescription,
+};
 use http_client::{HttpClient, read_no_proxy_from_env};
 use net::async_net::{UnixListener, UnixStream};
 use node_runtime::NodeRuntime;
@@ -23,7 +25,7 @@ use project::{
 use release_channel::{AppCommitSha, AppVersion, RELEASE_CHANNEL};
 use remote::json_log::LogRecord;
 use reqwest_client::ReqwestClient;
-use settings::{Settings as _, watch_config_file};
+use settings::{Settings as _, SettingsFile, SettingsStore, watch_config_file};
 use std::{
     cell::RefCell,
     fs::File,
@@ -150,6 +152,7 @@ pub(crate) fn execute_host() -> Result<()> {
         let node_runtime =
             NodeRuntime::new(http_client.clone(), shell_env_loaded_rx, node_settings_rx);
         AgentRegistryStore::init_global(cx, fs.clone(), http_client.clone());
+        let usage_endpoint = ClaudeUsageEndpoint::new(http_client.clone());
         let launcher = HostAgentLauncher::new(fs, http_client, node_runtime, None, no_browser, cx);
         let executor = cx.background_executor().scheduler_executor();
         cx.spawn(async move |cx| {
@@ -161,9 +164,17 @@ pub(crate) fn execute_host() -> Result<()> {
                     return;
                 }
             };
+            host.set_usage_endpoint(usage_endpoint);
             if logind_kills_host {
                 host.add_notice(HostNotice::LogindKillsHost);
             }
+            let settings_subscription = cx.update(|cx| {
+                host.set_continue_after_usage_limit(continue_after_usage_limit(cx));
+                let host = host.clone();
+                cx.observe_global::<SettingsStore>(move |cx| {
+                    host.set_continue_after_usage_limit(continue_after_usage_limit(cx));
+                })
+            });
             cx.spawn({
                 let host = host.clone();
                 async move |cx| {
@@ -187,10 +198,26 @@ pub(crate) fn execute_host() -> Result<()> {
                     }
                 }
             }
+            drop(settings_subscription);
         })
         .detach();
     });
     Ok(())
+}
+
+/// Read from the remote's own settings only, like the Host's agents.
+fn continue_after_usage_limit(cx: &App) -> bool {
+    let store = cx.global::<SettingsStore>();
+    [SettingsFile::Server, SettingsFile::Default]
+        .into_iter()
+        .find_map(|file| {
+            store
+                .get_content_for_file(file)?
+                .agent
+                .as_ref()?
+                .continue_after_usage_limit
+        })
+        .unwrap_or(true)
 }
 
 fn host_http_client(cx: &App) -> Result<Arc<dyn HttpClient>> {
@@ -859,8 +886,7 @@ mod logind {
 mod tests {
     use super::*;
     use futures::TryStreamExt as _;
-    use gpui::TestAppContext;
-    use settings::SettingsStore;
+    use gpui::{BorrowAppContext as _, TestAppContext};
 
     #[gpui::test]
     async fn host_launches_agents_from_the_remote_settings_only(cx: &mut TestAppContext) {
@@ -910,6 +936,25 @@ mod tests {
             .resolve(&host::AgentId::from("client-only"))
             .await
             .expect_err("an agent only the client's settings define");
+    }
+
+    #[gpui::test]
+    fn continue_after_usage_limit_comes_from_the_remote_settings_only(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut store = SettingsStore::test(cx);
+            store
+                .set_user_settings(r#"{"agent": {"continue_after_usage_limit": false}}"#, cx)
+                .expect("user settings");
+            cx.set_global(store);
+            assert!(continue_after_usage_limit(cx), "on by default");
+
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store
+                    .set_server_settings(r#"{"agent": {"continue_after_usage_limit": false}}"#, cx)
+                    .expect("server settings");
+            });
+            assert!(!continue_after_usage_limit(cx));
+        });
     }
 
     #[test]
