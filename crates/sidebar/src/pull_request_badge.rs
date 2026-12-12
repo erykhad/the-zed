@@ -5,11 +5,12 @@ use agent_ui::hand_off::{HandOffDestination, hand_off};
 use agent_ui::{AgentPanel, ThreadId, ThreadPullRequestBadge};
 use github::{
     ChecksStatus, LinkedPullRequest, PullRequest, PullRequestKey, PullRequestState,
-    PullRequestStore,
+    PullRequestStore, WatchStatus,
 };
 use gpui::{AnyElement, Focusable as _};
 use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*, right_click_menu};
-use workspace::Workspace;
+use workspace::notifications::NotificationId;
+use workspace::{Toast, Workspace};
 use zed_actions::git::CreatePullRequestInFolder;
 
 use crate::link_pull_request_modal::open_link_pull_request;
@@ -19,6 +20,11 @@ use crate::link_pull_request_modal::open_link_pull_request;
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(ThreadPullRequestBadge(Rc::new(|thread_id, _window, cx| {
         render_thread_badge(0, thread_id, cx)
+    })));
+    cx.set_global(github::WatchThreadLoader(Rc::new(|thread_id, cx| {
+        if !agent_ui::hand_off::load_thread_without_focus(thread_id, cx) {
+            log::info!("no window shows the project of watched Thread {thread_id:?}");
+        }
     })));
     cx.observe_new::<AgentPanel>(|_, _, cx| {
         if let Some(store) = PullRequestStore::global(cx) {
@@ -38,6 +44,7 @@ pub(crate) fn render_thread_badge(ix: usize, thread_id: ThreadId, cx: &App) -> O
         thread_id,
         store.linked_pull_requests(thread_id, cx),
         store.folders_without_pull_request(thread_id, cx),
+        store.thread_watches(thread_id),
     )
 }
 
@@ -50,19 +57,128 @@ fn render_linked_pull_requests(
     thread_id: ThreadId,
     linked: Vec<LinkedPullRequest>,
     folders_without_pull_request: Vec<PathBuf>,
+    watches: Vec<WatchStatus>,
 ) -> Option<AnyElement> {
-    match linked.as_slice() {
-        [] => None,
+    let badge = match linked.as_slice() {
+        [] => return None,
         [linked] if folders_without_pull_request.is_empty() => {
-            Some(render_single(ix, thread_id, linked))
+            render_single(ix, thread_id, linked, &watches)
         }
-        _ => Some(render_rollup(
+        _ => render_rollup(
             ix,
             thread_id,
             linked,
             folders_without_pull_request,
-        )),
+            watches.clone(),
+        ),
+    };
+    Some(
+        h_flex()
+            .gap_1()
+            .children(render_watch_marker(ix, &watches))
+            .child(badge)
+            .into_any_element(),
+    )
+}
+
+/// An eye while the Thread watches a pull request. A Watch that stopped
+/// shows a crossed-out eye, with the reason in its tooltip.
+fn render_watch_marker(ix: usize, watches: &[WatchStatus]) -> Option<AnyElement> {
+    let watching = watches
+        .iter()
+        .filter(|watch| watch.stop_reason.is_none())
+        .map(|watch| reference(&watch.key))
+        .collect::<Vec<_>>();
+    let stopped = watches
+        .iter()
+        .filter_map(|watch| {
+            let reason = watch.stop_reason?;
+            Some(format!(
+                "{}: {}",
+                reference(&watch.key),
+                reason.description()
+            ))
+        })
+        .collect::<Vec<_>>();
+    let (icon, color, title) = if !watching.is_empty() {
+        (
+            IconName::Eye,
+            Color::Accent,
+            format!("Watching {}", watching.join(", ")),
+        )
+    } else if !stopped.is_empty() {
+        (
+            IconName::EyeOff,
+            Color::Warning,
+            "Watch stopped".to_string(),
+        )
+    } else {
+        return None;
+    };
+    let details = SharedString::from(stopped.join("\n"));
+    let title = SharedString::from(title);
+    Some(
+        div()
+            .id(("thread-watch-marker", ix))
+            .child(Icon::new(icon).size(IconSize::XSmall).color(color))
+            .tooltip(move |_, cx| {
+                if details.is_empty() {
+                    Tooltip::simple(title.clone(), cx)
+                } else {
+                    Tooltip::with_meta(title.clone(), None, details.clone(), cx)
+                }
+            })
+            .into_any_element(),
+    )
+}
+
+/// Whether the Thread watches the pull request now.
+fn is_watching(watches: &[WatchStatus], key: &PullRequestKey) -> bool {
+    watches
+        .iter()
+        .any(|watch| watch.key == *key && watch.stop_reason.is_none())
+}
+
+/// Turns the Thread's Watch of a pull request off, or on, moving it from
+/// another Thread with a notice.
+fn toggle_watch(
+    thread_id: ThreadId,
+    key: &PullRequestKey,
+    watching: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(store) = PullRequestStore::global(cx) else {
+        return;
+    };
+    if watching {
+        store.update(cx, |store, cx| store.stop_watching(key, cx));
+        return;
     }
+    let Some(workspace) = Workspace::for_window(window, cx) else {
+        return;
+    };
+    let started = store.update(cx, |store, cx| store.watch_pull_request(thread_id, key, cx));
+    window
+        .spawn(cx, async move |cx| {
+            let started = started.await;
+            cx.update(|_, cx| {
+                workspace.update(cx, |workspace, cx| match started {
+                    Ok(started) => {
+                        if let Some(notice) = started.notice() {
+                            struct WatchMovedToast;
+                            workspace.show_toast(
+                                Toast::new(NotificationId::unique::<WatchMovedToast>(), notice)
+                                    .autohide(),
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => workspace.show_error(error, cx),
+                })
+            })
+        })
+        .detach_and_log_err(cx);
 }
 
 /// Opens a pull request's tab in the window's active workspace. The action
@@ -161,7 +277,12 @@ fn summary(pull_request: &PullRequest) -> String {
         .join(" · ")
 }
 
-fn render_single(ix: usize, thread_id: ThreadId, linked: &LinkedPullRequest) -> AnyElement {
+fn render_single(
+    ix: usize,
+    thread_id: ThreadId,
+    linked: &LinkedPullRequest,
+    watches: &[WatchStatus],
+) -> AnyElement {
     let pull_request = &linked.pull_request;
     let (_, state_color) = state_style(pull_request.state);
     let checks = pull_request.checks.map(checks_style);
@@ -201,6 +322,7 @@ fn render_single(ix: usize, thread_id: ThreadId, linked: &LinkedPullRequest) -> 
     let url = pull_request.url.clone();
     let folder = linked.folder.clone();
     let has_unresolved = pull_request.unresolved_review_conversations > 0;
+    let watching = is_watching(watches, &pull_request.key);
     right_click_menu(("thread-pull-request-menu", ix))
         .trigger(move |_, _, _| badge)
         .menu(move |window, cx| {
@@ -221,6 +343,10 @@ fn render_single(ix: usize, thread_id: ThreadId, linked: &LinkedPullRequest) -> 
                         move |window, cx| send_unresolved_to_agent(thread_id, &key, window, cx),
                     )
                 })
+                .toggleable_entry("Watch PR", watching, IconPosition::Start, None, {
+                    let key = key.clone();
+                    move |window, cx| toggle_watch(thread_id, &key, watching, window, cx)
+                })
                 .separator()
                 .entry("Link PR…", None, move |window, cx| {
                     open_link_pull_request(thread_id, window, cx)
@@ -238,6 +364,7 @@ fn render_rollup(
     thread_id: ThreadId,
     linked: Vec<LinkedPullRequest>,
     folders_without_pull_request: Vec<PathBuf>,
+    watches: Vec<WatchStatus>,
 ) -> AnyElement {
     let worst_checks = linked
         .iter()
@@ -275,6 +402,7 @@ fn render_rollup(
         .menu(move |window, cx| {
             let linked = linked.clone();
             let folders_without_pull_request = folders_without_pull_request.clone();
+            let watches = watches.clone();
             Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                 for linked in &linked {
                     let pull_request = &linked.pull_request;
@@ -317,6 +445,23 @@ fn render_rollup(
                     menu = menu.entry(label, None, move |window, cx| {
                         send_unresolved_to_agent(thread_id, &key, window, cx)
                     });
+                }
+                menu = menu.separator().header("Watch PR");
+                for linked in &linked {
+                    let label = format!(
+                        "{}: {}",
+                        folder_name(&linked.folder),
+                        reference(&linked.pull_request.key)
+                    );
+                    let key = linked.pull_request.key.clone();
+                    let watching = is_watching(&watches, &key);
+                    menu = menu.toggleable_entry(
+                        label,
+                        watching,
+                        IconPosition::Start,
+                        None,
+                        move |window, cx| toggle_watch(thread_id, &key, watching, window, cx),
+                    );
                 }
                 if !folders_without_pull_request.is_empty() {
                     menu = menu.separator();

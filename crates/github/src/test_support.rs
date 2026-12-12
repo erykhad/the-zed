@@ -291,6 +291,7 @@ impl FakeReviewConversation {
             author: Some(author.to_string()),
             body: body.to_string(),
             created_at: format!("2026-01-01T00:{:02}:00Z", index % 60),
+            published_at: None,
             diff_hunk: format!("@@ -1,1 +1,1 @@ {}", self.path),
         });
         self
@@ -305,6 +306,8 @@ pub struct FakeComment {
     pub body: String,
     /// In RFC 3339.
     pub created_at: String,
+    /// In RFC 3339. `None` means the same as `created_at`.
+    pub published_at: Option<String>,
     /// The diff hunk a review comment was left on. Unused for PR Comments.
     pub diff_hunk: String,
 }
@@ -316,6 +319,7 @@ impl FakeComment {
             author: Some(author.to_string()),
             body: body.to_string(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
+            published_at: None,
             diff_hunk: String::new(),
         }
     }
@@ -385,6 +389,8 @@ struct FakeGitHubState {
     merges_forbidden: HashSet<(String, String, String)>,
     /// `owner/name:branch` of each branch deleted through the API.
     deleted_branches: Vec<String>,
+    /// Whether every request fails with a server error.
+    unavailable: bool,
     /// GitHub Actions job logs by `(host, owner, name, job id)`.
     job_logs: HashMap<(String, String, String, u64), String>,
 }
@@ -586,6 +592,11 @@ impl FakeGitHub {
         self.state.lock().rate_limits.push_back(seconds);
     }
 
+    /// Makes every request fail with a server error until set back.
+    pub fn set_unavailable(&self, unavailable: bool) {
+        self.state.lock().unavailable = unavailable;
+    }
+
     pub fn requests(&self) -> Vec<FakeRequest> {
         self.state.lock().requests.clone()
     }
@@ -682,6 +693,10 @@ async fn handle_request(
             ))?);
     }
 
+    if state.unavailable {
+        return json_response(502, json!({ "message": "Server Error" }));
+    }
+
     let parsed = Url::parse(&url)?;
     let url_host = parsed.host_str().unwrap_or_default().to_string();
     let path = parsed.path().to_string();
@@ -701,6 +716,12 @@ async fn handle_request(
         if let Some(response) = handle_discussion_request(&mut state, &host, &query, variables.clone())
         {
             return json_response(200, response);
+        }
+        if query.contains("query Viewer") {
+            return json_response(
+                200,
+                json!({ "data": { "viewer": { "login": state.viewer_login } } }),
+            );
         }
         if query.contains("query BranchPullRequests(") {
             let variables = variables.unwrap_or_default();
@@ -1125,6 +1146,7 @@ fn comments_page(comments: &[FakeComment], after: Option<&str>) -> Value {
                 "author": comment.author.as_ref().map(|login| json!({ "login": login })),
                 "body": comment.body,
                 "createdAt": comment.created_at,
+                "publishedAt": comment.published_at.as_ref().unwrap_or(&comment.created_at),
                 "url": format!("https://github.com/comment/{}", comment.id),
                 "diffHunk": comment.diff_hunk,
             }))
@@ -1251,6 +1273,7 @@ fn handle_discussion_request(
                 author: Some(viewer_login),
                 body: variable("body").unwrap_or_default(),
                 created_at: "2026-01-02T00:00:00Z".to_string(),
+                published_at: None,
                 diff_hunk: String::new(),
             });
             Some(json!({ "data": { field: { "comment": { "id": format!("{id}-reply-{index}") } } } }))

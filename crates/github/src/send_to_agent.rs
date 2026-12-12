@@ -2,6 +2,9 @@
 
 use std::path::Path;
 
+use collections::HashMap;
+use gpui::SharedString;
+
 use crate::hand_off::{fence_for, gh_repo_argument, repository_line};
 use crate::pull_request::{Comment, PullRequestKey, ReviewConversation};
 
@@ -20,6 +23,70 @@ pub fn discussion_message(
     folder: &Path,
     key: &PullRequestKey,
     items: &[DiscussionItem],
+) -> String {
+    message_with_notes(repository_name, folder, key, items, &HashMap::default())
+}
+
+/// A Review Conversation the Watch sends, with the comment IDs in it that
+/// are new since its last message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WatchedConversation {
+    pub review_conversation: ReviewConversation,
+    pub new_comments: Vec<NewComment>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewComment {
+    pub id: SharedString,
+    /// It was published while Zed wasn't running.
+    pub arrived_while_closed: bool,
+}
+
+/// The automatic message the Watch sends for new comments in Review
+/// Conversations of `key`. Its first line says the Watch sent it, so the
+/// developer and the agent can tell it apart from a message the developer
+/// wrote. New comments are marked; the others are context.
+pub fn watch_message(
+    repository_name: &str,
+    folder: &Path,
+    key: &PullRequestKey,
+    conversations: &[WatchedConversation],
+) -> String {
+    let mut notes = HashMap::default();
+    for conversation in conversations {
+        for comment in &conversation.new_comments {
+            notes.insert(
+                comment.id.clone(),
+                if comment.arrived_while_closed {
+                    "new, arrived while Zed was closed"
+                } else {
+                    "new"
+                },
+            );
+        }
+    }
+    let items = conversations
+        .iter()
+        .map(|conversation| {
+            DiscussionItem::ReviewConversation(conversation.review_conversation.clone())
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "Sent automatically by the Watch for {}/{}#{}: new review comments arrived. Comments \
+         marked new arrived since the Watch's last message; the others are context.\n\n{}",
+        key.repository.owner,
+        key.repository.name,
+        key.number,
+        message_with_notes(repository_name, folder, key, &items, &notes)
+    )
+}
+
+fn message_with_notes(
+    repository_name: &str,
+    folder: &Path,
+    key: &PullRequestKey,
+    items: &[DiscussionItem],
+    notes: &HashMap<SharedString, &str>,
 ) -> String {
     let reference = format!(
         "{}/{}#{}",
@@ -64,11 +131,11 @@ pub fn discussion_message(
         let number = index + 1;
         match item {
             DiscussionItem::ReviewConversation(conversation) => {
-                push_review_conversation(&mut message, number, conversation)
+                push_review_conversation(&mut message, number, conversation, notes)
             }
             DiscussionItem::PrComment(comment) => {
                 message.push_str(&format!("\n\n## PR Comment {number}"));
-                push_comment(&mut message, comment);
+                push_comment(&mut message, comment, notes);
             }
         }
     }
@@ -118,6 +185,7 @@ fn push_review_conversation(
     message: &mut String,
     number: usize,
     conversation: &ReviewConversation,
+    comment_notes: &HashMap<SharedString, &str>,
 ) {
     let location = match &conversation.lines {
         Some(lines) if lines.start() == lines.end() => format!("line {}", lines.start()),
@@ -156,12 +224,15 @@ fn push_review_conversation(
         push_fenced(message, &conversation.diff_hunk);
     }
     for comment in &conversation.comments {
-        push_comment(message, comment);
+        push_comment(message, comment, comment_notes);
     }
 }
 
-fn push_comment(message: &mut String, comment: &Comment) {
-    message.push_str(&format!("\n\n{} wrote:", comment.author));
+fn push_comment(message: &mut String, comment: &Comment, notes: &HashMap<SharedString, &str>) {
+    match notes.get(&comment.id) {
+        Some(note) => message.push_str(&format!("\n\n{} wrote ({note}):", comment.author)),
+        None => message.push_str(&format!("\n\n{} wrote:", comment.author)),
+    }
     push_fenced(message, &comment.body);
 }
 

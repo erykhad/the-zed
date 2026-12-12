@@ -97,6 +97,8 @@ struct ClientState {
     saved_tokens: HashMap<SharedString, Option<String>>,
     gh_tokens: HashMap<SharedString, (Instant, Option<String>)>,
     tip_in_pull_request: HashMap<(PullRequestKey, SharedString), bool>,
+    /// The login of each token's user, by host and token.
+    viewer_logins: HashMap<(SharedString, String), SharedString>,
     /// Logs of finished jobs don't change, so each is read once.
     job_logs: HashMap<ActionsJob, CheckLog>,
     batch: SearchBatch,
@@ -839,6 +841,21 @@ impl Client {
             cursor = node.comments.page_info.next_page();
         }
         Ok(conversation)
+    }
+
+    /// The login of the user the token belongs to.
+    pub async fn viewer_login(&self, host: &SharedString, token: &str) -> Result<SharedString> {
+        let cache_key = (host.clone(), token.to_string());
+        if let Some(login) = self.state.lock().viewer_logins.get(&cache_key) {
+            return Ok(login.clone());
+        }
+        let data: ViewerData = self.graphql(host, token, VIEWER_QUERY, json!({})).await?;
+        let login = SharedString::from(data.viewer.login);
+        self.state
+            .lock()
+            .viewer_logins
+            .insert(cache_key, login.clone());
+        Ok(login)
     }
 
     /// Adds a comment to a Review Conversation.
@@ -1820,7 +1837,7 @@ fragment ReviewConversationFields on PullRequestReviewThread {
   viewerCanUnresolve
   comments(first: 100) {
     pageInfo { hasNextPage endCursor }
-    nodes { id author { login } body createdAt url diffHunk }
+    nodes { id author { login } body createdAt publishedAt url diffHunk }
   }
 }
 ";
@@ -1831,7 +1848,7 @@ query ReviewConversationComments($id: ID!, $after: String!) {
     ... on PullRequestReviewThread {
       comments(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { id author { login } body createdAt url diffHunk }
+        nodes { id author { login } body createdAt publishedAt url diffHunk }
       }
     }
   }
@@ -1844,12 +1861,29 @@ query PullRequestComments($owner: String!, $name: String!, $number: Int!, $after
     pullRequest(number: $number) {
       comments(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { id author { login } body createdAt url }
+        nodes { id author { login } body createdAt publishedAt url }
       }
     }
   }
 }
 ";
+
+fn parse_time(time: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(time)
+        .map(|time| time.with_timezone(&Utc))
+        .log_err()
+}
+
+const VIEWER_QUERY: &str = "
+query Viewer {
+  viewer { login }
+}
+";
+
+#[derive(Deserialize)]
+struct ViewerData {
+    viewer: OwnerNode,
+}
 
 const ADD_REPLY_MUTATION: &str = "
 mutation AddReviewConversationReply($threadId: ID!, $body: String!) {
@@ -1978,6 +2012,7 @@ struct CommentNode {
     #[serde(default)]
     body: String,
     created_at: Option<String>,
+    published_at: Option<String>,
     #[serde(default)]
     url: String,
     diff_hunk: Option<String>,
@@ -1991,11 +2026,8 @@ impl CommentNode {
                 .author
                 .map_or_else(|| "ghost".into(), |author| author.login.into()),
             body: self.body.into(),
-            created_at: self.created_at.and_then(|created_at| {
-                DateTime::parse_from_rfc3339(&created_at)
-                    .map(|created_at| created_at.with_timezone(&Utc))
-                    .log_err()
-            }),
+            created_at: self.created_at.as_deref().and_then(parse_time),
+            published_at: self.published_at.as_deref().and_then(parse_time),
             url: self.url.into(),
         }
     }

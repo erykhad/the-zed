@@ -1209,6 +1209,7 @@ impl Render for PullRequestView {
                     .map(|this| match &pull_request {
                         Some(pull_request) => this
                             .child(Self::render_status(pull_request))
+                            .children(self.render_watch(cx))
                             .children(crate::merge_pull_request_modal::render_merge_area(
                                 pull_request,
                                 cx,
@@ -1231,5 +1232,127 @@ impl Render for PullRequestView {
                         ),
                     }),
             )
+    }
+}
+
+impl PullRequestView {
+    /// The Watch: which Linked Thread watches the pull request, why it
+    /// stopped, and buttons to turn it on in a Linked Thread or off.
+    fn render_watch(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let store = self.store.read(cx);
+        let linked_threads = store.linked_threads(&self.key, cx);
+        let watch = store.watch_status(&self.key);
+        if linked_threads.is_empty() && watch.is_none() {
+            return None;
+        }
+        let title_of = |thread_id| {
+            linked_threads
+                .iter()
+                .find(|linked| linked.thread_id == thread_id)
+                .map(|linked| linked.title.clone())
+                .unwrap_or_else(|| "another Thread".into())
+        };
+        let watching_thread = watch
+            .as_ref()
+            .filter(|watch| watch.stop_reason.is_none())
+            .map(|watch| watch.thread_id);
+        let mut row = h_flex().gap_2().flex_wrap().child(
+            Icon::new(if watching_thread.is_some() {
+                IconName::Eye
+            } else {
+                IconName::EyeOff
+            })
+            .size(IconSize::Small)
+            .color(Color::Muted),
+        );
+        match (&watch, watching_thread) {
+            (_, Some(thread_id)) => {
+                row = row
+                    .child(
+                        Label::new(format!("Watching in {}", title_of(thread_id)))
+                            .size(LabelSize::Small),
+                    )
+                    .child(
+                        Button::new("stop-watching", "Stop Watching")
+                            .label_size(LabelSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let key = this.key.clone();
+                                this.store
+                                    .update(cx, |store, cx| store.stop_watching(&key, cx));
+                            })),
+                    );
+            }
+            (Some(watch), None) => {
+                if let Some(reason) = watch.stop_reason {
+                    row = row.child(
+                        Label::new(reason.description())
+                            .size(LabelSize::Small)
+                            .color(Color::Warning),
+                    );
+                }
+            }
+            (None, None) => {
+                row = row.child(
+                    Label::new("Not watched")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                );
+            }
+        }
+        if watching_thread.is_none() {
+            let single = linked_threads.len() == 1;
+            for (index, linked) in linked_threads.iter().enumerate() {
+                let label = if single {
+                    "Watch PR".to_string()
+                } else {
+                    format!("Watch in {}", linked.title)
+                };
+                let thread_id = linked.thread_id;
+                row = row.child(
+                    Button::new(("watch-pull-request", index), label)
+                        .label_size(LabelSize::Small)
+                        .tooltip(Tooltip::text(
+                            "Send the Thread's agent new review comments automatically",
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.start_watch(thread_id, window, cx)
+                        })),
+                );
+            }
+        }
+        Some(row.into_any_element())
+    }
+
+    fn start_watch(
+        &mut self,
+        thread_id: agent_ui::ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let started = self.store.update(cx, |store, cx| {
+            store.watch_pull_request(thread_id, &self.key, cx)
+        });
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let started = started.await;
+            workspace.update(cx, |workspace, cx| match started {
+                Ok(started) => {
+                    if let Some(notice) = started.notice() {
+                        struct WatchMovedToast;
+                        workspace.show_toast(
+                            workspace::Toast::new(
+                                workspace::notifications::NotificationId::unique::<WatchMovedToast>(
+                                ),
+                                notice,
+                            )
+                            .autohide(),
+                            cx,
+                        );
+                    }
+                }
+                Err(error) => workspace.show_error(error, cx),
+            })
+        })
+        .detach_and_log_err(cx);
     }
 }
