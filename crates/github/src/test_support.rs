@@ -657,6 +657,18 @@ async fn handle_request(
                 repository_with_parent(&state, &host, &variable("owner"), &variable("name"));
             return json_response(200, response);
         }
+        if query.contains("query OpenPullRequests(") {
+            let variables = variables.unwrap_or_default();
+            let variable = |name: &str| {
+                variables
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let response = open_pull_requests(&state, &host, &variable("owner"), &variable("name"));
+            return json_response(200, response);
+        }
         if query.contains("query PullRequestReviewThreads(") {
             let variables = variables.unwrap_or_default();
             let variable = |name: &str| {
@@ -1041,6 +1053,53 @@ fn json_response(status: u16, body: Value) -> Result<Response<AsyncBody>> {
     Ok(Response::builder()
         .status(status)
         .body(AsyncBody::from(body.to_string()))?)
+}
+
+/// Open pull requests, newest first, as `query OpenPullRequests` returns them.
+fn open_pull_requests(state: &FakeGitHubState, host: &str, owner: &str, name: &str) -> Value {
+    let Some(repository) = state.repositories.get(&repository_key(host, owner, name)) else {
+        return json!({
+            "data": { "repository": null },
+            "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository" }],
+        });
+    };
+    let nodes = |owner: &str, name: &str| {
+        let mut pull_requests = state
+            .pull_requests
+            .get(&repository_key(host, owner, name))
+            .cloned()
+            .unwrap_or_default();
+        pull_requests.retain(|pull_request| pull_request.state == "OPEN");
+        pull_requests.reverse();
+        pull_requests
+            .into_iter()
+            .map(|pull_request| {
+                json!({
+                    "number": pull_request.number,
+                    "title": pull_request.title,
+                    "headRefName": pull_request.head_ref_name,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let parent = repository
+        .parent
+        .as_ref()
+        .map(|(parent_owner, parent_name)| {
+            json!({
+                "name": parent_name,
+                "owner": { "login": parent_owner },
+                "pullRequests": { "nodes": nodes(parent_owner, parent_name) },
+            })
+        });
+    json!({
+        "data": {
+            "repository": {
+                "pullRequests": { "nodes": nodes(owner, name) },
+                "parent": parent,
+            }
+        }
+    })
 }
 
 fn repository_with_parent(state: &FakeGitHubState, host: &str, owner: &str, name: &str) -> Value {

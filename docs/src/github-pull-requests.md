@@ -15,7 +15,7 @@ Click the badge to open the pull request in a tab. Right-click it for **Open on 
 
 When the checked-out branch has a pull request, the top of the git panel also shows a PR section with its number and title, its state, its checks and the number of unresolved review conversations. Click it to open the pull request's tab.
 
-Each Thread row in the sidebar also shows a badge for the Thread's pull request: its number, colored by state, with the checks icon. A Thread that works in several repositories gets one pull request per repository; when it has more than one, the row shows a rollup such as "2 PRs", colored by the worst check state. Click a single badge to open the pull request in a tab, or right-click it for **Open on GitHub**. Click the rollup to list each repository with its pull request, state and checks; pick one to open its tab, or open it on GitHub from the same menu.
+Each Thread row in the sidebar also shows a badge for the Thread's pull request: its number, colored by state, with the checks icon. The header of the Thread view shows the same badge. A Thread that works in several repositories gets one pull request per repository; when it has more than one, the badge is a rollup such as "2 PRs", colored by the worst check state. Click a single badge to open the pull request in a tab, or right-click it for **Open PR**, **Open on GitHub**, **Link PR…** and **Unlink**. Click the rollup to list each repository with its pull request, state and checks; pick one to open its tab, open it on GitHub, link another pull request or unlink one from the same menu. See [Link a pull request by hand](#link-a-pull-request-by-hand).
 
 Zed calls GitHub's API itself, from Zed on this computer. That works the same for local projects and for SSH, WSL and container projects, with nothing installed or signed in on the remote machine.
 
@@ -101,6 +101,14 @@ Zed remembers each Thread's pull request, its **Linked Pull Request**, and reads
 - Otherwise Zed searches by the Thread's branch with the rules above. An open pull request it finds becomes the Thread's Linked Pull Request. A merged or closed one that contains the branch tip is shown, but not remembered.
 
 The Thread's pull request is read by number even while the Thread's project isn't open, so its badge stays until the project is open again.
+
+### Link a pull request by hand
+
+When Zed picked the wrong pull request for a Thread, or found none, choose **Link PR…** from the badge's menu, or from the Thread row's right-click menu when it has no badge. Pick one of the open pull requests of the Thread's repositories, or type a pull request's URL or `owner/repo#number`. In a Thread with several repositories, each pull request is offered for its own repository. Zed reads the pull request from GitHub before linking it, and shows why when it can't, for example when it doesn't exist or your token can't see it.
+
+A pull request linked by hand always wins. It replaces the Thread's pull request in that repository, a pull request found later on the Thread's branch never replaces it, and it stays on the badge after it merges or closes, even when the branch has new commits.
+
+**Unlink** removes a pull request from the Thread and remembers it, so Zed never links it to that Thread in that repository again. A different pull request from the same branch is still found and linked. Linking the pull request by hand brings it back.
 
 ## Create a pull request
 

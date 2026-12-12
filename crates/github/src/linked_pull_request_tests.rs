@@ -41,7 +41,7 @@ pub(crate) fn time(hours: i64) -> DateTime<Utc> {
         + chrono::Duration::hours(hours)
 }
 
-fn rfc3339(hours: i64) -> String {
+pub(crate) fn rfc3339(hours: i64) -> String {
     time(hours).to_rfc3339()
 }
 
@@ -51,7 +51,7 @@ fn dot_git(root: &str) -> std::path::PathBuf {
 
 /// Adds a repository whose `origin` is `github.com/octo/<name>`, with
 /// `branch` checked out at `tip`.
-async fn add_repository(fs: &Arc<FakeFs>, root: &str, name: &str, branch: &str, tip: &str) {
+pub(crate) async fn add_repository(fs: &Arc<FakeFs>, root: &str, name: &str, branch: &str, tip: &str) {
     fs.insert_tree(root, json!({ ".git": {}, "file.txt": "" }))
         .await;
     fs.with_git_state(&dot_git(root), true, |state| {
@@ -65,7 +65,7 @@ async fn add_repository(fs: &Arc<FakeFs>, root: &str, name: &str, branch: &str, 
 }
 
 /// Checks out `branch` at `tip`. The branch tracks `origin/<branch>`.
-fn checkout(fs: &Arc<FakeFs>, root: &str, branch: &str, tip: &str) {
+pub(crate) fn checkout(fs: &Arc<FakeFs>, root: &str, branch: &str, tip: &str) {
     fs.with_git_state(&dot_git(root), true, |state| {
         state.branches.insert(branch.to_string());
         state.branch_upstreams.insert(
@@ -78,7 +78,7 @@ fn checkout(fs: &Arc<FakeFs>, root: &str, branch: &str, tip: &str) {
     .unwrap();
 }
 
-fn set_tip(fs: &Arc<FakeFs>, root: &str, tip: &str) {
+pub(crate) fn set_tip(fs: &Arc<FakeFs>, root: &str, tip: &str) {
     fs.with_git_state(&dot_git(root), true, |state| {
         state.refs.insert("HEAD".into(), tip.to_string());
     })
@@ -103,7 +103,7 @@ pub(crate) async fn open_project(fs: &Arc<FakeFs>, roots: &[&str], cx: &mut Test
     project
 }
 
-fn add_pull_request(
+pub(crate) fn add_pull_request(
     fakes: &FakeGitHubDependencies,
     name: &str,
     number: u64,
@@ -118,7 +118,7 @@ fn add_pull_request(
     );
 }
 
-fn pull_request_key(name: &str, number: u64) -> PullRequestKey {
+pub(crate) fn pull_request_key(name: &str, number: u64) -> PullRequestKey {
     PullRequestKey {
         repository: GitHubRepository::new("github.com", "octo", name),
         number,
@@ -173,7 +173,7 @@ fn archive_thread(thread_id: ThreadId, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn focus(store: &Entity<PullRequestStore>, cx: &mut TestAppContext) {
+pub(crate) fn focus(store: &Entity<PullRequestStore>, cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(60));
     cx.update(|cx| store.update(cx, |store, cx| store.window_activated(cx)));
     cx.run_until_parked();

@@ -5175,6 +5175,12 @@ impl AgentPanel {
                         .h_full()
                         .flex_none()
                         .gap_1()
+                        .when(matches!(mode, ToolbarMode::ActiveThread), |this| {
+                            this.children(self.active_thread_id(cx).and_then(|thread_id| {
+                                let badge = cx.try_global::<crate::ThreadPullRequestBadge>()?.0.clone();
+                                badge(thread_id, window, cx)
+                            }))
+                        })
                         .when(can_create_entries, |this| this.child(new_thread_menu))
                         .child(full_screen_button)
                         .child(self.render_panel_options_menu(window, cx)),

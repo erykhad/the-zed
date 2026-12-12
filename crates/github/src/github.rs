@@ -16,6 +16,8 @@ mod create_pull_request_tests;
 #[cfg(test)]
 mod freshness_tests;
 #[cfg(test)]
+mod link_by_hand_tests;
+#[cfg(test)]
 mod linked_pull_request_tests;
 #[cfg(test)]
 mod pull_request_store_tests;
