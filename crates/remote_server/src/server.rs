@@ -1,5 +1,6 @@
 mod global_skills;
 mod headless_project;
+mod host_process;
 mod tcp;
 
 #[cfg(test)]
@@ -96,6 +97,8 @@ pub enum Commands {
     },
     #[cfg(unix)]
     Exec,
+    Host,
+    Attach,
 }
 
 pub fn run(command: Commands) -> anyhow::Result<()> {
@@ -129,6 +132,8 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
         } => execute_proxy(identifier, reconnect).context("running proxy on the remote server"),
         #[cfg(unix)]
         Commands::Exec => execute_command(),
+        Commands::Host => host_process::execute_host(),
+        Commands::Attach => host_process::execute_attach(),
         Commands::Tcp {
             address,
             timeout,
@@ -609,6 +614,15 @@ fn init_paths() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn is_wsl_interop() -> bool {
+    if cfg!(target_os = "linux") {
+        // See: https://learn.microsoft.com/en-us/windows/wsl/filesystems#disable-interoperability
+        matches!(std::fs::read_to_string("/proc/sys/fs/binfmt_misc/WSLInterop").or_else(|_| std::fs::read_to_string("/proc/sys/fs/binfmt_misc/WSLInterop-late")), Ok(s) if s.contains("enabled"))
+    } else {
+        false
+    }
+}
+
 pub fn execute_run(
     log_file: PathBuf,
     pid_file: PathBuf,
@@ -697,15 +711,8 @@ pub fn execute_run(
 
         HeadlessProject::init(cx);
 
-        let is_wsl_interop = if cfg!(target_os = "linux") {
-            // See: https://learn.microsoft.com/en-us/windows/wsl/filesystems#disable-interoperability
-            matches!(std::fs::read_to_string("/proc/sys/fs/binfmt_misc/WSLInterop").or_else(|_| std::fs::read_to_string("/proc/sys/fs/binfmt_misc/WSLInterop-late")), Ok(s) if s.contains("enabled"))
-        } else {
-            false
-        };
-
         log::info!("gpui app started, initializing server");
-        let session = start_server(listeners, log_rx, cx, is_wsl_interop);
+        let session = start_server(listeners, log_rx, cx, is_wsl_interop());
         trusted_worktrees::init(HashMap::default(), cx);
 
         GitHostingProviderRegistry::set_global(git_hosting_provider_registry, cx);
@@ -1280,6 +1287,10 @@ fn initialize_settings(
         }
     });
 
+    node_settings(cx)
+}
+
+fn node_settings(cx: &mut App) -> watch::Receiver<Option<NodeBinaryOptions>> {
     let (mut tx, rx) = watch::channel(None);
     let mut node_settings = None;
     cx.observe_global::<SettingsStore>(move |cx| {

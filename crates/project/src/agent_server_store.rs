@@ -23,7 +23,9 @@ use rpc::{AnyProtoClient, TypedEnvelope, proto};
 use schemars::JsonSchema;
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use settings::{AgentConfigOptionValue, RegisterSetting, SettingsStore};
+use settings::{
+    AgentConfigOptionValue, MergeFromTrait as _, RegisterSetting, SettingsFile, SettingsStore,
+};
 use sha2::{Digest, Sha256};
 use url::Url;
 use util::{ResultExt as _, debug_panic};
@@ -201,6 +203,7 @@ enum AgentServerStoreState {
         project_environment: Entity<ProjectEnvironment>,
         downstream_client: Option<(u64, AnyProtoClient)>,
         settings: Option<AllAgentServersSettings>,
+        settings_source: AgentSettingsSource,
         http_client: Arc<dyn HttpClient>,
         _subscriptions: Vec<Subscription>,
     },
@@ -209,6 +212,29 @@ enum AgentServerStoreState {
         upstream_client: Entity<RemoteClient>,
         worktree_store: Entity<WorktreeStore>,
     },
+}
+
+#[derive(Clone, Copy)]
+enum AgentSettingsSource {
+    Merged,
+    ServerOnly,
+}
+
+impl AgentSettingsSource {
+    fn read(self, cx: &gpui::App) -> AllAgentServersSettings {
+        let store = cx.global::<SettingsStore>();
+        match self {
+            Self::Merged => store.get::<AllAgentServersSettings>(None).clone(),
+            Self::ServerOnly => {
+                let mut content = store
+                    .get_content_for_file(SettingsFile::Default)
+                    .cloned()
+                    .unwrap_or_default();
+                content.merge_from_option(store.get_content_for_file(SettingsFile::Server));
+                <AllAgentServersSettings as settings::Settings>::from_settings(&content)
+            }
+        }
+    }
 }
 
 pub struct ExternalAgentEntry {
@@ -278,6 +304,7 @@ impl AgentServerStore {
     fn agent_servers_settings_changed(&mut self, cx: &mut Context<Self>) {
         let AgentServerStoreState::Local {
             settings: old_settings,
+            settings_source,
             ..
         } = &mut self.state
         else {
@@ -287,10 +314,7 @@ impl AgentServerStore {
             return;
         };
 
-        let new_settings = cx
-            .global::<SettingsStore>()
-            .get::<AllAgentServersSettings>(None)
-            .clone();
+        let new_settings = settings_source.read(cx);
         if Some(&new_settings) == old_settings.as_ref() {
             return;
         }
@@ -305,6 +329,7 @@ impl AgentServerStore {
             project_environment,
             downstream_client,
             settings: old_settings,
+            settings_source,
             http_client,
             ..
         } = &mut self.state
@@ -314,10 +339,7 @@ impl AgentServerStore {
             return;
         };
 
-        let new_settings = cx
-            .global::<SettingsStore>()
-            .get::<AllAgentServersSettings>(None)
-            .clone();
+        let new_settings = settings_source.read(cx);
 
         // If we don't have agents from the registry loaded yet, trigger a
         // refresh, which will cause this function to be called again
@@ -509,6 +531,43 @@ impl AgentServerStore {
         http_client: Arc<dyn HttpClient>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::local_with_settings_source(
+            node_runtime,
+            fs,
+            project_environment,
+            http_client,
+            AgentSettingsSource::Merged,
+            cx,
+        )
+    }
+
+    /// A local store that registers agents from this computer's server settings only, ignoring
+    /// any user settings a client sent. The Host launches agents this way.
+    pub fn local_from_server_settings(
+        node_runtime: NodeRuntime,
+        fs: Arc<dyn Fs>,
+        project_environment: Entity<ProjectEnvironment>,
+        http_client: Arc<dyn HttpClient>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::local_with_settings_source(
+            node_runtime,
+            fs,
+            project_environment,
+            http_client,
+            AgentSettingsSource::ServerOnly,
+            cx,
+        )
+    }
+
+    fn local_with_settings_source(
+        node_runtime: NodeRuntime,
+        fs: Arc<dyn Fs>,
+        project_environment: Entity<ProjectEnvironment>,
+        http_client: Arc<dyn HttpClient>,
+        settings_source: AgentSettingsSource,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut subscriptions = vec![cx.observe_global::<SettingsStore>(|this, cx| {
             this.agent_servers_settings_changed(cx);
         })];
@@ -525,6 +584,7 @@ impl AgentServerStore {
                 http_client,
                 downstream_client: None,
                 settings: None,
+                settings_source,
                 _subscriptions: subscriptions,
             },
             external_agents: HashMap::default(),

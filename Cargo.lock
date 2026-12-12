@@ -11339,6 +11339,7 @@ dependencies = [
 name = "remote_server"
 version = "0.1.0"
 dependencies = [
+ "agent-client-protocol",
  "agent_servers",
  "agent_skills",
  "anyhow",
@@ -11361,6 +11362,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_tokio",
+ "host",
  "http_client",
  "image",
  "json_schema_store",
@@ -11382,6 +11384,7 @@ dependencies = [
  "reqwest_client",
  "rpc",
  "rust-embed",
+ "scheduler",
  "semver",
  "serde_json",
  "settings",
@@ -11399,6 +11402,7 @@ dependencies = [
  "util",
  "uuid",
  "watch",
+ "windows 0.62.2",
  "workspace",
  "worktree",
  "zlog",
