@@ -5003,6 +5003,8 @@ dependencies = [
 name = "github"
 version = "0.1.0"
 dependencies = [
+ "acp_thread",
+ "agent-client-protocol",
  "agent_ui",
  "anyhow",
  "chrono",

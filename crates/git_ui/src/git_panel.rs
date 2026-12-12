@@ -1610,9 +1610,11 @@ impl GitPanel {
                 cx.observe(&pull_request_store, |_, _, cx| cx.notify())
                     .detach();
                 cx.observe_window_activation(window, move |_, window, cx| {
-                    if window.is_window_active() {
-                        pull_request_store.update(cx, |store, cx| store.window_activated(cx));
-                    }
+                    let window_id = window.window_handle().window_id();
+                    let active = window.is_window_active();
+                    pull_request_store.update(cx, |store, cx| {
+                        store.window_activation_changed(window_id, active, cx)
+                    });
                 })
                 .detach();
             }

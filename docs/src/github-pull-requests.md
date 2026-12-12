@@ -73,11 +73,20 @@ The Thread's pull request is read by number even while the Thread's project isn'
 
 ## Freshness
 
-Zed looks the pull requests of the checked-out branch and of each Thread up again:
+GitHub doesn't tell Zed when something changes, so Zed looks the pull requests of the checked-out branch and of each Thread up again. Pull requests made outside Zed show up on their own, whether an agent ran `gh pr create`, you pushed from a terminal, or someone opened the pull request on github.com or from another machine.
+
+Zed looks a branch up again:
 
 - when a Zed window gains focus, at most once a minute
 - right after you push from Zed
+- when it notices a push: the branch has an upstream, no commits left to push, and a different commit or upstream than the last time it had nothing to push. Zed looks it up right away and again after 10 seconds, 30 seconds and 2 minutes, and stops as soon as an open pull request appears. This catches pushes from a terminal or by an agent. A `git pull` looks the same and costs one extra lookup. The state Zed sees when it starts or when a Thread is created doesn't count as a push.
+- when an agent's turn ends, for the Thread's branches that have nothing left to push
 - every 2 minutes while the pull request is open
+- every 10 minutes for a branch that is on GitHub and has no open pull request, while a Thread on that branch was active in the last 24 hours
+
+In a remote project, Zed notices pushes when the remote machine reports the new branch state. If it doesn't, the end of the agent's turn still finds the pull request.
+
+To keep requests down, Zed looks each branch up only once at a time, and looks up branches that are due together in one request. While no Zed window is focused and no [Paired Device](./ai/paired-devices.md) is connected, the 2- and 10-minute timers pause. A lookup that came due in the meantime runs when you come back.
 
 When GitHub reports that the rate limit was reached, Zed waits until GitHub allows requests again.
 

@@ -413,6 +413,36 @@ async fn handle_request(
             );
             return json_response(200, response);
         }
+        if query.contains("query BatchedBranchPullRequests(") {
+            let variables = variables.unwrap_or_default();
+            let variable = |name: String| {
+                variables
+                    .get(&name)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            let mut data = serde_json::Map::new();
+            let mut errors = Vec::new();
+            let mut index = 0;
+            while let Some(owner) = variable(format!("owner{index}")) {
+                let name = variable(format!("name{index}")).unwrap_or_default();
+                let head = variable(format!("head{index}")).unwrap_or_default();
+                let mut response = branch_pull_requests(&state, &host, &owner, &name, &head);
+                data.insert(
+                    format!("b{index}"),
+                    response["data"]["repository"].take(),
+                );
+                if let Some(Value::Array(response_errors)) = response.get_mut("errors") {
+                    errors.append(response_errors);
+                }
+                index += 1;
+            }
+            let mut response = json!({ "data": data });
+            if !errors.is_empty() {
+                response["errors"] = Value::Array(errors);
+            }
+            return json_response(200, response);
+        }
         if query.contains("query PullRequestByNumber(") {
             let variables = variables.unwrap_or_default();
             let variable = |name: &str| {
