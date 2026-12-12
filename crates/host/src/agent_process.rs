@@ -41,6 +41,32 @@ pub struct LaunchDescription {
     pub mcp_servers: Vec<acp::McpServer>,
 }
 
+impl LaunchDescription {
+    /// The MCP servers an agent that answered `initialize_response` can
+    /// take, as `mcpServers`. Like Zed, it leaves out a transport the agent
+    /// doesn't advertise.
+    pub(crate) fn mcp_servers_for(
+        &self,
+        initialize_response: &serde_json::Value,
+    ) -> serde_json::Result<serde_json::Value> {
+        let supports = |transport: &str| {
+            initialize_response
+                .pointer(&format!("/capabilities/session/mcp/{transport}"))
+                .is_some_and(|capability| !capability.is_null())
+        };
+        let servers = self
+            .mcp_servers
+            .iter()
+            .filter(|server| match server {
+                acp::McpServer::Stdio(_) => supports("stdio"),
+                acp::McpServer::Http(_) => supports("http"),
+                _ => false,
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_value(servers)
+    }
+}
+
 impl fmt::Debug for LaunchDescription {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Environment values and MCP server settings often hold secrets.

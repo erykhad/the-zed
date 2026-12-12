@@ -1,5 +1,5 @@
 use crate::{RotatingLogFile, handle_settings_file_changes, init_paths, node_settings};
-use agent_client_protocol::ByteStreams;
+use agent_client_protocol::{ByteStreams, v2::schema as acp};
 use anyhow::{Context as _, Result, anyhow};
 use client::ProxySettings;
 use collections::HashMap;
@@ -25,7 +25,10 @@ use project::{
 use release_channel::{AppCommitSha, AppVersion, RELEASE_CHANNEL};
 use remote::json_log::LogRecord;
 use reqwest_client::ReqwestClient;
-use settings::{Settings as _, SettingsFile, SettingsStore, watch_config_file};
+use settings::{
+    ContextServerSettingsContent, MergeFromTrait as _, Settings as _, SettingsFile, SettingsStore,
+    watch_config_file,
+};
 use std::{
     cell::RefCell,
     fs::File,
@@ -687,6 +690,7 @@ impl HostAgentLauncher {
             ));
             while let Some(LaunchRequest { agent_id, response }) = incoming.next().await {
                 let command = resolve_agent_command(&store, &agent_id, no_browser, cx);
+                let mcp_servers = cx.update(|cx| mcp_servers(cx));
                 let leases = leases.clone();
                 cx.spawn(async move |_| {
                     let result = command.await.map(|resolved| {
@@ -694,7 +698,7 @@ impl HostAgentLauncher {
                             Some(lease) => leases.borrow_mut().insert(agent_id, lease),
                             None => leases.borrow_mut().remove(&agent_id),
                         };
-                        launch_description(resolved.command)
+                        launch_description(resolved.command, mcp_servers)
                     });
                     response.send(result).ok();
                 })
@@ -792,12 +796,87 @@ fn launch_env(
     env
 }
 
-fn launch_description(command: AgentServerCommand) -> LaunchDescription {
+fn launch_description(
+    command: AgentServerCommand,
+    mcp_servers: Vec<acp::McpServer>,
+) -> LaunchDescription {
     LaunchDescription {
         command: command.path,
         args: command.args,
         env: command.env.unwrap_or_default().into_iter().collect(),
-        mcp_servers: Vec::new(),
+        mcp_servers,
+    }
+}
+
+/// The MCP servers this computer's server settings configure, built the way Zed builds them for
+/// agents it launches. The Host gives each agent the ones its transports allow.
+fn mcp_servers(cx: &App) -> Vec<acp::McpServer> {
+    let store = cx.global::<SettingsStore>();
+    let mut content = store
+        .get_content_for_file(SettingsFile::Default)
+        .cloned()
+        .unwrap_or_default();
+    content.merge_from_option(store.get_content_for_file(SettingsFile::Server));
+    let mut configured = content.project.context_servers.into_iter().collect::<Vec<_>>();
+    configured.sort_by(|(left, _), (right, _)| left.cmp(right));
+    configured
+        .into_iter()
+        .filter_map(|(name, settings)| mcp_server(&name, settings))
+        .collect()
+}
+
+fn mcp_server(name: &str, settings: ContextServerSettingsContent) -> Option<acp::McpServer> {
+    match settings {
+        ContextServerSettingsContent::Stdio {
+            enabled: true,
+            command,
+            ..
+        } => {
+            if !command.path.is_absolute() {
+                log::warn!("leaving out MCP server `{name}`: its command must be an absolute path");
+                return None;
+            }
+            let mut env = command.env.unwrap_or_default().into_iter().collect::<Vec<_>>();
+            env.sort();
+            Some(acp::McpServer::Stdio(
+                acp::McpServerStdio::new(name, command.path)
+                    .args(command.args)
+                    .env(
+                        env.into_iter()
+                            .map(|(name, value)| acp::EnvVariable::new(name, value))
+                            .collect(),
+                    ),
+            ))
+        }
+        ContextServerSettingsContent::Http {
+            enabled: true,
+            url,
+            headers,
+            ..
+        } => {
+            let url = match url::Url::parse(&url) {
+                Ok(url) => url,
+                Err(error) => {
+                    log::warn!("leaving out MCP server `{name}`: {error}");
+                    return None;
+                }
+            };
+            let mut headers = headers.into_iter().collect::<Vec<_>>();
+            headers.sort();
+            Some(acp::McpServer::Http(
+                acp::McpServerHttp::new(name, url.to_string()).headers(
+                    headers
+                        .into_iter()
+                        .map(|(name, value)| acp::HttpHeader::new(name, value))
+                        .collect(),
+                ),
+            ))
+        }
+        ContextServerSettingsContent::Extension { enabled: true, .. } => {
+            log::info!("leaving out MCP server `{name}`: the Host doesn't run extensions");
+            None
+        }
+        _ => None,
     }
 }
 
@@ -936,6 +1015,81 @@ mod tests {
             .resolve(&host::AgentId::from("client-only"))
             .await
             .expect_err("an agent only the client's settings define");
+    }
+
+    #[gpui::test]
+    async fn host_gives_agents_the_mcp_servers_of_the_remote_settings_only(
+        cx: &mut TestAppContext,
+    ) {
+        let server_binary = std::env::temp_dir().join("remote-mcp-server");
+        cx.update(|cx| {
+            let mut store = SettingsStore::test(cx);
+            store
+                .set_user_settings(
+                    &serde_json::json!({
+                        "agent_servers": {"shared": {"type": "custom", "command": "client-agent"}},
+                        "context_servers": {
+                            "client-only": {"url": "https://client.example.com/mcp"}
+                        },
+                    })
+                    .to_string(),
+                    cx,
+                )
+                .expect("user settings");
+            store
+                .set_server_settings(
+                    &serde_json::json!({
+                        "agent_servers": {"shared": {"type": "custom", "command": "remote-agent"}},
+                        "context_servers": {
+                            "remote-stdio": {
+                                "command": server_binary,
+                                "args": ["--serve"],
+                                "env": {"TOKEN": "secret"},
+                            },
+                            "remote-http": {
+                                "url": "https://remote.example.com/mcp",
+                                "headers": {"Authorization": "Bearer token"},
+                            },
+                            "disabled": {"enabled": false, "url": "https://disabled.example.com"},
+                            "relative": {"command": "npx", "args": ["server"]},
+                            "from-extension": {"source": "extension", "settings": {}},
+                        },
+                    })
+                    .to_string(),
+                    cx,
+                )
+                .expect("server settings");
+            cx.set_global(store);
+        });
+        let launcher = cx.update(|cx| {
+            HostAgentLauncher::new(
+                fs::FakeFs::new(cx.background_executor().clone()),
+                http_client::FakeHttpClient::with_404_response(),
+                NodeRuntime::unavailable(),
+                Some(HashMap::default()),
+                true,
+                cx,
+            )
+        });
+
+        let launch = launcher
+            .resolve(&host::AgentId::from("shared"))
+            .await
+            .expect("resolve the agent");
+        assert_eq!(
+            launch.mcp_servers,
+            vec![
+                acp::McpServer::Http(
+                    acp::McpServerHttp::new("remote-http", "https://remote.example.com/mcp")
+                        .headers(vec![acp::HttpHeader::new("Authorization", "Bearer token")]),
+                ),
+                acp::McpServer::Stdio(
+                    acp::McpServerStdio::new("remote-stdio", server_binary)
+                        .args(vec!["--serve".to_owned()])
+                        .env(vec![acp::EnvVariable::new("TOKEN", "secret")]),
+                ),
+            ]
+        );
     }
 
     #[gpui::test]

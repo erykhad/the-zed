@@ -104,6 +104,37 @@ fn agent_starts_from_the_resolved_launch_and_sessions_get_its_mcp_servers() {
 }
 
 #[test]
+fn sessions_get_only_the_mcp_servers_the_agent_supports() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let stdio_only = acp::SessionCapabilities::new()
+            .mcp(acp::McpCapabilities::new().stdio(acp::McpStdioCapabilities::new()));
+        let agent = FakeAgent::launch_with_capabilities(
+            &launcher,
+            &executor,
+            acp::AgentCapabilities::new().session(stdio_only),
+        )
+        .await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+
+        let new_session = client.request("session/new", json!({"cwd": "/project", "mcpServers": []}));
+        let (request, responder) = agent.next_request().await;
+        assert_eq!(
+            request.params()["mcpServers"],
+            json!([]),
+            "the launch's HTTP server is left out"
+        );
+        responder
+            .respond(json!({"sessionId": "session-1"}))
+            .expect("new session response");
+        new_session.await.expect("new session");
+    });
+}
+
+#[test]
 fn cancel_from_the_client_reaches_the_agent_and_ends_the_turn() {
     TestScheduler::once(async |scheduler| {
         let executor = scheduler.background();
@@ -918,6 +949,22 @@ struct FakeAgent {
 impl FakeAgent {
     /// Creates the agent and queues it as the next process `launcher` starts.
     async fn launch(launcher: &TestLauncher, executor: &BackgroundExecutor) -> Self {
+        let mcp = acp::McpCapabilities::new()
+            .stdio(acp::McpStdioCapabilities::new())
+            .http(acp::McpHttpCapabilities::new());
+        Self::launch_with_capabilities(
+            launcher,
+            executor,
+            acp::AgentCapabilities::new().session(acp::SessionCapabilities::new().mcp(mcp)),
+        )
+        .await
+    }
+
+    async fn launch_with_capabilities(
+        launcher: &TestLauncher,
+        executor: &BackgroundExecutor,
+        capabilities: acp::AgentCapabilities,
+    ) -> Self {
         let (host_end, agent_end) = Channel::duplex();
         let (request_sender, requests) = async_channel::unbounded();
         let (notification_sender, notifications) = async_channel::unbounded();
@@ -926,13 +973,16 @@ impl FakeAgent {
             let result = Agent
                 .v2()
                 .on_receive_request(
-                    async |_: acp::InitializeRequest,
-                           responder: Responder<acp::InitializeResponse>,
-                           _| {
-                        responder.respond(acp::InitializeResponse::new(
-                            ProtocolVersion::V2,
-                            acp::Implementation::new("fake-agent", "1"),
-                        ))
+                    async move |_: acp::InitializeRequest,
+                                responder: Responder<acp::InitializeResponse>,
+                                _| {
+                        responder.respond(
+                            acp::InitializeResponse::new(
+                                ProtocolVersion::V2,
+                                acp::Implementation::new("fake-agent", "1"),
+                            )
+                            .capabilities(capabilities.clone()),
+                        )
                     },
                     agent_client_protocol::on_receive_request!(),
                 )

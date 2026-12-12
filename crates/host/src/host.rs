@@ -807,7 +807,7 @@ impl Host {
     ) {
         let method = request.method().to_string();
         if method == "session/new" {
-            match serde_json::to_value(&agent.launch.mcp_servers) {
+            match agent.launch.mcp_servers_for(&agent.initialize_response) {
                 Ok(mcp_servers) => {
                     if let Some(params) = request.params.as_object_mut() {
                         params.insert("mcpServers".into(), mcp_servers);

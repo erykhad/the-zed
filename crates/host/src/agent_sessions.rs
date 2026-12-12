@@ -98,7 +98,7 @@ impl Host {
                 params.insert("sessionId".into(), json!(resumed_key.session_id));
                 params.insert(
                     "mcpServers".into(),
-                    serde_json::to_value(&agent.launch.mcp_servers)?,
+                    agent.launch.mcp_servers_for(&agent.initialize_response)?,
                 );
                 let request = UntypedMessage {
                     method: "session/resume".into(),
@@ -181,7 +181,7 @@ impl Host {
             respond(responder, Err(Error::invalid_params()));
             return;
         };
-        match serde_json::to_value(&agent.launch.mcp_servers) {
+        match agent.launch.mcp_servers_for(&agent.initialize_response) {
             Ok(mcp_servers) => {
                 fields.insert("mcpServers".into(), mcp_servers);
             }
