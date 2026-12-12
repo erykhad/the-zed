@@ -9,6 +9,7 @@ use db::sqlez::{
 use db::sqlez_macros::sql;
 use gpui::SharedString;
 
+use crate::merge::MergeMethod;
 use crate::pull_request::{GitHubRepository, LinkSource, PullRequestKey};
 
 /// The GitHub integration's own records, keyed by Thread ID. The database
@@ -18,7 +19,8 @@ pub(crate) struct GitHubDb(ThreadSafeConnection);
 
 impl Domain for GitHubDb {
     const NAME: &str = stringify!(GitHubDb);
-    const MIGRATIONS: &[&str] = &[sql!(
+    const MIGRATIONS: &[&str] = &[
+        sql!(
         CREATE TABLE IF NOT EXISTS github_thread_folders(
             thread_id BLOB NOT NULL,
             folder TEXT NOT NULL,
@@ -30,7 +32,17 @@ impl Domain for GitHubDb {
             link_source TEXT,
             PRIMARY KEY (thread_id, folder)
         ) STRICT;
-    )];
+        ),
+        sql!(
+            CREATE TABLE IF NOT EXISTS github_merge_methods(
+                host TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                name TEXT NOT NULL,
+                method TEXT NOT NULL,
+                PRIMARY KEY (host, owner, name)
+            ) STRICT;
+        ),
+    ];
 }
 
 db::static_connection!(GitHubDb, []);
@@ -116,7 +128,11 @@ impl GitHubDb {
         )?()
     }
 
-    pub async fn save_thread_folder(&self, thread_id: ThreadId, folder: ThreadFolder) -> Result<()> {
+    pub async fn save_thread_folder(
+        &self,
+        thread_id: ThreadId,
+        folder: ThreadFolder,
+    ) -> Result<()> {
         let path = folder.path.to_string_lossy().into_owned();
         let thread_branch = folder.thread_branch.map(|branch| branch.to_string());
         let link = folder.link.as_ref();
@@ -172,4 +188,43 @@ impl GitHubDb {
         })
         .await
     }
+
+    /// The merge method last used in Zed for a repository.
+    pub fn last_merge_method(&self, repository: &GitHubRepository) -> Result<Option<MergeMethod>> {
+        let method = self.select_row_bound::<(String, String, String), String>(
+            "SELECT method FROM github_merge_methods WHERE host = ?1 AND owner = ?2 AND name = ?3",
+        )?(merge_method_key(repository))?;
+        Ok(method.as_deref().and_then(MergeMethod::from_name))
+    }
+
+    pub async fn save_merge_method(
+        &self,
+        repository: &GitHubRepository,
+        method: MergeMethod,
+    ) -> Result<()> {
+        let (host, owner, name) = merge_method_key(repository);
+        let method = method.name().to_string();
+        self.write(move |connection| {
+            let mut statement = Statement::prepare(
+                connection,
+                "INSERT OR REPLACE INTO github_merge_methods(host, owner, name, method) \
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            let mut index = statement.bind(&host, 1)?;
+            index = statement.bind(&owner, index)?;
+            index = statement.bind(&name, index)?;
+            statement.bind(&method, index)?;
+            statement.exec()
+        })
+        .await
+    }
+}
+
+/// GitHub compares repository names case-insensitively.
+fn merge_method_key(repository: &GitHubRepository) -> (String, String, String) {
+    (
+        repository.host.to_lowercase(),
+        repository.owner.to_lowercase(),
+        repository.name.to_lowercase(),
+    )
 }

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use anyhow::Result;
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use credentials_provider::test_support::FakeCredentialsProvider;
 use futures::{AsyncReadExt as _, FutureExt as _, future::BoxFuture};
 use http_client::{AsyncBody, FakeHttpClient, HttpClient, Request, Response, Url};
@@ -128,6 +128,8 @@ pub struct FakeRequest {
     pub authorization: Option<String>,
     /// The GraphQL variables, for GraphQL requests.
     pub variables: Option<Value>,
+    /// The JSON body, for REST requests that send one.
+    pub body: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -158,6 +160,31 @@ pub struct FakePullRequest {
     /// When it was merged or closed, in RFC 3339.
     pub closed_at: Option<String>,
     pub review_conversations: Vec<FakeReviewConversation>,
+    /// GitHub's `mergeStateStatus`, such as `CLEAN`, `BLOCKED` or `BEHIND`.
+    pub merge_state_status: &'static str,
+    /// The method of the enabled auto-merge, such as `SQUASH`.
+    pub auto_merge_method: Option<&'static str>,
+    pub viewer_can_enable_auto_merge: bool,
+}
+
+/// What a repository allows when merging.
+#[derive(Clone, Debug)]
+pub struct FakeMergeSettings {
+    pub merge_commit_allowed: bool,
+    pub squash_merge_allowed: bool,
+    pub rebase_merge_allowed: bool,
+    pub delete_branch_on_merge: bool,
+}
+
+impl Default for FakeMergeSettings {
+    fn default() -> Self {
+        Self {
+            merge_commit_allowed: true,
+            squash_merge_allowed: true,
+            rebase_merge_allowed: true,
+            delete_branch_on_merge: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -202,6 +229,9 @@ impl FakePullRequest {
             checks: None,
             closed_at: None,
             review_conversations: Vec::new(),
+            merge_state_status: "CLEAN",
+            auto_merge_method: None,
+            viewer_can_enable_auto_merge: true,
         }
     }
 
@@ -225,6 +255,11 @@ struct FakeGitHubState {
     comparisons: HashMap<(String, String, String, String, String), String>,
     rate_limits: VecDeque<u64>,
     requests: Vec<FakeRequest>,
+    merge_settings: HashMap<(String, String, String), FakeMergeSettings>,
+    /// Repositories where merging and deleting branches is forbidden.
+    merges_forbidden: HashSet<(String, String, String)>,
+    /// `owner/name:branch` of each branch deleted through the API.
+    deleted_branches: Vec<String>,
 }
 
 /// An in-memory GitHub API for the queries the integration sends.
@@ -370,6 +405,34 @@ impl FakeGitHub {
         );
     }
 
+    /// Sets which merge methods `owner/name` allows. All are allowed by default.
+    pub fn set_merge_settings(
+        &self,
+        host: &str,
+        owner: &str,
+        name: &str,
+        settings: FakeMergeSettings,
+    ) {
+        self.state
+            .lock()
+            .merge_settings
+            .insert(repository_key(host, owner, name), settings);
+    }
+
+    /// Makes merging, auto-merge and deleting branches in `owner/name` fail
+    /// as they do for a token without write access.
+    pub fn forbid_merges(&self, host: &str, owner: &str, name: &str) {
+        self.state
+            .lock()
+            .merges_forbidden
+            .insert(repository_key(host, owner, name));
+    }
+
+    /// The branches deleted through the API, as `owner/name:branch`.
+    pub fn deleted_branches(&self) -> Vec<String> {
+        self.state.lock().deleted_branches.clone()
+    }
+
     /// Makes the next request fail with a rate limit that asks to retry after `seconds`.
     pub fn rate_limit_next_request(&self, seconds: u64) {
         self.state.lock().rate_limits.push_back(seconds);
@@ -408,6 +471,7 @@ async fn handle_request(
         url: url.clone(),
         authorization,
         variables: variables.clone(),
+        body: body.clone().filter(|_| variables.is_none()),
     });
 
     if let Some(seconds) = state.rate_limits.pop_front() {
@@ -474,10 +538,7 @@ async fn handle_request(
                 let name = variable(format!("name{index}")).unwrap_or_default();
                 let head = variable(format!("head{index}")).unwrap_or_default();
                 let mut response = branch_pull_requests(&state, &host, &owner, &name, &head);
-                data.insert(
-                    format!("b{index}"),
-                    response["data"]["repository"].take(),
-                );
+                data.insert(format!("b{index}"), response["data"]["repository"].take());
                 if let Some(Value::Array(response_errors)) = response.get_mut("errors") {
                     errors.append(response_errors);
                 }
@@ -546,7 +607,54 @@ async fn handle_request(
             };
             return json_response(200, response);
         }
+        if query.contains("query PullRequestMergeOptions(") {
+            let variables = variables.unwrap_or_default();
+            return json_response(200, merge_options(&state, &host, &variables));
+        }
+        if query.contains("mutation EnablePullRequestAutoMerge(")
+            || query.contains("mutation DisablePullRequestAutoMerge(")
+        {
+            let variables = variables.unwrap_or_default();
+            let enable = query.contains("mutation EnablePullRequestAutoMerge(");
+            return json_response(200, set_auto_merge(&mut state, &variables, enable));
+        }
         return json_response(200, json!({ "errors": [{ "message": "unknown query" }] }));
+    }
+
+    if method == "PUT"
+        && let Some(rest) = endpoint.strip_prefix("repos/")
+        && let [owner, name, "pulls", number, "merge"] = rest.split('/').collect::<Vec<_>>()[..]
+    {
+        let number = number.parse::<u64>().unwrap_or_default();
+        return merge_pull_request(
+            &mut state,
+            &host,
+            owner,
+            name,
+            number,
+            body.unwrap_or_default(),
+        );
+    }
+
+    if method == "DELETE"
+        && let Some(rest) = endpoint.strip_prefix("repos/")
+        && let [owner, name, "git", "refs", "heads", branch] =
+            rest.splitn(6, '/').collect::<Vec<_>>()[..]
+    {
+        let key = repository_key(&host, owner, name);
+        if !state.repositories.contains_key(&key) {
+            return json_response(404, json!({ "message": "Not Found" }));
+        }
+        if state.merges_forbidden.contains(&key) {
+            return json_response(
+                403,
+                json!({ "message": "Resource not accessible by personal access token" }),
+            );
+        }
+        state
+            .deleted_branches
+            .push(format!("{owner}/{name}:{branch}"));
+        return Ok(Response::builder().status(204).body(AsyncBody::empty())?);
     }
 
     if method == "GET"
@@ -695,4 +803,202 @@ fn json_response(status: u16, body: Value) -> Result<Response<AsyncBody>> {
     Ok(Response::builder()
         .status(status)
         .body(AsyncBody::from(body.to_string()))?)
+}
+
+/// The ID the fake gives a pull request in GraphQL.
+fn pull_request_id(host: &str, owner: &str, name: &str, number: u64) -> String {
+    let (host, owner, name) = repository_key(host, owner, name);
+    format!("PR_{host}/{owner}/{name}/{number}")
+}
+
+fn merge_options(state: &FakeGitHubState, host: &str, variables: &Value) -> Value {
+    let variable = |name: &str| {
+        variables
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (owner, name) = (variable("owner"), variable("name"));
+    let number = variables
+        .get("number")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let key = repository_key(host, &owner, &name);
+    if !state.repositories.contains_key(&key) {
+        return json!({
+            "data": { "repository": null },
+            "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository" }],
+        });
+    }
+    let settings = state.merge_settings.get(&key).cloned().unwrap_or_default();
+    let forbidden = state.merges_forbidden.contains(&key);
+    let pull_request = state
+        .pull_requests
+        .get(&key)
+        .and_then(|pull_requests| {
+            pull_requests
+                .iter()
+                .find(|pull_request| pull_request.number == number)
+        })
+        .map(|pull_request| {
+            json!({
+                "id": pull_request_id(host, &owner, &name, number),
+                "state": pull_request.state,
+                "isDraft": pull_request.is_draft,
+                "headRefName": pull_request.head_ref_name,
+                "headRepository": {
+                    "name": pull_request.head_repository,
+                    "owner": { "login": pull_request.head_owner },
+                },
+                "mergeable": pull_request.mergeable,
+                "mergeStateStatus": pull_request.merge_state_status,
+                "reviewDecision": pull_request.review_decision,
+                "viewerCanEnableAutoMerge": pull_request.viewer_can_enable_auto_merge
+                    && !forbidden
+                    && pull_request.auto_merge_method.is_none(),
+                "viewerCanDisableAutoMerge": !forbidden && pull_request.auto_merge_method.is_some(),
+                "autoMergeRequest": pull_request
+                    .auto_merge_method
+                    .map(|method| json!({ "mergeMethod": method })),
+                "commits": {
+                    "nodes": [{
+                        "commit": {
+                            "statusCheckRollup": pull_request.checks.map(|state| json!({ "state": state })),
+                        }
+                    }]
+                },
+            })
+        });
+    json!({
+        "data": {
+            "repository": {
+                "mergeCommitAllowed": settings.merge_commit_allowed,
+                "squashMergeAllowed": settings.squash_merge_allowed,
+                "rebaseMergeAllowed": settings.rebase_merge_allowed,
+                "deleteBranchOnMerge": settings.delete_branch_on_merge,
+                "pullRequest": pull_request,
+            }
+        }
+    })
+}
+
+fn set_auto_merge(state: &mut FakeGitHubState, variables: &Value, enable: bool) -> Value {
+    let id = variables
+        .get("pullRequestId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let forbidden = &state.merges_forbidden;
+    let Some(pull_request) = state
+        .pull_requests
+        .iter_mut()
+        .filter(|(key, _)| !forbidden.contains(*key))
+        .flat_map(|((host, owner, name), pull_requests)| {
+            pull_requests.iter_mut().map(move |pull_request| {
+                (
+                    pull_request_id(host, owner, name, pull_request.number),
+                    pull_request,
+                )
+            })
+        })
+        .find(|(pull_request_id, _)| pull_request_id == id)
+        .map(|(_, pull_request)| pull_request)
+    else {
+        return json!({
+            "data": null,
+            "errors": [{ "type": "FORBIDDEN", "message": "Resource not accessible by personal access token" }],
+        });
+    };
+    if enable {
+        let expected = variables
+            .get("expectedHeadOid")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if expected != pull_request.head_sha {
+            return json!({
+                "data": null,
+                "errors": [{ "type": "UNPROCESSABLE", "message": "Head sha didn't match expected head ref" }],
+            });
+        }
+        pull_request.auto_merge_method = match variables.get("mergeMethod").and_then(Value::as_str)
+        {
+            Some("MERGE") => Some("MERGE"),
+            Some("REBASE") => Some("REBASE"),
+            _ => Some("SQUASH"),
+        };
+        json!({ "data": { "enablePullRequestAutoMerge": { "clientMutationId": null } } })
+    } else {
+        pull_request.auto_merge_method = None;
+        json!({ "data": { "disablePullRequestAutoMerge": { "clientMutationId": null } } })
+    }
+}
+
+/// `PUT repos/{owner}/{name}/pulls/{number}/merge`, with GitHub's errors for
+/// a disallowed method, a pull request that can't be merged, and a head
+/// other than the expected `sha`.
+fn merge_pull_request(
+    state: &mut FakeGitHubState,
+    host: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+    body: Value,
+) -> Result<Response<AsyncBody>> {
+    let key = repository_key(host, owner, name);
+    if !state.repositories.contains_key(&key) {
+        return json_response(404, json!({ "message": "Not Found" }));
+    }
+    if state.merges_forbidden.contains(&key) {
+        return json_response(
+            403,
+            json!({ "message": "Resource not accessible by personal access token" }),
+        );
+    }
+    let settings = state.merge_settings.get(&key).cloned().unwrap_or_default();
+    let Some(pull_request) = state.pull_requests.get_mut(&key).and_then(|pull_requests| {
+        pull_requests
+            .iter_mut()
+            .find(|pull_request| pull_request.number == number)
+    }) else {
+        return json_response(404, json!({ "message": "Not Found" }));
+    };
+    let method = body
+        .get("merge_method")
+        .and_then(Value::as_str)
+        .unwrap_or("merge");
+    let allowed = match method {
+        "squash" => settings.squash_merge_allowed,
+        "rebase" => settings.rebase_merge_allowed,
+        _ => settings.merge_commit_allowed,
+    };
+    if !allowed {
+        return json_response(
+            405,
+            json!({ "message": format!("{method} merges are not allowed on this repository.") }),
+        );
+    }
+    if pull_request.state != "OPEN"
+        || pull_request.is_draft
+        || pull_request.mergeable == "CONFLICTING"
+        || matches!(
+            pull_request.merge_state_status,
+            "BLOCKED" | "BEHIND" | "DIRTY"
+        )
+    {
+        return json_response(405, json!({ "message": "Pull Request is not mergeable" }));
+    }
+    if let Some(sha) = body.get("sha").and_then(Value::as_str)
+        && sha != pull_request.head_sha
+    {
+        return json_response(
+            409,
+            json!({ "message": "Head branch was modified. Review and try the merge again." }),
+        );
+    }
+    pull_request.state = "MERGED";
+    pull_request.closed_at = Some("2026-06-01T00:00:00Z".to_string());
+    json_response(
+        200,
+        json!({ "sha": "merge-commit", "merged": true, "message": "Pull Request successfully merged" }),
+    )
 }

@@ -30,6 +30,24 @@ Each pull request opens in its own editor tab, so you can read it next to the ag
 
 The tab updates whenever Zed reads the pull request again. While the tab is open and the pull request is open, Zed reads it every 2 minutes, even after you switch to another branch.
 
+## Merge a pull request
+
+While a pull request is open, the PR section in the git panel and the pull request's tab show a **Merge** button. It opens a dialog that reads the pull request from GitHub and offers:
+
+- the merge methods the repository allows, out of **Create a merge commit**, **Squash and merge** and **Rebase and merge**. The method you last used in Zed for that repository is chosen by default.
+- **Merge**, when nothing blocks the merge. Otherwise the dialog says what does, such as conflicts, a required review or failing checks.
+- **Enable Auto-Merge**, when the only thing left is required checks that are still running, and the repository allows auto-merge. GitHub then merges once they pass. While auto-merge is on, the dialog offers **Disable Auto-Merge**.
+
+The merge is pinned to the commit Zed showed you: if someone pushed to the pull request since Zed last read it, GitHub refuses the merge and the dialog says so. Look at the new commits, then try again.
+
+When the branch you have checked out, or a Thread's branch, has commits the pull request doesn't have, the button says so, for example "Merge · 2 commits not pushed", and the dialog asks you to confirm merging without them.
+
+After a merge, the dialog offers **Delete Remote Branch**, which deletes the pull request's branch on GitHub. Local branches and worktrees are never touched. When the repository deletes merged branches itself, the dialog says so instead.
+
+Errors from GitHub, such as a token that may not merge in the repository or a pull request that can't be merged, are shown in the dialog. Your token needs write access to the repository's contents and pull requests.
+
+Zed merges one pull request at a time. When a Thread has pull requests in several repositories, merge each in the order you choose.
+
 ## Connect GitHub
 
 Zed needs a GitHub token on this computer, not on the remote machine. It uses the first one it finds:
