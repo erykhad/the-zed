@@ -391,12 +391,12 @@ fn thread_branches_links_and_watches_survive_a_host_restart() {
 }
 
 /// A git repository in a temporary folder, on `main` with one commit.
-struct TestRepository {
+pub(super) struct TestRepository {
     folder: TempDir,
 }
 
 impl TestRepository {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let repository = Self {
             folder: tempfile::tempdir().expect("temporary folder"),
         };
@@ -410,7 +410,7 @@ impl TestRepository {
         self.folder.path()
     }
 
-    fn root(&self) -> String {
+    pub(super) fn root(&self) -> String {
         self.path().to_string_lossy().into_owned()
     }
 
@@ -441,7 +441,7 @@ impl TestRepository {
 }
 
 /// Waits for the Host's reads of checked-out branches.
-async fn settle_branch_reads(host: &Host, scheduler: &TestScheduler) {
+pub(super) async fn settle_branch_reads(host: &Host, scheduler: &TestScheduler) {
     scheduler.run();
     for read in host.take_branch_reads() {
         read.await;
@@ -449,7 +449,11 @@ async fn settle_branch_reads(host: &Host, scheduler: &TestScheduler) {
     scheduler.run();
 }
 
-async fn new_session_in(client: &FakeClient, agent: &FakeAgent, location: Value) -> String {
+pub(super) async fn new_session_in(
+    client: &FakeClient,
+    agent: &FakeAgent,
+    location: Value,
+) -> String {
     new_session_with(client, agent, location, "session-1").await
 }
 
@@ -477,7 +481,12 @@ async fn send_message(client: &FakeClient, agent: &FakeAgent, session_id: &str, 
 }
 
 /// Sends a message to an idle Thread, and the agent starts its turn.
-async fn start_turn(client: &FakeClient, agent: &FakeAgent, session_id: &str, text: &str) {
+pub(super) async fn start_turn(
+    client: &FakeClient,
+    agent: &FakeAgent,
+    session_id: &str,
+    text: &str,
+) {
     let prompt = client.request("session/prompt", prompt_params(session_id, text));
     let (request, responder) = agent.next_request().await;
     assert_eq!(request.method(), "session/prompt");
@@ -501,7 +510,7 @@ async fn thread_branch(client: &FakeClient, session_id: &str) -> Value {
     thread_github(client, session_id).await["folders"][0]["threadBranch"].clone()
 }
 
-fn link(
+pub(super) fn link(
     client: &FakeClient,
     session_id: &str,
     repository: &TestRepository,
@@ -519,13 +528,13 @@ fn link(
     )
 }
 
-fn pull_request(number: u64) -> Value {
+pub(super) fn pull_request(number: u64) -> Value {
     json!({"host": "github.com", "owner": "zed-industries", "name": "zed", "number": number})
 }
 
 /// The session id and `_meta.zed.github` of each `_zed/thread_record` the
 /// client received and didn't take yet.
-fn github_records(client: &FakeClient) -> Vec<(String, Value)> {
+pub(super) fn github_records(client: &FakeClient) -> Vec<(String, Value)> {
     client
         .take_notifications()
         .into_iter()

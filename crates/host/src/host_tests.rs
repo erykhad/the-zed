@@ -18,6 +18,7 @@ mod pull_requests_tests;
 mod records_tests;
 mod restart_tests;
 mod usage_limit_tests;
+mod watch_wake_ups_tests;
 
 const AGENT_ID: &str = "claude-acp";
 /// The test clock's time when a test starts, as records report it.

@@ -165,6 +165,15 @@ impl Domain for HostDb {
             PRIMARY KEY(agent_id, session_id)
         ) STRICT;
     ",
+        "
+        CREATE TABLE host_watch_events(
+            agent_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            pull_request TEXT NOT NULL,
+            event TEXT NOT NULL,
+            PRIMARY KEY(agent_id, session_id, pull_request, event)
+        ) STRICT;
+    ",
     ];
 }
 
@@ -697,6 +706,16 @@ impl Host {
             if let Some(record) = &mut thread.record {
                 change(record);
                 self.0.records.save_thread(number, &thread_key, record);
+                if record.archived
+                    && thread
+                        .pull_requests
+                        .github
+                        .stop_watches_of_archived_thread()
+                {
+                    self.0
+                        .records
+                        .save_thread_github(&thread_key, &thread.pull_requests.github);
+                }
             }
             let session = session_entry(&thread_key, thread);
             (session, state.clients_of(agent_id))

@@ -36,6 +36,10 @@ pub const SET_WAKE_ON_FAILED_CHECKS_METHOD: &str = "_zed/set_wake_on_failed_chec
 /// unlinked.
 const UNLINKED_STOP_REASON: &str = "unlinked";
 
+/// The Watch stop reason the Host gives the Watches of a Thread a client
+/// archived.
+const THREAD_ARCHIVED_STOP_REASON: &str = "thread_archived";
+
 /// A Thread's Thread Branch and Linked Pull Request per repository, and its
 /// Watches. Session list entries and `_zed/thread_record` carry it under
 /// `_meta.zed.github`, which is left out while it's empty.
@@ -113,7 +117,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    fn is_active(&self) -> bool {
+    pub(crate) fn is_active(&self) -> bool {
         self.stop_reason.is_none()
     }
 }
@@ -257,6 +261,17 @@ impl ThreadGitHub {
         changed
     }
 
+    /// Stops each running Watch, as archiving the Thread does, so that
+    /// nothing wakes an archived Thread. Returns whether any ran.
+    pub(crate) fn stop_watches_of_archived_thread(&mut self) -> bool {
+        let mut stopped = false;
+        for watch in self.watches.iter_mut().filter(|watch| watch.is_active()) {
+            watch.stop_reason = Some(THREAD_ARCHIVED_STOP_REASON.to_string());
+            stopped = true;
+        }
+        stopped
+    }
+
     fn folder_mut(&mut self, path: &str) -> Result<&mut ThreadFolder, Error> {
         self.folders
             .iter_mut()
@@ -341,7 +356,10 @@ impl ThreadGitHub {
 }
 
 impl HostState {
-    fn thread_github_mut(&mut self, thread_key: &ThreadKey) -> Result<&mut ThreadGitHub, Error> {
+    pub(crate) fn thread_github_mut(
+        &mut self,
+        thread_key: &ThreadKey,
+    ) -> Result<&mut ThreadGitHub, Error> {
         self.threads
             .get_mut(thread_key)
             .filter(|thread| thread.record.is_some())
