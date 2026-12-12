@@ -440,6 +440,39 @@ fn a_usage_reset_wait_keeps_the_host_up_until_it_ends() {
 }
 
 #[test]
+fn a_usage_reset_wait_holds_a_restart_when_idle_back() {
+    TestScheduler::once(async |scheduler| {
+        scheduler
+            .clock()
+            .set_utc_now(timestamp(TWO_HOURS_BEFORE_THE_RESET));
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let exit = host.wait_for_exit(ExitRules::default());
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        start_turn(&agent, &client, &session_id).await;
+        agent.send_update(&session_id, quota_exceeded());
+        scheduler.run();
+
+        client
+            .request(RESTART_WHEN_IDLE_METHOD, json!({}))
+            .await
+            .expect("restart when idle");
+        scheduler.advance_clock(IDLE_TIMEOUT * 6);
+        scheduler.run();
+        assert!(!exit.is_ready(), "the wait for the reset holds the restart back");
+
+        host.set_continue_after_usage_limit(false);
+        scheduler.run();
+        assert_eq!(exit.await, ExitReason::Restart);
+        drop(client);
+    });
+}
+
+#[test]
 fn a_wait_with_no_known_reset_time_doesnt_keep_the_host_up() {
     TestScheduler::once(async |scheduler| {
         scheduler

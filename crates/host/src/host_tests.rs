@@ -15,6 +15,7 @@ mod held_prompts_tests;
 mod lifecycle_tests;
 mod message_queue_tests;
 mod records_tests;
+mod restart_tests;
 mod usage_limit_tests;
 
 const AGENT_ID: &str = "claude-acp";

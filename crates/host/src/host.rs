@@ -28,6 +28,7 @@ mod lifecycle;
 mod message_queue;
 mod notices;
 mod records;
+mod restart;
 mod thread_log;
 mod usage_limit;
 
@@ -45,6 +46,9 @@ pub use notices::{HostNotice, HostNoticeNotification};
 pub use records::{
     ARCHIVE_THREAD_METHOD, ArchiveThreadRequest, RENAME_THREAD_METHOD, RenameThreadRequest,
     ThreadRecordNotification, ThreadRecordResponse,
+};
+pub use restart::{
+    HostVersion, RESTART_WHEN_IDLE_METHOD, RestartWhenIdleRequest, RestartWhenIdleResponse,
 };
 pub use thread_log::{
     LAST_TURNS_REPLAY_CURSOR, TURN_REPLAY_CURSOR, ThreadStatus, ThreadStatusNotification,
@@ -121,6 +125,9 @@ struct HostState {
     live_agents: usize,
     lifecycle_watchers: Vec<mpsc::UnboundedSender<()>>,
     notices: Vec<HostNotice>,
+    version_source: Option<restart::VersionSource>,
+    /// A client asked the Host to exit once no Thread is running or waiting.
+    restart_requested: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -373,6 +380,7 @@ impl Host {
                 return;
             }
         };
+        let version = self.version();
         let startup = {
             let mut state = self.state();
             state.clients.insert(
@@ -384,7 +392,8 @@ impl Host {
             );
             // Attaching never starts an agent the Host has run before.
             if let Some(agent) = state.initialized_agents.get(&agent_id) {
-                respond(responder, Ok(agent.response.clone()));
+                let response = restart::with_version(agent.response.clone(), version.as_ref());
+                respond(responder, Ok(response));
                 notices::send_notices(&connection, &state.notices);
                 return;
             }
@@ -400,7 +409,9 @@ impl Host {
         let weak_host = Arc::downgrade(&self.0);
         let client = connection.clone();
         let spawned = connection.spawn(async move {
-            let response = startup.await.map(|agent| agent.initialize_response.clone());
+            let response = startup.await.map(|agent| {
+                restart::with_version(agent.initialize_response.clone(), version.as_ref())
+            });
             let initialized = response.is_ok();
             respond(responder, response);
             if let Some(host) = Host::upgrade(&weak_host) {
@@ -495,9 +506,11 @@ impl Host {
         Activity {
             attached: !state.clients.is_empty(),
             working: waiting_for_usage_reset
+                || state.sending_messages()
                 || state.threads.iter().any(|(thread_key, thread)| {
                     keeps_host_up(thread.status_notification(&thread_key.session_id).status)
                 }),
+            restart_requested: state.restart_requested,
             live_agents: state.live_agents,
         }
     }
@@ -614,7 +627,8 @@ impl Host {
                 .handle_record_request(&agent_id, &request, responder)
                 .and_then(|responder| {
                     self.handle_message_queue_request(&agent_id, &request, responder)
-                });
+                })
+                .and_then(|responder| self.handle_restart_request(&request, responder));
             if let Some(responder) = unhandled {
                 respond(responder, Err(Error::method_not_found()));
             }

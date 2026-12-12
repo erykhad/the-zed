@@ -31,6 +31,9 @@ pub enum ExitReason {
     /// Nothing was Attached for the unattended timeout. The Host stopped its
     /// Threads.
     Unattended,
+    /// A client asked the Host to restart when idle, and then nothing was
+    /// running or waiting. Clients may still be Attached.
+    Restart,
 }
 
 /// Whether a Thread in `status` keeps the Host up. A usage-reset wait counts
@@ -49,6 +52,7 @@ pub(crate) fn keeps_host_up(status: ThreadStatus) -> bool {
 pub(crate) struct Activity {
     pub(crate) attached: bool,
     pub(crate) working: bool,
+    pub(crate) restart_requested: bool,
     pub(crate) live_agents: usize,
 }
 
@@ -109,7 +113,9 @@ impl Host {
     /// its agents. The Host stays up while anything is Attached or any Thread
     /// is running or waiting, and exits the idle timeout after that ends.
     /// With nothing Attached for the unattended timeout, it exits whatever
-    /// its Threads are doing, and they stop.
+    /// its Threads are doing, and they stop. After [`Host::restart_when_idle`]
+    /// it exits as soon as nothing is running or waiting, even with clients
+    /// Attached.
     pub fn wait_for_exit(&self, rules: ExitRules) -> Task<ExitReason> {
         let (watcher, mut changes) = mpsc::unbounded();
         self.state().lifecycle_watchers.push(watcher);
@@ -122,7 +128,11 @@ impl Host {
             };
             let reason = loop {
                 let now = executor.now();
-                clock.observe(&host.activity(), now);
+                let activity = host.activity();
+                if activity.restart_requested && !activity.working {
+                    break ExitReason::Restart;
+                }
+                clock.observe(&activity, now);
                 if let Some(reason) = clock.exit_reason(&rules, now) {
                     break reason;
                 }
