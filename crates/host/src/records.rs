@@ -116,7 +116,8 @@ pub(crate) struct HostDb;
 
 impl Domain for HostDb {
     const NAME: &str = "HostDb";
-    const MIGRATIONS: &[&str] = &["
+    const MIGRATIONS: &[&str] = &[
+        "
         CREATE TABLE host_agents(
             agent_id TEXT PRIMARY KEY NOT NULL,
             initialize_request TEXT NOT NULL,
@@ -144,7 +145,18 @@ impl Domain for HostDb {
             recorded_at TEXT NOT NULL
         ) STRICT;
         CREATE INDEX host_session_log_by_session ON host_session_log(agent_id, session_id);
-    "];
+    ",
+        "
+        CREATE TABLE host_message_queues(
+            agent_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            paused INTEGER NOT NULL,
+            next_id INTEGER NOT NULL,
+            messages TEXT NOT NULL,
+            PRIMARY KEY(agent_id, session_id)
+        ) STRICT;
+    ",
+    ];
 }
 
 const DATABASE_INITIALIZE_QUERY: &str = "
@@ -158,7 +170,7 @@ const CONNECTION_INITIALIZE_QUERY: &str = "PRAGMA foreign_keys=TRUE;";
 /// Where records are saved. Writes are queued in order and never block the
 /// Host; a failed write is logged.
 pub(crate) struct Records {
-    database: Option<ThreadSafeConnection>,
+    pub(crate) database: Option<ThreadSafeConnection>,
 }
 
 impl Records {
@@ -414,7 +426,7 @@ impl Records {
         });
     }
 
-    fn write(
+    pub(crate) fn write(
         &self,
         what: &'static str,
         write: impl FnOnce(&Connection) -> Result<()> + Send + 'static,

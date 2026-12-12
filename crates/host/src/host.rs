@@ -20,11 +20,17 @@ mod agent_process;
 mod agent_sessions;
 #[cfg(test)]
 mod host_tests;
+mod message_queue;
 mod records;
 mod thread_log;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
+pub use message_queue::{
+    EDIT_QUEUED_MESSAGE_METHOD, EditQueuedMessageRequest, MESSAGE_QUEUE_METHOD,
+    MessageQueueNotification, MessageQueueResponse, QueuedMessage, REMOVE_QUEUED_MESSAGE_METHOD,
+    RESUME_MESSAGE_QUEUE_METHOD, RemoveQueuedMessageRequest, ResumeMessageQueueRequest,
+};
 pub use records::{
     ARCHIVE_THREAD_METHOD, ArchiveThreadRequest, RENAME_THREAD_METHOD, RenameThreadRequest,
     ThreadRecordNotification, ThreadRecordResponse,
@@ -87,6 +93,7 @@ struct HostState {
     /// client's own id. An elicitation scoped to one of them goes to that
     /// client, under the client's id.
     forwarded_requests: HashMap<(u64, acp::RequestId), (ClientId, acp::RequestId)>,
+    message_queues: HashMap<ThreadKey, message_queue::MessageQueue>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -185,8 +192,10 @@ impl Host {
         records: Records,
     ) -> anyhow::Result<Self> {
         let (agents, threads) = records.load()?;
+        let message_queues = records.load_message_queues()?;
         let host = Self::create(executor, launcher, records);
         host.restore(agents, threads);
+        host.restore_message_queues(message_queues);
         Ok(host)
     }
 
@@ -491,7 +500,12 @@ impl Host {
             return;
         };
         if request.method().starts_with(ZED_EXTENSION_PREFIX) {
-            if let Some(responder) = self.handle_record_request(&agent_id, &request, responder) {
+            let unhandled = self
+                .handle_record_request(&agent_id, &request, responder)
+                .and_then(|responder| {
+                    self.handle_message_queue_request(&agent_id, &request, responder)
+                });
+            if let Some(responder) = unhandled {
                 respond(responder, Err(Error::method_not_found()));
             }
             return;
@@ -510,6 +524,19 @@ impl Host {
             ("session/close", Some(thread_key)) => {
                 self.detach(client_id, &thread_key);
                 respond(responder, Ok(json!({})));
+            }
+            ("session/prompt", Some(thread_key)) => {
+                if let Some((request, responder)) =
+                    self.send_or_queue_prompt(client_id, thread_key.clone(), request, responder)
+                {
+                    self.forward_client_request(
+                        client_id,
+                        &agent_id,
+                        Some(thread_key),
+                        request,
+                        responder,
+                    );
+                }
             }
             ("session/resume", Some(thread_key)) => {
                 if let Some(responder) =
@@ -547,6 +574,7 @@ impl Host {
             respond(responder, Err(Error::internal_error()));
             return None;
         };
+        let message_queue = state.message_queue_notification(thread_key);
         let Some(thread) = state
             .threads
             .get_mut(thread_key)
@@ -592,6 +620,9 @@ impl Host {
             status: thread.log.status(),
         }) {
             log::debug!("couldn't send a Thread's status: {error}");
+        }
+        if let Err(error) = connection.send_notification(message_queue) {
+            log::debug!("couldn't send a Thread's queue: {error}");
         }
         respond(
             responder,
@@ -689,6 +720,12 @@ impl Host {
         }
         let location = session_location(request.params());
         let zed_thread_id = records::zed_thread_id(request.params());
+        let prompted_thread = session_id(request.params())
+            .filter(|_| method == "session/prompt")
+            .map(|session_id| ThreadKey {
+                agent_id: agent.agent_id.clone(),
+                session_id,
+            });
 
         let prepared = agent
             .connection
@@ -705,6 +742,9 @@ impl Host {
             async move |result| {
                 if let Some(host) = Host::upgrade(&weak_host) {
                     host.state().forwarded_requests.remove(&forwarded);
+                    if let Some(thread_key) = &prompted_thread {
+                        host.client_prompt_answered(thread_key, result.is_ok());
+                    }
                     if method == "session/new"
                         && let Ok(response) = &result
                         && let Some(session_id) = session_id(response)
@@ -742,6 +782,7 @@ impl Host {
         {
             return;
         }
+        self.pause_message_queue_on_stop(client_id, &notification);
         let target = {
             let state = self.state();
             let Some(client) = state.clients.get(&client_id) else {
@@ -891,6 +932,15 @@ impl Host {
             {
                 log::debug!("couldn't send a Thread's status: {error}");
             }
+        }
+        if notification.method() == SESSION_UPDATE_METHOD
+            && let Some(session_id) = session_id(notification.params())
+        {
+            let thread_key = ThreadKey {
+                agent_id: agent_id.clone(),
+                session_id,
+            };
+            self.message_queue_after_update(&thread_key, notification.params());
         }
     }
 

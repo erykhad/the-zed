@@ -11,6 +11,7 @@ use scheduler::{BackgroundExecutor, Task, TestScheduler};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
+mod message_queue_tests;
 mod records_tests;
 
 const AGENT_ID: &str = "claude-acp";
@@ -414,6 +415,7 @@ fn detached_thread_keeps_running_and_replays_to_the_next_client() {
                 update(&session_id, replay_complete()),
                 update(&session_id, running()),
                 thread_status(&session_id, "running"),
+                empty_message_queue(&session_id),
             ]
         );
 
@@ -532,6 +534,7 @@ fn disconnecting_every_client_never_cancels_the_turn() {
                 update(&session_id, replay_complete()),
                 update(&session_id, running()),
                 thread_status(&session_id, "running"),
+                empty_message_queue(&session_id),
             ]
         );
     });
@@ -663,6 +666,7 @@ fn resuming_from_the_last_turns_replays_exactly_those_then_live_updates() {
             update(&session_id, replay_complete()),
             update(&session_id, idle(acp::StopReason::EndTurn)),
             thread_status(&session_id, "stopped"),
+            empty_message_queue(&session_id),
         ]);
         assert_eq!(client_b.take_notifications(), expected);
 
@@ -773,6 +777,7 @@ fn a_page_of_history_keeps_the_state_set_before_it() {
             update_raw(&session_id, title),
             update(&session_id, running()),
             thread_status(&session_id, "running"),
+            empty_message_queue(&session_id),
         ]);
         assert_eq!(client_b.take_notifications(), expected);
         assert_eq!(
@@ -862,6 +867,15 @@ fn thread_status(session_id: &str, status: &str) -> (String, Value) {
     (
         "_zed/thread_status".into(),
         json!({"sessionId": session_id, "status": status}),
+    )
+}
+
+/// The `_zed/message_queue` a client Attaching to a Thread with nothing
+/// queued gets.
+fn empty_message_queue(session_id: &str) -> (String, Value) {
+    (
+        "_zed/message_queue".into(),
+        json!({"sessionId": session_id, "messages": [], "paused": false}),
     )
 }
 
@@ -1175,12 +1189,12 @@ impl FakeClient {
     }
 
     /// The next `count` session updates, skipping the Host's Thread status
-    /// notifications in between.
+    /// and queue notifications in between.
     async fn next_updates(&self, count: usize) -> Vec<Value> {
         let mut updates = Vec::new();
         while updates.len() < count {
             let (method, params) = self.next_notification().await;
-            if method == "_zed/thread_status" {
+            if method == "_zed/thread_status" || method == "_zed/message_queue" {
                 continue;
             }
             assert_eq!(method, "session/update");

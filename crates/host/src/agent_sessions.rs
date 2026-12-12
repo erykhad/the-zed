@@ -320,6 +320,7 @@ impl HostState {
                 busy.insert(session.generation);
             }
         }
+        busy.extend(self.agents_sending_queued_messages());
         busy
     }
 }

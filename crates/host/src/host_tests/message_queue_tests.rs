@@ -1,0 +1,411 @@
+use super::*;
+
+#[test]
+fn messages_queued_during_a_turn_are_sent_in_order_after_it_ends_with_nothing_attached() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        start_turn(&client, &agent, &session_id, "first").await;
+
+        for (id, text) in [(0, "second"), (1, "third")] {
+            assert_eq!(
+                client
+                    .request("session/prompt", prompt_params(&session_id, text))
+                    .await
+                    .expect("queued"),
+                queued_receipt(id)
+            );
+        }
+        scheduler.run();
+        assert!(
+            agent.requests.is_empty(),
+            "a busy Thread's messages wait in the queue"
+        );
+        assert_eq!(
+            client.take_queue_updates(),
+            vec![
+                message_queue(&session_id, &[(0, "second")], false),
+                message_queue(&session_id, &[(0, "second"), (1, "third")], false),
+            ]
+        );
+
+        drop(client);
+        agent.send_update(&session_id, idle(acp::StopReason::EndTurn));
+        for (turn, text) in [(1, "second"), (2, "third")] {
+            let (request, responder) = agent.next_request().await;
+            assert_eq!(request.method(), "session/prompt");
+            assert_eq!(request.params(), &prompt_params(&session_id, text));
+            responder
+                .respond(json!({"messageId": format!("user-{turn}")}))
+                .expect("prompt receipt");
+            agent.send_update(&session_id, user_message(&format!("user-{turn}"), text));
+            agent.send_update(&session_id, running());
+            scheduler.run();
+            assert!(
+                agent.requests.is_empty(),
+                "the next message waits for the turn to end"
+            );
+            agent.send_update(&session_id, idle(acp::StopReason::EndTurn));
+        }
+        scheduler.run();
+        assert!(agent.requests.is_empty(), "the queue is empty");
+    });
+}
+
+#[test]
+fn a_second_client_sees_the_same_queue_and_its_edits_reach_the_first() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client_a = FakeClient::attach(&host, &executor).await;
+        client_a.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client_a.new_session(&agent).await;
+        start_turn(&client_a, &agent, &session_id, "first").await;
+        for text in ["second", "third"] {
+            client_a
+                .request("session/prompt", prompt_params(&session_id, text))
+                .await
+                .expect("queued");
+        }
+
+        let client_b = FakeClient::attach(&host, &executor).await;
+        client_b.initialize(AGENT_ID).await.expect("initialize");
+        client_b
+            .resume(&session_id, Value::Null)
+            .await
+            .expect("resume");
+        assert_eq!(
+            client_b.take_queue_updates(),
+            vec![message_queue(
+                &session_id,
+                &[(0, "second"), (1, "third")],
+                false
+            )],
+            "a client Attaching sees the queue"
+        );
+        scheduler.run();
+        client_a.take_notifications();
+
+        client_b
+            .request(
+                EDIT_QUEUED_MESSAGE_METHOD,
+                json!({
+                    "sessionId": session_id,
+                    "id": 1,
+                    "content": [{"type": "text", "text": "third, edited"}],
+                }),
+            )
+            .await
+            .expect("edit");
+        client_b
+            .request(
+                REMOVE_QUEUED_MESSAGE_METHOD,
+                json!({"sessionId": session_id, "id": 0}),
+            )
+            .await
+            .expect("remove");
+        scheduler.run();
+        let expected = vec![
+            message_queue(&session_id, &[(0, "second"), (1, "third, edited")], false),
+            message_queue(&session_id, &[(1, "third, edited")], false),
+        ];
+        assert_eq!(client_a.take_queue_updates(), expected);
+        assert_eq!(client_b.take_queue_updates(), expected);
+
+        let error = client_a
+            .request(
+                REMOVE_QUEUED_MESSAGE_METHOD,
+                json!({"sessionId": session_id, "id": 0}),
+            )
+            .await
+            .expect_err("a message that's gone");
+        assert_eq!(
+            error.code,
+            agent_client_protocol::ErrorCode::RESOURCE_NOT_FOUND
+        );
+
+        agent.send_update(&session_id, idle(acp::StopReason::EndTurn));
+        let (request, _responder) = agent.next_request().await;
+        assert_eq!(request.method(), "session/prompt");
+        assert_eq!(
+            request.params(),
+            &prompt_params(&session_id, "third, edited"),
+            "the agent gets the edited message"
+        );
+        scheduler.run();
+        let emptied = vec![message_queue(&session_id, &[], false)];
+        assert_eq!(client_a.take_queue_updates(), emptied);
+        assert_eq!(client_b.take_queue_updates(), emptied);
+    });
+}
+
+#[test]
+fn stop_pauses_the_queue_for_every_client_and_the_next_send_resumes_it() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client_a = FakeClient::attach(&host, &executor).await;
+        client_a.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client_a.new_session(&agent).await;
+        let client_b = FakeClient::attach(&host, &executor).await;
+        client_b.initialize(AGENT_ID).await.expect("initialize");
+        client_b
+            .resume(&session_id, Value::Null)
+            .await
+            .expect("resume");
+        start_turn(&client_a, &agent, &session_id, "first").await;
+        client_a
+            .request("session/prompt", prompt_params(&session_id, "queued"))
+            .await
+            .expect("queued");
+        scheduler.run();
+        client_a.take_notifications();
+        client_b.take_notifications();
+
+        client_a.notify("session/cancel", json!({"sessionId": session_id}));
+        let cancel = agent.next_notification().await;
+        assert_eq!(cancel.method(), "session/cancel");
+        agent.send_update(&session_id, idle(acp::StopReason::Cancelled));
+        scheduler.run();
+        let paused = vec![message_queue(&session_id, &[(0, "queued")], true)];
+        assert_eq!(client_a.take_queue_updates(), paused);
+        assert_eq!(client_b.take_queue_updates(), paused);
+        assert!(
+            agent.requests.is_empty(),
+            "a paused queue sends nothing when the turn ends"
+        );
+
+        // The next send goes out first, and the queue follows it.
+        start_turn(&client_b, &agent, &session_id, "interjection").await;
+        scheduler.run();
+        let resumed = vec![message_queue(&session_id, &[(0, "queued")], false)];
+        assert_eq!(client_a.take_queue_updates(), resumed);
+        assert_eq!(client_b.take_queue_updates(), resumed);
+        agent.send_update(&session_id, idle(acp::StopReason::EndTurn));
+        let (request, _responder) = agent.next_request().await;
+        assert_eq!(request.params(), &prompt_params(&session_id, "queued"));
+    });
+}
+
+#[test]
+fn a_turn_ending_in_an_error_holds_back_the_queue_until_a_client_resumes_it() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        start_turn(&client, &agent, &session_id, "first").await;
+        client
+            .request("session/prompt", prompt_params(&session_id, "queued"))
+            .await
+            .expect("queued");
+        scheduler.run();
+        client.take_notifications();
+
+        agent.send_update(
+            &session_id,
+            idle(acp::StopReason::Error(acp::ErrorStopReason::new())),
+        );
+        scheduler.run();
+        assert!(agent.requests.is_empty());
+        assert_eq!(
+            client.take_queue_updates(),
+            vec![message_queue(&session_id, &[(0, "queued")], true)]
+        );
+
+        client
+            .request(
+                RESUME_MESSAGE_QUEUE_METHOD,
+                json!({"sessionId": session_id}),
+            )
+            .await
+            .expect("resume the queue");
+        let (request, _responder) = agent.next_request().await;
+        assert_eq!(request.params(), &prompt_params(&session_id, "queued"));
+    });
+}
+
+#[test]
+fn a_paused_queue_and_a_message_put_back_after_a_failed_send_survive_a_host_restart() {
+    let database = tempfile::tempdir().expect("temporary folder");
+    let database = database.path().join("host.db");
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = records_tests::open_host(&database, &executor, launcher.clone()).await;
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        start_turn(&client, &agent, &session_id, "first").await;
+        for text in ["second", "third"] {
+            client
+                .request("session/prompt", prompt_params(&session_id, text))
+                .await
+                .expect("queued");
+        }
+        agent.send_update(&session_id, idle(acp::StopReason::EndTurn));
+        let (request, responder) = agent.next_request().await;
+        assert_eq!(request.params(), &prompt_params(&session_id, "second"));
+        responder
+            .respond_with_error(Error::internal_error().data("not signed in"))
+            .expect("fail the prompt");
+        scheduler.run();
+        assert_eq!(
+            client.take_queue_updates().last(),
+            Some(&message_queue(
+                &session_id,
+                &[(0, "second"), (1, "third")],
+                true
+            )),
+            "a message that fails goes back to the front and pauses the queue"
+        );
+
+        drop(client);
+        drop(agent);
+        drop(host);
+        scheduler.run();
+
+        let launcher = TestLauncher::new();
+        let host = records_tests::open_host(&database, &executor, launcher.clone()).await;
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        client
+            .resume(&session_id, Value::Null)
+            .await
+            .expect("resume");
+        assert_eq!(
+            client.take_queue_updates(),
+            vec![message_queue(
+                &session_id,
+                &[(0, "second"), (1, "third")],
+                true
+            )]
+        );
+    });
+}
+
+#[test]
+fn a_queue_running_when_the_host_crashed_mid_turn_is_restored_paused() {
+    let database = tempfile::tempdir().expect("temporary folder");
+    let database = database.path().join("host.db");
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = records_tests::open_host(&database, &executor, launcher.clone()).await;
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        start_turn(&client, &agent, &session_id, "first").await;
+        client
+            .request("session/prompt", prompt_params(&session_id, "queued"))
+            .await
+            .expect("queued");
+
+        drop(client);
+        drop(agent);
+        drop(host);
+        scheduler.run();
+
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = records_tests::open_host(&database, &executor, launcher.clone()).await;
+        scheduler.advance_clock(AGENT_IDLE_TIMEOUT * 2);
+        scheduler.run();
+        assert!(
+            launcher.started.lock().is_empty(),
+            "a restarted Host never relaunches an agent by itself"
+        );
+
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        client
+            .resume(&session_id, Value::Null)
+            .await
+            .expect("resume");
+        assert_eq!(
+            client.take_queue_updates(),
+            vec![message_queue(&session_id, &[(0, "queued")], true)]
+        );
+        scheduler.run();
+        assert!(launcher.started.lock().is_empty() && agent.requests.is_empty());
+
+        client
+            .request(
+                RESUME_MESSAGE_QUEUE_METHOD,
+                json!({"sessionId": session_id}),
+            )
+            .await
+            .expect("resume the queue");
+        let (request, responder) = agent.next_request().await;
+        assert_eq!(request.method(), "session/resume");
+        responder.respond(json!({})).expect("resume response");
+        let (request, _responder) = agent.next_request().await;
+        assert_eq!(request.params(), &prompt_params(&session_id, "queued"));
+    });
+}
+
+fn prompt_params(session_id: &str, text: &str) -> Value {
+    json!({"sessionId": session_id, "prompt": [{"type": "text", "text": text}]})
+}
+
+/// What the Host answers a message it queues.
+fn queued_receipt(id: u64) -> Value {
+    json!({
+        "messageId": format!("_zed/queued/{id}"),
+        "_meta": {"zed": {"queuedMessageId": id}},
+    })
+}
+
+fn message_queue(session_id: &str, messages: &[(u64, &str)], paused: bool) -> (String, Value) {
+    let messages = messages
+        .iter()
+        .map(|(id, text)| json!({"id": id, "content": [{"type": "text", "text": text}]}))
+        .collect::<Vec<_>>();
+    (
+        "_zed/message_queue".into(),
+        json!({"sessionId": session_id, "messages": messages, "paused": paused}),
+    )
+}
+
+/// Sends `text` to an idle Thread and starts the turn it begins.
+async fn start_turn(client: &FakeClient, agent: &FakeAgent, session_id: &str, text: &str) {
+    let prompt = client.request("session/prompt", prompt_params(session_id, text));
+    let (request, responder) = agent.next_request().await;
+    assert_eq!(request.method(), "session/prompt");
+    assert_eq!(request.params(), &prompt_params(session_id, text));
+    let message_id = format!("{text}-message");
+    responder
+        .respond(json!({"messageId": message_id}))
+        .expect("prompt receipt");
+    agent.send_update(session_id, user_message(&message_id, text));
+    agent.send_update(session_id, running());
+    assert_eq!(
+        prompt.await.expect("prompt"),
+        json!({"messageId": message_id})
+    );
+}
+
+impl FakeClient {
+    /// The `_zed/message_queue` notifications received and not taken yet,
+    /// dropping every other notification.
+    fn take_queue_updates(&self) -> Vec<(String, Value)> {
+        self.take_notifications()
+            .into_iter()
+            .filter(|(method, _)| method == "_zed/message_queue")
+            .collect()
+    }
+}
