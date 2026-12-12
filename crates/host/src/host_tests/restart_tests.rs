@@ -159,6 +159,82 @@ fn a_message_on_its_way_to_the_agent_holds_the_restart_back() {
 }
 
 #[test]
+fn a_turn_the_agent_accepted_holds_the_restart_back_until_it_ends() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let exit = host.wait_for_exit(ExitRules::default());
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        let prompt = client.request(
+            "session/prompt",
+            json!({"sessionId": session_id, "prompt": [{"type": "text", "text": "Hello"}]}),
+        );
+        let (_, responder) = agent.next_request().await;
+        responder
+            .respond(json!({"messageId": "message-1"}))
+            .expect("prompt receipt");
+        prompt.await.expect("prompt response");
+
+        client
+            .request(RESTART_WHEN_IDLE_METHOD, json!({}))
+            .await
+            .expect("restart when idle");
+        scheduler.run();
+        assert!(
+            !exit.is_ready(),
+            "a turn the agent accepted but hasn't reported yet holds the restart back"
+        );
+
+        agent.send_update(&session_id, running());
+        scheduler.run();
+        assert!(!exit.is_ready(), "a running Thread holds the restart back");
+
+        agent.send_update(&session_id, idle(acp::StopReason::EndTurn));
+        scheduler.run();
+        assert_eq!(exit.await, ExitReason::Restart);
+        drop(client);
+    });
+}
+
+#[test]
+fn a_turn_whose_agent_exits_before_reporting_it_doesnt_hold_the_restart_back() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let exit = host.wait_for_exit(ExitRules::default());
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        let prompt = client.request(
+            "session/prompt",
+            json!({"sessionId": session_id, "prompt": [{"type": "text", "text": "Hello"}]}),
+        );
+        let (_, responder) = agent.next_request().await;
+        responder
+            .respond(json!({"messageId": "message-1"}))
+            .expect("prompt receipt");
+        prompt.await.expect("prompt response");
+        client
+            .request(RESTART_WHEN_IDLE_METHOD, json!({}))
+            .await
+            .expect("restart when idle");
+        scheduler.run();
+        assert!(!exit.is_ready());
+
+        drop(agent);
+        scheduler.run();
+        assert_eq!(exit.await, ExitReason::Restart);
+        drop(client);
+    });
+}
+
+#[test]
 fn clients_learn_the_host_version_and_a_newer_installed_one_when_they_initialize() {
     TestScheduler::once(async |scheduler| {
         let executor = scheduler.background();
