@@ -926,7 +926,7 @@ impl Client {
 
     /// Sends a request, first waiting out any rate limit GitHub reported for
     /// the host, and retrying when the response itself is rate limited.
-    async fn send(
+    pub(crate) async fn send(
         &self,
         host: &SharedString,
         token: &str,
@@ -989,10 +989,10 @@ impl Client {
     }
 }
 
-struct RawResponse {
-    status: StatusCode,
+pub(crate) struct RawResponse {
+    pub status: StatusCode,
     headers: HeaderMap,
-    body: Vec<u8>,
+    pub body: Vec<u8>,
 }
 
 /// How long GitHub asks to wait, when the response says a rate limit was hit.

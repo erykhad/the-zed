@@ -1,4 +1,6 @@
-use github::{ChecksStatus, Mergeability, PullRequest, PullRequestState, ReviewDecision};
+use github::{
+    ChecksStatus, Mergeability, PullRequest, PullRequestState, ReviewDecision, UnpushedCommits,
+};
 use gpui::{Action as _, AnyElement};
 use ui::{ButtonLike, ContextMenu, Tooltip, prelude::*, right_click_menu};
 
@@ -108,8 +110,20 @@ pub(crate) fn render_pull_request_badge(pull_request: &PullRequest) -> AnyElemen
 
 /// The PR section at the top of the git panel, for the checked-out branch's
 /// pull request: what it is, its state, checks and unresolved Review
-/// Conversations. Clicking it opens the pull request's tab.
-pub(crate) fn render_pull_request_section(pull_request: &PullRequest, cx: &App) -> AnyElement {
+/// Conversations, and Merge while it is open. Clicking it opens the pull
+/// request's tab.
+pub(crate) fn render_pull_request_section(
+    pull_request: &PullRequest,
+    unpushed: Option<&UnpushedCommits>,
+    cx: &App,
+) -> AnyElement {
+    let merge_button = (pull_request.state == PullRequestState::Open).then(|| {
+        crate::merge_pull_request_modal::render_merge_button(
+            "pull-request-section-merge",
+            pull_request,
+            unpushed,
+        )
+    });
     let (state_label, state_color) = state_style(pull_request.state);
     let checks = pull_request.checks.map(checks_style);
     let unresolved = pull_request.unresolved_review_conversations;
@@ -185,6 +199,7 @@ pub(crate) fn render_pull_request_section(pull_request: &PullRequest, cx: &App) 
                         ),
                 ),
         )
+        .children(merge_button)
         .into_any_element()
 }
 
@@ -224,9 +239,7 @@ pub(crate) fn render_missing_token_line(is_remote_project: bool, cx: &App) -> An
             Button::new("github-sign-in", "Sign In")
                 .size(ButtonSize::Compact)
                 .label_size(LabelSize::Small)
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(github::SignIn.boxed_clone(), cx)
-                }),
+                .on_click(|_, window, cx| window.dispatch_action(github::SignIn.boxed_clone(), cx)),
         )
         .into_any_element()
 }

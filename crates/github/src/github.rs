@@ -5,6 +5,7 @@
 //! (ADR 0011).
 
 mod client;
+mod merge;
 mod persistence;
 mod pull_request;
 mod pull_request_store;
@@ -20,6 +21,8 @@ mod link_by_hand_tests;
 #[cfg(test)]
 mod linked_pull_request_tests;
 #[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
 mod pull_request_store_tests;
 #[cfg(test)]
 mod review_conversation_tests;
@@ -34,6 +37,7 @@ use http_client::HttpClient;
 use settings::{RegisterSetting, Settings};
 
 pub use client::token_credentials_url;
+pub use merge::*;
 pub use pull_request::*;
 pub use pull_request_store::*;
 
