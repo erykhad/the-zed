@@ -54,6 +54,7 @@ fn a_fresh_host_lists_no_threads_and_resuming_an_agent_session_creates_a_record(
             update("from-before", replay_complete()),
             update("from-before", idle(acp::StopReason::EndTurn)),
             thread_status("from-before", "stopped"),
+            empty_message_queue("from-before"),
         ]);
         assert_eq!(client.take_notifications(), expected);
 
@@ -129,6 +130,10 @@ fn records_survive_a_host_restart_and_their_threads_list_as_stopped() {
                 json!({"sessionUpdate": "state_update", "state": "idle"}),
             ),
             thread_status(&session_id, "stopped"),
+            (
+                "_zed/message_queue".into(),
+                json!({"sessionId": session_id, "messages": [], "paused": true}),
+            ),
         ]);
         assert_eq!(client.take_notifications(), expected);
         assert!(
@@ -360,6 +365,7 @@ fn an_unused_agent_stops_after_the_idle_timeout_and_the_next_message_resumes_its
             update(&session_id, replay_complete()),
             update(&session_id, idle(acp::StopReason::EndTurn)),
             thread_status(&session_id, "stopped"),
+            empty_message_queue(&session_id),
         ]);
         assert_eq!(
             other_client.take_notifications(),
@@ -390,7 +396,7 @@ fn an_agent_running_a_turn_is_not_stopped() {
     });
 }
 
-async fn open_host(
+pub(super) async fn open_host(
     database: &Path,
     executor: &BackgroundExecutor,
     launcher: Arc<dyn AgentLauncher>,

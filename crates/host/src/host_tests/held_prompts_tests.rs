@@ -84,10 +84,10 @@ fn session_list_shows_a_thread_as_waiting_while_a_prompt_is_held() {
             .resume(&session_id, Value::Null)
             .await
             .expect("resume");
-        assert_eq!(
-            client_b.take_notifications().last(),
-            Some(&thread_status(&session_id, "waiting_for_you"))
-        );
+        assert!(client_b.take_notifications().ends_with(&[
+            thread_status(&session_id, "waiting_for_you"),
+            empty_message_queue(&session_id),
+        ]));
         let (_, responder) = client_b.next_request().await;
         responder
             .respond(selected("allow"))
@@ -375,6 +375,10 @@ fn stop_cancels_held_prompts_and_withdraws_them_everywhere() {
             without_cancel_requests(client_a.take_notifications()),
             vec![
                 (
+                    "_zed/message_queue".into(),
+                    json!({"sessionId": session_id, "messages": [], "paused": true}),
+                ),
+                (
                     "_zed/permission_withdrawn".into(),
                     json!({
                         "sessionId": session_id,
@@ -435,7 +439,11 @@ fn a_message_needing_sign_in_is_sent_after_authenticate() {
         scheduler.run();
         assert_eq!(
             client.take_notifications(),
-            vec![thread_status(&session_id, "needs_sign_in")]
+            vec![
+                thread_status(&session_id, "needs_sign_in"),
+                queued_refactor(&session_id, true),
+            ],
+            "the message waits at the front of the paused queue"
         );
         assert_eq!(list_status(&client).await, "needs_sign_in");
 
@@ -454,7 +462,14 @@ fn a_message_needing_sign_in_is_sent_after_authenticate() {
         scheduler.run();
         assert_eq!(
             client.take_notifications(),
-            vec![thread_status(&session_id, "stopped")]
+            vec![
+                thread_status(&session_id, "stopped"),
+                queued_refactor(&session_id, false),
+                (
+                    "_zed/message_queue".into(),
+                    json!({"sessionId": session_id, "messages": [], "paused": false}),
+                ),
+            ]
         );
     });
 }
@@ -498,9 +513,19 @@ fn the_next_message_sends_a_message_needing_sign_in_first() {
 
         let next = prompt_params(&session_id, "Then test it");
         let _prompt = client.request("session/prompt", next.clone());
-        let (first, _) = agent.next_request().await;
-        let (second, _) = agent.next_request().await;
+        let (first, responder) = agent.next_request().await;
         assert_eq!(first.params(), &failed);
+        responder
+            .respond(json!({"messageId": "user-1"}))
+            .expect("prompt receipt");
+        agent.send_update(&session_id, running());
+        scheduler.run();
+        assert!(
+            agent.requests.is_empty(),
+            "the next message waits in the queue for the turn to end"
+        );
+        agent.send_update(&session_id, idle(acp::StopReason::EndTurn));
+        let (second, _) = agent.next_request().await;
         assert_eq!(second.params(), &next);
         scheduler.run();
     });
@@ -751,6 +776,18 @@ async fn fail_with_auth_required(client: &FakeClient, agent: &FakeAgent, message
         .expect("refuse prompt");
     let error = prompt.await.expect_err("the prompt needs sign-in");
     assert_eq!(error.code, agent_client_protocol::ErrorCode::from(-32000));
+}
+
+/// The queue holding the message `fail_with_auth_required` sent.
+fn queued_refactor(session_id: &str, paused: bool) -> (String, Value) {
+    (
+        "_zed/message_queue".into(),
+        json!({
+            "sessionId": session_id,
+            "messages": [{"id": 0, "content": [{"type": "text", "text": "Refactor"}]}],
+            "paused": paused,
+        }),
+    )
 }
 
 async fn list_status(client: &FakeClient) -> String {

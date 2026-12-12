@@ -5,15 +5,10 @@
 //! answer wins and is withdrawn from every other screen; a screen answering
 //! "cancelled" only dismissed it there. Stop cancels them, and a prompt nobody
 //! answers for [`PROMPT_EXPIRY`] is declined.
-//!
-//! A message that fails because the agent needs sign-in is kept and sent
-//! again once a screen signs in.
 
-use crate::{
-    AgentId, ClientId, Host, HostInner, HostState, RunningAgent, ThreadKey, respond, session_id,
-};
+use crate::{ClientId, Host, HostInner, HostState, ThreadKey, respond, session_id};
 use agent_client_protocol::{
-    Client, Error, ErrorCode, JsonRpcNotification, RequestCancellationHandle, UntypedMessage,
+    Client, Error, JsonRpcNotification, RequestCancellationHandle, UntypedMessage,
     v2::{self, Responder, schema as acp},
 };
 use futures::{
@@ -26,13 +21,6 @@ use std::{sync::Arc, time::Duration};
 
 /// How long a prompt waits for an answer before the Host declines it.
 pub const PROMPT_EXPIRY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-
-/// `_zed/signed_in`: the client finished an agent's sign-in the Host can't
-/// see, such as a login command run in a terminal. Messages that failed
-/// because the agent needed sign-in are sent again.
-pub const SIGNED_IN_METHOD: &str = "_zed/signed_in";
-
-const AUTH_REQUIRED: i32 = -32000;
 
 /// `_zed/permission_withdrawn`: a permission request the Host sent this
 /// client was answered elsewhere, or no longer needs an answer. The Host
@@ -405,18 +393,6 @@ fn set_request_id(params: &mut Value, id: u64) {
     }
 }
 
-/// Messages that failed because the agent needed sign-in, oldest first.
-#[derive(Default)]
-pub(crate) struct AwaitingSignIn {
-    messages: Vec<Value>,
-}
-
-impl AwaitingSignIn {
-    pub(crate) fn is_needed(&self) -> bool {
-        !self.messages.is_empty()
-    }
-}
-
 impl HostState {
     /// Answers a Thread's held prompts with cancelled, as ACP requires after
     /// a cancel: all of them, or only those of one of its subagents.
@@ -467,117 +443,5 @@ impl Host {
         let root = state.root_of(stopped);
         let only_session = (root != *stopped).then(|| stopped.session_id.clone());
         state.cancel_held_prompts(&root, only_session.as_ref());
-    }
-
-    /// Keeps a message the agent refused because it needs sign-in.
-    pub(crate) fn message_failed(&self, agent_id: &AgentId, prompt: Value, error: &Error) {
-        if error.code != ErrorCode::from(AUTH_REQUIRED) {
-            return;
-        }
-        let Some(session_id) = session_id(&prompt) else {
-            return;
-        };
-        let mut state = self.state();
-        let root = state.root_of(&ThreadKey {
-            agent_id: agent_id.clone(),
-            session_id,
-        });
-        let before = state.thread_status(&root);
-        state.thread_mut(root.clone()).sign_in.messages.push(prompt);
-        state.send_status_if_changed(&root, before);
-    }
-
-    /// Puts back messages taken to be sent that couldn't be, ahead of any
-    /// kept since.
-    pub(crate) fn keep_for_sign_in(&self, thread_key: &ThreadKey, mut messages: Vec<Value>) {
-        let mut state = self.state();
-        let before = state.thread_status(thread_key);
-        let sign_in = &mut state.thread_mut(thread_key.clone()).sign_in;
-        messages.append(&mut sign_in.messages);
-        sign_in.messages = messages;
-        state.send_status_if_changed(thread_key, before);
-    }
-
-    /// Takes the messages a Thread keeps for sign-in, with the Thread that
-    /// keeps them.
-    pub(crate) fn take_messages_kept_for_sign_in(
-        &self,
-        thread_key: &ThreadKey,
-    ) -> Option<(ThreadKey, Vec<Value>)> {
-        let mut state = self.state();
-        let root = state.root_of(thread_key);
-        let before = state.thread_status(&root);
-        let thread = state.threads.get_mut(&root)?;
-        if !thread.sign_in.is_needed() {
-            return None;
-        }
-        let messages = std::mem::take(&mut thread.sign_in.messages);
-        state.send_status_if_changed(&root, before);
-        Some((root, messages))
-    }
-
-    /// Sends every message kept for sign-in to the signed-in agent,
-    /// relaunching it for a Thread no process runs.
-    pub(crate) fn signed_in(&self, agent_id: &AgentId) {
-        let waiting = self
-            .state()
-            .threads
-            .iter()
-            .filter(|(thread_key, thread)| {
-                &thread_key.agent_id == agent_id && thread.sign_in.is_needed()
-            })
-            .map(|(thread_key, _)| thread_key.clone())
-            .collect::<Vec<_>>();
-        for thread_key in waiting {
-            let Some(target) = self.thread_session(&thread_key) else {
-                continue;
-            };
-            let Some((thread_key, kept)) = self.take_messages_kept_for_sign_in(&thread_key) else {
-                continue;
-            };
-            match target {
-                Ok(startup) => self.when_started(startup, move |host, agent| match agent {
-                    Ok(agent) => host.send_kept_messages(&agent, &thread_key, kept),
-                    Err(error) => {
-                        log::warn!("couldn't send messages kept for sign-in: {error}");
-                        host.keep_for_sign_in(&thread_key, kept);
-                    }
-                }),
-                Err(error) => {
-                    log::warn!("couldn't send messages kept for sign-in: {error}");
-                    self.keep_for_sign_in(&thread_key, kept);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn send_kept_messages(
-        &self,
-        agent: &Arc<RunningAgent>,
-        thread_key: &ThreadKey,
-        messages: Vec<Value>,
-    ) {
-        for prompt in messages {
-            let weak_host = Arc::downgrade(&self.0);
-            let agent_id = thread_key.agent_id.clone();
-            let registered = agent
-                .connection
-                .prepare_request(UntypedMessage {
-                    method: "session/prompt".into(),
-                    params: prompt.clone(),
-                })
-                .on_receiving_result(async move |result| {
-                    if let Err(error) = result {
-                        log::warn!("a message kept for sign-in failed again: {error}");
-                        if let Some(host) = Host::upgrade(&weak_host) {
-                            host.message_failed(&agent_id, prompt, &error);
-                        }
-                    }
-                    Ok(())
-                });
-            if let Err(error) = registered {
-                log::warn!("couldn't send a message kept for sign-in: {error}");
-            }
-        }
     }
 }

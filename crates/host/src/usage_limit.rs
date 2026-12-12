@@ -277,6 +277,8 @@ impl Host {
             thread.usage_limit.automatic_continues += 1;
             state.lifecycle_changed();
         }
+        // Messages queued before the limit still go after the continued task.
+        self.send_ahead_of_message_queue(thread_key);
         // The agent may have stopped during the wait. This relaunches it and
         // resumes the session.
         let startup = match self.thread_session(thread_key) {
@@ -312,10 +314,11 @@ impl Host {
                 .connection
                 .prepare_request(prompt)
                 .on_receiving_result(async move |result| {
-                    if let Err(error) = result
-                        && let Some(host) = Host::upgrade(&weak_host)
-                    {
-                        host.continue_failed(&thread_key, &error);
+                    if let Some(host) = Host::upgrade(&weak_host) {
+                        match result {
+                            Ok(_) => host.prompt_answered(&thread_key, true),
+                            Err(error) => host.continue_failed(&thread_key, &error),
+                        }
                     }
                     Ok(())
                 })
@@ -331,6 +334,7 @@ impl Host {
             thread_key.session_id,
             thread_key.agent_id
         );
+        self.prompt_answered(thread_key, false);
         self.send_status(thread_key);
     }
 

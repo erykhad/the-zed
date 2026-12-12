@@ -11420,6 +11420,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml_edit 0.22.27",
  "unindent",
+ "url",
  "util",
  "uuid",
  "watch",

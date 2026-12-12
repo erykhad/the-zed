@@ -25,6 +25,7 @@ mod held_prompts;
 #[cfg(test)]
 mod host_tests;
 mod lifecycle;
+mod message_queue;
 mod notices;
 mod records;
 mod thread_log;
@@ -32,8 +33,14 @@ mod usage_limit;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
-pub use held_prompts::{PROMPT_EXPIRY, PermissionWithdrawnNotification, SIGNED_IN_METHOD};
+pub use held_prompts::{PROMPT_EXPIRY, PermissionWithdrawnNotification};
 pub use lifecycle::{ExitReason, ExitRules, IDLE_TIMEOUT, UNATTENDED_TIMEOUT};
+pub use message_queue::{
+    EDIT_QUEUED_MESSAGE_METHOD, EditQueuedMessageRequest, MESSAGE_QUEUE_METHOD,
+    MessageQueueNotification, MessageQueueResponse, QueuedMessage, REMOVE_QUEUED_MESSAGE_METHOD,
+    RESUME_MESSAGE_QUEUE_METHOD, RemoveQueuedMessageRequest, ResumeMessageQueueRequest,
+    SIGNED_IN_METHOD,
+};
 pub use notices::{HostNotice, HostNoticeNotification};
 pub use records::{
     ARCHIVE_THREAD_METHOD, ArchiveThreadRequest, RENAME_THREAD_METHOD, RenameThreadRequest,
@@ -56,8 +63,9 @@ use futures::{
     channel::{mpsc, oneshot},
     future::{Either, Shared},
 };
-use held_prompts::{AwaitingSignIn, HeldPrompt};
+use held_prompts::HeldPrompt;
 use lifecycle::{Activity, keeps_host_up};
+use message_queue::AwaitingSignIn;
 use parking_lot::{Mutex, MutexGuard};
 use records::{LogEntry, Records, ThreadRecord};
 use scheduler::{BackgroundExecutor, Instant, Task};
@@ -105,6 +113,7 @@ struct HostState {
     /// client's own id. An elicitation scoped to one of them goes to that
     /// client, under the client's id.
     forwarded_requests: HashMap<(u64, acp::RequestId), (ClientId, acp::RequestId)>,
+    message_queues: HashMap<ThreadKey, message_queue::MessageQueue>,
     /// The root Thread of every subagent session an agent announced.
     subagent_roots: HashMap<ThreadKey, ThreadKey>,
     usage_endpoint: Option<Arc<ClaudeUsageEndpoint>>,
@@ -230,8 +239,10 @@ impl Host {
         records: Records,
     ) -> anyhow::Result<Self> {
         let (agents, threads) = records.load()?;
+        let message_queues = records.load_message_queues()?;
         let host = Self::create(executor, launcher, records);
         host.restore(agents, threads);
+        host.restore_message_queues(message_queues);
         Ok(host)
     }
 
@@ -550,11 +561,12 @@ impl Host {
                 .into_iter()
                 .map(|(thread_key, state_update)| {
                     let recipients = state.attached_clients(&thread_key);
-                    (thread_key.session_id, state_update, recipients)
+                    (thread_key, state_update, recipients)
                 })
                 .collect::<Vec<_>>()
         };
-        for (session_id, state_update, recipients) in stopped {
+        for (thread_key, state_update, recipients) in stopped {
+            let session_id = &thread_key.session_id;
             for connection in recipients {
                 let update = UntypedMessage {
                     method: SESSION_UPDATE_METHOD.into(),
@@ -570,6 +582,7 @@ impl Host {
                     log::debug!("couldn't send a Thread's status: {error}");
                 }
             }
+            self.pause_message_queue_after_agent_exit(&thread_key);
         }
     }
 
@@ -597,7 +610,12 @@ impl Host {
             return;
         }
         if request.method().starts_with(ZED_EXTENSION_PREFIX) {
-            if let Some(responder) = self.handle_record_request(&agent_id, &request, responder) {
+            let unhandled = self
+                .handle_record_request(&agent_id, &request, responder)
+                .and_then(|responder| {
+                    self.handle_message_queue_request(&agent_id, &request, responder)
+                });
+            if let Some(responder) = unhandled {
                 respond(responder, Err(Error::method_not_found()));
             }
             return;
@@ -619,13 +637,17 @@ impl Host {
             }
             ("session/prompt", Some(thread_key)) => {
                 self.reset_automatic_continues(&thread_key);
-                self.forward_client_request(
-                    client_id,
-                    &agent_id,
-                    Some(thread_key),
-                    request,
-                    responder,
-                );
+                if let Some((request, responder)) =
+                    self.send_or_queue_prompt(client_id, thread_key.clone(), request, responder)
+                {
+                    self.forward_client_request(
+                        client_id,
+                        &agent_id,
+                        Some(thread_key),
+                        request,
+                        responder,
+                    );
+                }
             }
             ("session/resume", Some(thread_key)) => {
                 if let Some(responder) =
@@ -663,6 +685,7 @@ impl Host {
             respond(responder, Err(Error::internal_error()));
             return None;
         };
+        let message_queue = state.message_queue_notification(thread_key);
         let Some(thread) = state
             .threads
             .get_mut(thread_key)
@@ -705,6 +728,9 @@ impl Host {
         send_update(thread.log.current_state(session_id));
         if let Err(error) = connection.send_notification(thread.status_notification(session_id)) {
             log::debug!("couldn't send a Thread's status: {error}");
+        }
+        if let Err(error) = connection.send_notification(message_queue) {
+            log::debug!("couldn't send a Thread's queue: {error}");
         }
         respond(
             responder,
@@ -750,27 +776,9 @@ impl Host {
                 return;
             }
         };
-        // A new message also tells that an agent whose sign-in Zed can't see
-        // is signed in, so what failed for want of sign-in goes first.
-        let kept = match &thread_key {
-            Some(thread_key) if request.method() == "session/prompt" => {
-                self.take_messages_kept_for_sign_in(thread_key)
-            }
-            _ => None,
-        };
         self.when_started(startup, move |host, agent| match agent {
-            Ok(agent) => {
-                if let Some((thread_key, kept)) = kept {
-                    host.send_kept_messages(&agent, &thread_key, kept);
-                }
-                host.send_client_request(client_id, &agent, request, responder)
-            }
-            Err(error) => {
-                if let Some((thread_key, kept)) = kept {
-                    host.keep_for_sign_in(&thread_key, kept);
-                }
-                respond(responder, Err(error))
-            }
+            Ok(agent) => host.send_client_request(client_id, &agent, request, responder),
+            Err(error) => respond(responder, Err(error)),
         });
     }
 
@@ -821,6 +829,12 @@ impl Host {
         }
         let location = session_location(request.params());
         let zed_thread_id = records::zed_thread_id(request.params());
+        let prompted_thread = session_id(request.params())
+            .filter(|_| method == "session/prompt")
+            .map(|session_id| ThreadKey {
+                agent_id: agent.agent_id.clone(),
+                session_id,
+            });
         let prompt = (method == "session/prompt").then(|| request.params().clone());
 
         let prepared = agent
@@ -844,6 +858,9 @@ impl Host {
                         }
                         (Ok(_), _) if method == "auth/login" => host.signed_in(&agent.agent_id),
                         _ => {}
+                    }
+                    if let Some(thread_key) = &prompted_thread {
+                        host.prompt_answered(thread_key, result.is_ok());
                     }
                     if method == "session/new"
                         && let Ok(response) = &result
@@ -896,6 +913,7 @@ impl Host {
                 session_id,
             });
         }
+        self.pause_message_queue_on_stop(client_id, &notification);
         let target = {
             let state = self.state();
             let Some(client) = state.clients.get(&client_id) else {
@@ -1067,6 +1085,15 @@ impl Host {
             {
                 log::debug!("couldn't send a Thread's status: {error}");
             }
+        }
+        if notification.method() == SESSION_UPDATE_METHOD
+            && let Some(session_id) = session_id(notification.params())
+        {
+            let thread_key = ThreadKey {
+                agent_id: agent_id.clone(),
+                session_id,
+            };
+            self.message_queue_after_update(&thread_key, notification.params());
         }
     }
 
