@@ -150,7 +150,7 @@ pub(crate) fn render_hand_off_button(
             }
         });
     SplitButton::new(
-        ButtonLike::new_rounded_left(id.clone())
+        ButtonLike::new_rounded_left(id)
             .size(ButtonSize::Compact)
             .disabled(disabled)
             .child(Label::new(label).size(LabelSize::Small).mx_0p5())
