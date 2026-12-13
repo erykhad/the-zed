@@ -25,11 +25,13 @@ mod held_prompts;
 #[cfg(test)]
 mod host_tests;
 mod lifecycle;
+mod main_checkouts;
 mod message_queue;
 mod notices;
 mod pull_requests;
 mod records;
 mod restart;
+mod thread_list;
 mod thread_log;
 mod usage_limit;
 mod watch_wake_ups;
@@ -58,6 +60,9 @@ pub use records::{
 };
 pub use restart::{
     HostVersion, RESTART_WHEN_IDLE_METHOD, RestartWhenIdleRequest, RestartWhenIdleResponse,
+};
+pub use thread_list::{
+    ListedThread, ListedThreadDetails, ListedThreadMeta, ThreadRemovedNotification,
 };
 pub use thread_log::{
     LAST_TURNS_REPLAY_CURSOR, TURN_REPLAY_CURSOR, ThreadStatus, ThreadStatusNotification,
@@ -142,6 +147,8 @@ struct HostState {
     /// A client asked the Host to exit once no Thread is running or waiting.
     restart_requested: bool,
     handled_watch_events: watch_wake_ups::HandledWatchEvents,
+    thread_list: thread_list::ThreadList,
+    main_checkout_reads: main_checkouts::MainCheckoutReads,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -374,6 +381,10 @@ impl Host {
         responder: Responder,
         connection: v2::ConnectionTo<Client>,
     ) {
+        if thread_list::is_thread_list_initialize(request.params()) {
+            self.initialize_thread_list_client(client_id, responder, connection);
+            return;
+        }
         let Some(agent_id) = request
             .params()
             .pointer("/_meta/zed/agent")
@@ -523,7 +534,7 @@ impl Host {
         let waiting_for_usage_reset = self.is_waiting_for_usage_reset();
         let state = self.state();
         Activity {
-            attached: !state.clients.is_empty(),
+            attached: !state.clients.is_empty() || state.thread_list.has_clients(),
             working: waiting_for_usage_reset
                 || state.sending_messages()
                 || state.threads.iter().any(|(thread_key, thread)| {
@@ -624,6 +635,10 @@ impl Host {
         request: UntypedMessage,
         responder: Responder,
     ) {
+        if self.is_thread_list_client(client_id) {
+            self.handle_thread_list_request(request, responder);
+            return;
+        }
         let Some(agent_id) = self
             .state()
             .clients
@@ -664,9 +679,17 @@ impl Host {
             session_id,
         });
         match (request.method(), thread_key) {
+            // The agent's own sessions include those from before the Host,
+            // which resuming brings into the Host.
+            ("session/list", _) if thread_list::asks_for_agent_sessions(request.params()) => {
+                self.forward_client_request(client_id, &agent_id, None, request, responder)
+            }
             ("session/list", _) => {
                 let sessions = self.list_threads(&agent_id, request.params());
                 respond(responder, Ok(sessions));
+            }
+            ("session/delete", Some(thread_key)) if self.has_record(&thread_key) => {
+                self.delete_thread(client_id, thread_key, request, responder);
             }
             // Closing only Detaches this client. The Thread keeps running,
             // since only Stop ends a turn.
@@ -918,6 +941,7 @@ impl Host {
                             zed_thread_id,
                             &agent,
                             response,
+                            client_id,
                         );
                         host.attach(client_id, &thread_key);
                     }
@@ -1023,6 +1047,7 @@ impl Host {
         {
             let mut state = self.state();
             state.clients.remove(&client_id);
+            state.thread_list.remove_client(client_id);
             for thread in state.threads.values_mut() {
                 thread.attached.retain(|attached| *attached != client_id);
                 for prompt in &mut thread.prompts {
@@ -1202,9 +1227,12 @@ impl Host {
 }
 
 impl HostState {
+    /// Runs after anything that may change whether the Host may exit, which
+    /// every change of a Thread's status goes through.
     fn lifecycle_changed(&mut self) {
         self.lifecycle_watchers
             .retain(|watcher| watcher.unbounded_send(()).is_ok());
+        self.send_thread_list_changes();
     }
 
     /// The Thread a session's traffic belongs to: its own, or for a

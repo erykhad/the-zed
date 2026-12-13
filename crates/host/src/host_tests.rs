@@ -13,10 +13,12 @@ use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 mod held_prompts_tests;
 mod lifecycle_tests;
+mod main_checkouts_tests;
 mod message_queue_tests;
 mod pull_requests_tests;
 mod records_tests;
 mod restart_tests;
+mod thread_list_tests;
 mod usage_limit_tests;
 mod watch_wake_ups_tests;
 

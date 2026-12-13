@@ -223,6 +223,7 @@ impl Host {
                             zed_thread_id,
                             &agent,
                             &response,
+                            client_id,
                         );
                         if let Some(responder) = host.resume_from_record(
                             client_id,

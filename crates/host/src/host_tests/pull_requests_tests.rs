@@ -416,7 +416,7 @@ impl TestRepository {
 
     // The test's next step needs the repository as this leaves it.
     #[allow(clippy::disallowed_methods)]
-    fn git(&self, args: &[&str]) {
+    pub(super) fn git(&self, args: &[&str]) {
         let output = Command::new("git")
             .env("GIT_CONFIG_GLOBAL", "")
             .env("GIT_CONFIG_SYSTEM", "")
