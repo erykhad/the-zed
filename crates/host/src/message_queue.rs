@@ -14,13 +14,15 @@
 
 use crate::{
     AgentId, ClientId, Host, HostState, HostThreadStatus, RunningAgent, ThreadKey, parse,
-    records::Records, respond, session_id,
+    records::{Records, Saved},
+    respond, session_id,
 };
 use agent_client_protocol::{
     Error, ErrorCode, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, UntypedMessage,
     v2::{Responder, schema as acp},
 };
 use anyhow::Result;
+use futures::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, sync::Arc};
@@ -550,7 +552,7 @@ impl Host {
                         queue.turn_accepted = true;
                     }
                     // The accepted message is no longer saved as on its way.
-                    self.save_message_queue(state, thread_key);
+                    drop(self.save_message_queue(state, thread_key));
                     saw_work && idle
                 }
                 Err(error) => {
@@ -676,11 +678,12 @@ impl Host {
     /// Thread is idle.
     pub(crate) fn resume_message_queue(&self, thread_key: &ThreadKey) -> Result<(), Error> {
         let signed_in = self.state().stop_needing_sign_in(thread_key);
-        self.change_message_queue(thread_key, |queue| {
+        // Resuming answers right away: the queue starts sending either way.
+        drop(self.change_message_queue(thread_key, |queue| {
             let changed = queue.paused || signed_in;
             queue.paused = false;
             Ok(changed)
-        })?;
+        })?);
         self.send_next_queued_message(thread_key);
         Ok(())
     }
@@ -697,7 +700,7 @@ impl Host {
             agent_id: agent_id.clone(),
             session_id,
         };
-        let result = match request.method() {
+        let saved = match request.method() {
             EDIT_QUEUED_MESSAGE_METHOD => {
                 parse::<EditQueuedMessageRequest>(request).and_then(|edit| {
                     if edit.content.is_empty() {
@@ -728,23 +731,46 @@ impl Host {
                 })
             }
             RESUME_MESSAGE_QUEUE_METHOD => parse::<ResumeMessageQueueRequest>(request)
-                .and_then(|resume| self.resume_message_queue(&thread_key(resume.session_id))),
+                .and_then(|resume| self.resume_message_queue(&thread_key(resume.session_id)))
+                .map(|()| None),
             _ => return Some(responder),
         };
-        respond(
-            responder,
-            result.and_then(|()| Ok(serde_json::to_value(MessageQueueResponse::default())?)),
-        );
+        let saved = match saved {
+            Ok(saved) => saved,
+            Err(error) => {
+                respond(responder, Err(error));
+                return None;
+            }
+        };
+        // An edit is answered once it's saved. Clients Attached to the Thread
+        // already got the queue, in order with its other changes.
+        self.0
+            .executor
+            .spawn(async move {
+                let result = match saved {
+                    Some(saved) => saved.await.map_err(|error| {
+                        Error::internal_error().data(format!("couldn't save the change: {error:#}"))
+                    }),
+                    None => Ok(()),
+                };
+                respond(
+                    responder,
+                    result
+                        .and_then(|()| Ok(serde_json::to_value(MessageQueueResponse::default())?)),
+                );
+            })
+            .detach();
         None
     }
 
     /// Changes a known Thread's queue, saving it and sending it to every
-    /// Attached client if `change` reports a change.
+    /// Attached client if `change` reports a change. Returns the save, if
+    /// there was one.
     fn change_message_queue(
         &self,
         thread_key: &ThreadKey,
         change: impl FnOnce(&mut MessageQueue) -> Result<bool, Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Saved>, Error> {
         let mut state = self.state();
         let state = &mut *state;
         if !state.knows_thread(thread_key) {
@@ -754,15 +780,17 @@ impl Host {
             ));
         }
         let queue = state.message_queues.entry(thread_key.clone()).or_default();
-        if change(queue)? {
-            self.message_queue_changed(state, thread_key);
+        if !change(queue)? {
+            return Ok(None);
         }
-        Ok(())
+        let saved = self.save_message_queue(state, thread_key);
+        self.send_message_queue(state, thread_key);
+        Ok(Some(saved))
     }
 
-    fn save_message_queue(&self, state: &HostState, thread_key: &ThreadKey) {
+    fn save_message_queue(&self, state: &HostState, thread_key: &ThreadKey) -> Saved {
         let Some(queue) = state.message_queues.get(thread_key) else {
-            return;
+            return futures::future::ready(Ok(())).boxed();
         };
         let needs_sign_in = state
             .threads
@@ -770,17 +798,22 @@ impl Host {
             .is_some_and(|thread| thread.sign_in.is_needed());
         self.0
             .records
-            .save_message_queue(thread_key, queue, needs_sign_in);
+            .save_message_queue(thread_key, queue, needs_sign_in)
     }
 
     /// Saves a Thread's queue and sends it to every client Attached to the
     /// Thread. Called under the state lock, so clients get the changes in
     /// order.
     fn message_queue_changed(&self, state: &HostState, thread_key: &ThreadKey) {
+        // The write is queued already, so dropping it only drops its result.
+        drop(self.save_message_queue(state, thread_key));
+        self.send_message_queue(state, thread_key);
+    }
+
+    fn send_message_queue(&self, state: &HostState, thread_key: &ThreadKey) {
         let Some(queue) = state.message_queues.get(thread_key) else {
             return;
         };
-        self.save_message_queue(state, thread_key);
         let notification = queue.notification(&thread_key.session_id);
         for connection in state.attached_clients(thread_key) {
             if let Err(error) = connection.send_notification(notification.clone()) {
@@ -868,9 +901,9 @@ impl Records {
         thread_key: &ThreadKey,
         queue: &MessageQueue,
         needs_sign_in: bool,
-    ) {
+    ) -> Saved {
         if self.database.is_none() {
-            return;
+            return futures::future::ready(Ok(())).boxed();
         }
         // A message on its way to the agent stays saved until the agent
         // accepts it, so a crash meanwhile doesn't lose it.
@@ -882,8 +915,9 @@ impl Records {
             .into_iter()
             .chain(&queue.messages)
             .collect::<Vec<_>>();
-        let Some(messages) = serde_json::to_string(&messages).log_err() else {
-            return;
+        let messages = match serde_json::to_string(&messages) {
+            Ok(messages) => messages,
+            Err(error) => return futures::future::ready(Err(error.into())).boxed(),
         };
         let row = (
             thread_key.agent_id.as_str().to_string(),
@@ -893,7 +927,7 @@ impl Records {
             messages,
             needs_sign_in,
         );
-        self.write("a Thread's message queue", move |connection| {
+        self.write_and_confirm("a Thread's message queue", move |connection| {
             connection.exec_bound(
                 "INSERT INTO host_message_queues(agent_id, session_id, paused, next_id, messages,
                     needs_sign_in)
@@ -904,7 +938,7 @@ impl Records {
                     messages = excluded.messages,
                     needs_sign_in = excluded.needs_sign_in",
             )?(row)
-        });
+        })
     }
 
     /// Each saved queue, with whether its Thread needs sign-in.

@@ -424,6 +424,44 @@ fn a_queue_running_when_the_host_crashed_mid_turn_is_restored_paused() {
 }
 
 #[test]
+fn a_queue_edit_the_host_cannot_save_fails() {
+    let database = tempfile::tempdir().expect("temporary folder");
+    let database = database.path().join("host.db");
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = records_tests::open_host(&database, &executor, launcher.clone()).await;
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        start_turn(&client, &agent, &session_id, "first").await;
+        client
+            .request("session/prompt", prompt_params(&session_id, "queued"))
+            .await
+            .expect("queued");
+        scheduler.run();
+
+        host.0
+            .records
+            .break_table_for_tests("host_message_queues")
+            .await;
+        let error = client
+            .request(
+                EDIT_QUEUED_MESSAGE_METHOD,
+                json!({
+                    "sessionId": session_id,
+                    "id": 0,
+                    "content": [{"type": "text", "text": "queued, edited"}],
+                }),
+            )
+            .await
+            .expect_err("the edit isn't saved");
+        assert_eq!(error.code, Error::internal_error().code);
+    });
+}
+
+#[test]
 fn a_queued_message_the_agent_has_not_accepted_survives_a_host_crash() {
     let database = tempfile::tempdir().expect("temporary folder");
     let database = database.path().join("host.db");
