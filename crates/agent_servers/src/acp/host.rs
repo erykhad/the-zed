@@ -5,14 +5,21 @@
 
 use super::{ForegroundWork, enqueue_notification, session_thread};
 use acp_thread::AcpThread;
-use agent_client_protocol::{Client, DynConnectTo, v2::schema as acp};
-use anyhow::Result;
+use agent_client_protocol::{Client, DynConnectTo, UntypedMessage, v2::schema as acp};
+use anyhow::{Result, anyhow};
 use collections::HashMap;
-use futures::channel::mpsc;
-use gpui::{App, AsyncApp, Entity, EventEmitter, Global};
+use futures::{channel::mpsc, future::LocalBoxFuture};
+use gpui::{App, AsyncApp, Context, Entity, EventEmitter, Global, Task};
+use host::{
+    LINK_PULL_REQUEST_METHOD, LinkPullRequestRequest, SET_WAKE_ON_FAILED_CHECKS_METHOD,
+    SET_WATCH_METHOD, SetWakeOnFailedChecksRequest, SetWatchRequest, THREAD_GITHUB_METHOD,
+    ThreadGitHub, ThreadGitHubRequest, ThreadRecordNotification, UNLINK_PULL_REQUEST_METHOD,
+    UnlinkPullRequestRequest,
+};
 use project::{AgentId, Project};
 use remote::CommandTemplate;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::rc::Rc;
 
 pub use host::{
@@ -93,11 +100,16 @@ impl ReplayPage {
     }
 }
 
+pub(crate) type HostRequester =
+    Rc<dyn Fn(UntypedMessage) -> LocalBoxFuture<'static, Result<Value>>>;
+
 /// What the Host told this connection about its Threads and itself.
 pub struct HostConnectionState {
     agent_id: AgentId,
     threads: HashMap<acp::SessionId, HostThread>,
     notices: Vec<HostNotice>,
+    /// Sends the Host a request, once the connection is up.
+    requester: Option<HostRequester>,
 }
 
 #[derive(Default)]
@@ -105,12 +117,17 @@ pub struct HostThread {
     pub status: Option<ThreadStatusNotification>,
     pub queue: Option<MessageQueueNotification>,
     pub replay: Option<ReplayPage>,
+    /// The Thread Branch, Linked Pull Requests and Watches the Host keeps.
+    pub github: Option<ThreadGitHub>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostConnectionEvent {
+    /// The connection is up, so requests can go to the Host.
+    Connected,
     ThreadStatusChanged(acp::SessionId),
     MessageQueueChanged(acp::SessionId),
+    ThreadGitHubChanged(acp::SessionId),
     Notice(HostNotice),
 }
 
@@ -122,6 +139,121 @@ impl HostConnectionState {
             agent_id,
             threads: HashMap::default(),
             notices: Vec::new(),
+            requester: None,
+        }
+    }
+
+    pub(crate) fn set_requester(&mut self, requester: HostRequester, cx: &mut Context<Self>) {
+        self.requester = Some(requester);
+        cx.emit(HostConnectionEvent::Connected);
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.requester.is_some()
+    }
+
+    /// The Thread's GitHub fields, once the Host reported them.
+    pub fn github(&self, session_id: &acp::SessionId) -> Option<&ThreadGitHub> {
+        self.threads.get(session_id)?.github.as_ref()
+    }
+
+    /// Reads the Thread's GitHub fields from the Host. Fails for a session
+    /// the Host has no record of.
+    pub fn read_github(
+        &mut self,
+        session_id: acp::SessionId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let request = ThreadGitHubRequest {
+            session_id: session_id.clone(),
+        };
+        self.change_github(session_id, THREAD_GITHUB_METHOD, &request, "", cx)
+    }
+
+    pub fn link_pull_request(
+        &mut self,
+        request: LinkPullRequestRequest,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let session_id = request.session_id.clone();
+        self.change_github(session_id, LINK_PULL_REQUEST_METHOD, &request, "", cx)
+    }
+
+    pub fn unlink_pull_request(
+        &mut self,
+        request: UnlinkPullRequestRequest,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let session_id = request.session_id.clone();
+        self.change_github(session_id, UNLINK_PULL_REQUEST_METHOD, &request, "", cx)
+    }
+
+    pub fn set_watch(
+        &mut self,
+        request: SetWatchRequest,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let session_id = request.session_id.clone();
+        self.change_github(session_id, SET_WATCH_METHOD, &request, "/github", cx)
+    }
+
+    pub fn set_wake_on_failed_checks(
+        &mut self,
+        request: SetWakeOnFailedChecksRequest,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let session_id = request.session_id.clone();
+        self.change_github(
+            session_id,
+            SET_WAKE_ON_FAILED_CHECKS_METHOD,
+            &request,
+            "",
+            cx,
+        )
+    }
+
+    /// Sends a request whose response holds the Thread's GitHub fields at
+    /// `pointer`, and keeps them.
+    fn change_github(
+        &mut self,
+        session_id: acp::SessionId,
+        method: &'static str,
+        params: &impl Serialize,
+        pointer: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let Some(requester) = self.requester.clone() else {
+            return Task::ready(Err(anyhow!("Zed isn't connected to the Host yet")));
+        };
+        let params = match serde_json::to_value(params) {
+            Ok(params) => params,
+            Err(error) => return Task::ready(Err(error.into())),
+        };
+        let response = requester(UntypedMessage {
+            method: method.into(),
+            params,
+        });
+        cx.spawn(async move |this, cx| {
+            let response = response.await?;
+            let github = response
+                .pointer(pointer)
+                .cloned()
+                .ok_or_else(|| anyhow!("The Host's answer to {method} has no GitHub fields"))?;
+            let github = serde_json::from_value::<ThreadGitHub>(github)?;
+            this.update(cx, |this, cx| this.set_github(session_id, github, cx))
+        })
+    }
+
+    fn set_github(
+        &mut self,
+        session_id: acp::SessionId,
+        github: ThreadGitHub,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = self.threads.entry(session_id.clone()).or_default();
+        if thread.github.as_ref() != Some(&github) {
+            thread.github = Some(github);
+            cx.emit(HostConnectionEvent::ThreadGitHubChanged(session_id));
         }
     }
 
@@ -209,6 +341,40 @@ pub(crate) fn mirror_message_queue(
             None => message_queue.keep_remotely(),
         })
     });
+}
+
+/// Keeps the GitHub fields of a Thread record the Host sent. A record
+/// without them has none.
+pub(crate) fn dispatch_thread_record(
+    dispatch_tx: &mpsc::UnboundedSender<ForegroundWork>,
+    state: &Entity<HostConnectionState>,
+    notification: ThreadRecordNotification,
+) {
+    let session = notification.session;
+    let Some(session_id) = session
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(|session_id| acp::SessionId::new(session_id))
+    else {
+        return;
+    };
+    let github = match session.pointer("/_meta/zed/github") {
+        Some(github) => match serde_json::from_value::<ThreadGitHub>(github.clone()) {
+            Ok(github) => github,
+            Err(error) => {
+                log::warn!("ignoring GitHub fields Zed can't read from the Host: {error}");
+                return;
+            }
+        },
+        None => ThreadGitHub::default(),
+    };
+    enqueue_notification(
+        dispatch_tx,
+        (state.clone(), session_id, github),
+        |(state, session_id, github), cx: &mut AsyncApp, _| {
+            state.update(cx, |state, cx| state.set_github(session_id, github, cx));
+        },
+    );
 }
 
 pub(crate) fn dispatch_notice(

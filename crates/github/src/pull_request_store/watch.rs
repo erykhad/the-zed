@@ -13,7 +13,7 @@ use agent_ui::thread_metadata_store::ThreadMetadataStore;
 use anyhow::{Context as _, Result, anyhow};
 use chrono::{DateTime, Utc};
 use collections::HashSet;
-use gpui::{App, Context, Entity, Global, SharedString, Task};
+use gpui::{App, Context, Entity, Global, SharedString, Task, TaskExt as _};
 use util::ResultExt as _;
 
 use super::{DatabaseWrite, PullRequestStore};
@@ -259,6 +259,9 @@ impl PullRequestStore {
                 key.number
             )));
         }
+        if let Err(error) = self.ensure_host_reachable(thread_id, cx) {
+            return Task::ready(Err(error));
+        }
         let client = self.client.clone();
         let key = key.clone();
         cx.spawn(async move |this, cx| {
@@ -273,7 +276,7 @@ impl PullRequestStore {
                     key.repository.owner, key.repository.name, key.number
                 )
             })?;
-            this.update(cx, |this, cx| {
+            let (started, sent_to_host) = this.update(cx, |this, cx| {
                 let empty = Cursor {
                     seen_through: None,
                     seen_comment_ids: Vec::new(),
@@ -307,9 +310,14 @@ impl PullRequestStore {
                 // Turning a Watch on is the developer engaging with the Thread.
                 this.set_watch_wakes(thread_id, 0);
                 this.start_watch_timer(&key, cx);
+                let sent_to_host = this.send_watch_to_host(thread_id, &key, true, None, cx);
                 cx.notify();
-                WatchStarted { moved_from }
-            })
+                (WatchStarted { moved_from }, sent_to_host)
+            })?;
+            if let Some(sent_to_host) = sent_to_host {
+                sent_to_host.await?;
+            }
+            Ok(started)
         })
     }
 
@@ -372,20 +380,49 @@ impl PullRequestStore {
         self.db_writes
             .unbounded_send(DatabaseWrite::SaveWatch(watch.record.clone()))
             .log_err();
+        let thread_id = watch.record.thread_id;
+        self.send_wake_on_failed_checks_to_host(thread_id, key, wake, cx);
         cx.notify();
     }
 
     /// Turns the Watch off, or clears a stopped one.
     pub fn stop_watching(&mut self, key: &PullRequestKey, cx: &mut Context<Self>) {
-        if self.watches.remove(key).is_some() {
+        if let Some(watch) = self.watches.remove(key) {
             self.db_writes
                 .unbounded_send(DatabaseWrite::DeleteWatch(key.clone()))
                 .log_err();
+            if let Some(sent) =
+                self.send_watch_to_host(watch.record.thread_id, key, false, None, cx)
+            {
+                sent.detach_and_log_err(cx);
+            }
             cx.notify();
         }
     }
 
     pub(super) fn stop_watch(
+        &mut self,
+        key: &PullRequestKey,
+        reason: WatchStopReason,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread_id) = self
+            .watches
+            .get(key)
+            .filter(|watch| watch.is_active())
+            .map(|watch| watch.record.thread_id)
+        else {
+            return;
+        };
+        self.stop_watch_here(key, reason, cx);
+        if let Some(sent) = self.send_watch_to_host(thread_id, key, false, Some(reason.name()), cx)
+        {
+            sent.detach_and_log_err(cx);
+        }
+    }
+
+    /// Stops the Watch in this app only.
+    fn stop_watch_here(
         &mut self,
         key: &PullRequestKey,
         reason: WatchStopReason,
@@ -404,6 +441,89 @@ impl PullRequestStore {
             .unbounded_send(DatabaseWrite::SaveWatch(watch.record.clone()))
             .log_err();
         cx.notify();
+    }
+
+    /// Makes the Watches a Host Thread holds the ones its Host keeps. A
+    /// Watch started in another app counts what was published before it
+    /// started as seen.
+    pub(super) fn apply_host_watches(
+        &mut self,
+        thread_id: ThreadId,
+        host_watches: &[host::Watch],
+        cx: &mut Context<Self>,
+    ) {
+        let mut held = Vec::new();
+        for host_watch in host_watches {
+            let key = super::host_threads::pull_request_key(&host_watch.pull_request);
+            let stop_reason = match &host_watch.stop_reason {
+                None => None,
+                Some(name) => match WatchStopReason::from_name(name) {
+                    Some(reason) => Some(reason),
+                    None => {
+                        log::warn!(
+                            "ignoring a Watch stopped for a reason Zed doesn't know: {name}"
+                        );
+                        continue;
+                    }
+                },
+            };
+            held.push(key.clone());
+            let local = self
+                .watches
+                .get(&key)
+                .filter(|watch| watch.record.thread_id == thread_id);
+            match local {
+                // A Watch stopped here and started again elsewhere starts afresh.
+                Some(watch) if watch.is_active() || stop_reason.is_some() => {
+                    if let Some(reason) = stop_reason {
+                        self.stop_watch_here(&key, reason, cx);
+                    }
+                    if let Some(watch) = self.watches.get_mut(&key)
+                        && watch.record.wake_on_failed_checks != host_watch.wake_on_failed_checks
+                    {
+                        watch.record.wake_on_failed_checks = host_watch.wake_on_failed_checks;
+                        if !host_watch.wake_on_failed_checks {
+                            watch.record.reported_checks = None;
+                        }
+                        self.db_writes
+                            .unbounded_send(DatabaseWrite::SaveWatch(watch.record.clone()))
+                            .log_err();
+                    }
+                }
+                _ => {
+                    let started_at = DateTime::parse_from_rfc3339(&host_watch.started_at)
+                        .map(|time| time.with_timezone(&Utc))
+                        .unwrap_or_else(|_| Utc::now());
+                    let record = WatchRecord {
+                        key: key.clone(),
+                        thread_id,
+                        started_at,
+                        seen_through: Some(started_at),
+                        seen_comment_ids: Vec::new(),
+                        stop_reason,
+                        wake_on_failed_checks: host_watch.wake_on_failed_checks,
+                        reported_checks: None,
+                    };
+                    self.db_writes
+                        .unbounded_send(DatabaseWrite::SaveWatch(record.clone()))
+                        .log_err();
+                    self.watches.insert(key, Watch::new(record));
+                }
+            }
+        }
+        let dropped = self
+            .watches
+            .iter()
+            .filter(|(key, watch)| watch.record.thread_id == thread_id && !held.contains(key))
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in dropped {
+            self.watches.remove(&key);
+            self.db_writes
+                .unbounded_send(DatabaseWrite::DeleteWatch(key))
+                .log_err();
+        }
+        self.sync_watches(cx);
     }
 
     fn set_watch_wakes(&mut self, thread_id: ThreadId, count: u32) {

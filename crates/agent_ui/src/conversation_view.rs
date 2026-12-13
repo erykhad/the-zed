@@ -1034,7 +1034,9 @@ impl ConversationView {
                     this.show_host_sign_in(host, cx);
                 }
                 HostConnectionEvent::ThreadStatusChanged(_)
-                | HostConnectionEvent::MessageQueueChanged(_) => {}
+                | HostConnectionEvent::MessageQueueChanged(_)
+                | HostConnectionEvent::Connected
+                | HostConnectionEvent::ThreadGitHubChanged(_) => {}
             },
         ));
     }
