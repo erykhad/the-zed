@@ -45,8 +45,14 @@ pub(super) fn send_zed_thread_id(
     resume_session_id: Option<&acp::SessionId>,
     thread_id: ThreadId,
 ) {
-    if let Some(host) = host_connection(connection) {
-        host.set_zed_thread_id(resume_session_id, thread_id.to_key_string());
+    let Some(host) = host_connection(connection) else {
+        return;
+    };
+    match resume_session_id {
+        Some(session_id) => {
+            host.set_zed_thread_id_for_resume(session_id, thread_id.to_key_string())
+        }
+        None => host.set_zed_thread_id_for_new_session(thread_id.to_key_string()),
     }
 }
 
@@ -186,7 +192,9 @@ pub(crate) fn show_host_version(
                     .primary_message("Restart Host when idle")
                     .primary_on_click(move |_, cx| {
                         if let Some(connection) = connection.upgrade() {
-                            connection.restart_host_when_idle(cx).detach_and_log_err(cx);
+                            if let Some(host) = connection.host() {
+                                host.read(cx).restart_when_idle(cx).detach_and_log_err(cx);
+                            }
                         }
                     })
             })
@@ -477,7 +485,9 @@ impl ConversationView {
         // The agent didn't see a terminal sign-in, so the Host sends the
         // messages it kept only once Zed tells it.
         if let Some(host) = host_connection(connection) {
-            host.send_signed_in(cx).detach_and_log_err(cx);
+            if let Some(host) = host.host() {
+                host.read(cx).send_signed_in(cx).detach_and_log_err(cx);
+            }
         }
         self.authentication_succeeded(window, cx);
     }

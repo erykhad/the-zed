@@ -36,10 +36,11 @@ mod thread_list;
 mod thread_log;
 mod usage_limit;
 mod watch_wake_ups;
+pub mod zed_meta;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
-pub use claude_limits::CLAUDE_AGENT_ID;
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
+pub use claude_limits::CLAUDE_AGENT_ID;
 pub use held_prompts::{PROMPT_EXPIRY, PermissionWithdrawnNotification};
 pub use host_id::host_id_from_initialize_response;
 pub use lifecycle::{ExitReason, ExitRules, IDLE_TIMEOUT, UNATTENDED_TIMEOUT};
@@ -388,9 +389,7 @@ impl Host {
             self.initialize_thread_list_client(client_id, responder, connection);
             return;
         }
-        let Some(agent_id) = request
-            .params()
-            .pointer("/_meta/zed/agent")
+        let Some(agent_id) = zed_meta::param(request.params(), zed_meta::AGENT)
             .and_then(Value::as_str)
             .map(AgentId::from)
         else {

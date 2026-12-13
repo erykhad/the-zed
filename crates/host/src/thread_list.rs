@@ -10,7 +10,7 @@ use crate::{
     AgentId, ClientId, Host, HostState, ThreadKey, ThreadStatus, keeps_host_up,
     pull_requests::ThreadGitHub,
     records::{ThreadRecordNotification, session_entry},
-    respond,
+    respond, zed_meta,
 };
 use agent_client_protocol::{
     Client, Error, ErrorCode, JsonRpcNotification, UntypedMessage,
@@ -39,14 +39,14 @@ pub struct ThreadRemovedNotification {
 
 /// Whether an `initialize` request comes from a Thread list client.
 pub(crate) fn is_thread_list_initialize(params: &Value) -> bool {
-    params.pointer("/_meta/zed/threadList") == Some(&Value::Bool(true))
+    zed_meta::param(params, zed_meta::THREAD_LIST) == Some(&Value::Bool(true))
 }
 
 /// Whether a `session/list` from a client of an agent asks for the agent's
 /// own sessions (`_meta.zed.agentSessions: true`) rather than the Host's
 /// Threads.
 pub(crate) fn asks_for_agent_sessions(params: &Value) -> bool {
-    params.pointer("/_meta/zed/agentSessions") == Some(&Value::Bool(true))
+    zed_meta::param(params, zed_meta::AGENT_SESSIONS) == Some(&Value::Bool(true))
 }
 
 /// A Thread as a Thread list client gets it, in `session/list` and in
@@ -262,7 +262,10 @@ impl Host {
                 .collect();
             state.thread_list.sent = current;
         }
-        state.thread_list.clients.insert(client_id, connection.clone());
+        state
+            .thread_list
+            .clients
+            .insert(client_id, connection.clone());
         respond(responder, response);
         crate::notices::send_notices(&connection, &state.notices);
     }

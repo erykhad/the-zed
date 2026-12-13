@@ -1,5 +1,5 @@
 use super::auth_status::ConnectionAuthStatus;
-use super::host::{self, HostConnectionState, HostTarget, PAGE_TURNS, ReplayPage};
+use super::host::{self, HostAttachment, HostConnectionState, HostTarget, ReplayPage};
 use super::{
     AcpDebugLog, AcpDebugMessage, AcpSession, ClientContext, ConfigOptions,
     ContextServerConfiguration, ForegroundWork, PendingSessionUpdates, ReadOnlyConfigOptions,
@@ -9,9 +9,8 @@ use super::{
     runtime, transport, with_v2_client_ingress, work_dirs_from_session_info,
 };
 use ::host::{
-    EDIT_QUEUED_MESSAGE_METHOD, HostNoticeNotification, HostVersion, LAST_TURNS_REPLAY_CURSOR,
-    MessageQueueNotification, REMOVE_QUEUED_MESSAGE_METHOD, RESTART_WHEN_IDLE_METHOD,
-    SIGNED_IN_METHOD, TURN_REPLAY_CURSOR, ThreadRecordNotification, ThreadStatusNotification,
+    HostNoticeNotification, HostVersion, MessageQueueNotification, ThreadRecordNotification,
+    ThreadStatusNotification,
 };
 use acp_thread::{
     AcpThread, AgentConnection, AgentSessionConfigOptions, AgentSessionInfo, AgentSessionList,
@@ -21,7 +20,6 @@ use acp_thread::{
 use action_log::ActionLog;
 use agent_client_protocol::{
     Agent, Client, ConnectTo, JsonRpcRequest, JsonRpcResponse, Lines, RequestCancellationHandle,
-    UntypedMessage,
     schema::ProtocolVersion,
     v2::schema as acp,
     v2::{ConnectionTo as V2ConnectionTo, InitializeOutcome, PreparedRequest},
@@ -45,14 +43,6 @@ use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc};
 use task::SpawnInTerminal;
 use util::ResultExt as _;
 use util::path_list::PathList;
-
-/// A Host's own replay cursor, such as `{"type": "_zed/turn", "turn": 38}`.
-fn host_cursor(cursor: &str, field: &str, value: usize) -> Result<acp::ReplayFrom> {
-    Ok(serde_json::from_value(serde_json::json!({
-        "type": cursor,
-        field: value,
-    }))?)
-}
 
 fn is_connection_closed(connection: &V2ConnectionTo<Agent>) -> bool {
     connection.is_incoming_closed() || connection.termination().is_some()
@@ -225,16 +215,7 @@ pub struct AcpV2Connection {
     session_owners: Rc<RefCell<HashMap<acp::SessionId, SessionOwner>>>,
     runtime: Rc<RefCell<Option<ConnectionRuntime>>>,
     /// Set when the agent runs in a Host and this connection Attaches to it.
-    host: Option<Entity<HostConnectionState>>,
-    /// Zed's Thread ids for the next new session and for sessions about to
-    /// be resumed, sent to the Host so its record keeps them.
-    zed_thread_ids: RefCell<ZedThreadIds>,
-}
-
-#[derive(Default)]
-struct ZedThreadIds {
-    next_new_session: Option<String>,
-    resumed_sessions: HashMap<acp::SessionId, String>,
+    host: Option<HostAttachment>,
 }
 
 struct ConnectionRuntime {
@@ -445,9 +426,7 @@ impl AcpV2Connection {
                         let dispatch_tx = dispatch_tx.clone();
                         let host = host.clone();
                         async move |notification: ThreadStatusNotification, _connection| {
-                            if let Some(host) = &host {
-                                host::dispatch_thread_status(&dispatch_tx, host, notification);
-                            }
+                            host::dispatch_thread_status(&dispatch_tx, host.as_ref(), notification);
                             Ok(())
                         }
                     },
@@ -458,9 +437,7 @@ impl AcpV2Connection {
                         let dispatch_tx = dispatch_tx.clone();
                         let host = host.clone();
                         async move |notification: MessageQueueNotification, _connection| {
-                            if let Some(host) = &host {
-                                host::dispatch_message_queue(&dispatch_tx, host, notification);
-                            }
+                            host::dispatch_message_queue(&dispatch_tx, host.as_ref(), notification);
                             Ok(())
                         }
                     },
@@ -471,9 +448,7 @@ impl AcpV2Connection {
                         let dispatch_tx = dispatch_tx.clone();
                         let host = host.clone();
                         async move |notification: HostNoticeNotification, _connection| {
-                            if let Some(host) = &host {
-                                host::dispatch_notice(&dispatch_tx, host, notification.notice);
-                            }
+                            host::dispatch_notice(&dispatch_tx, host.as_ref(), notification.notice);
                             Ok(())
                         }
                     },
@@ -484,9 +459,7 @@ impl AcpV2Connection {
                         let dispatch_tx = dispatch_tx.clone();
                         let host = host.clone();
                         async move |notification: ThreadRecordNotification, _connection| {
-                            if let Some(host) = &host {
-                                host::dispatch_thread_record(&dispatch_tx, host, notification);
-                            }
+                            host::dispatch_thread_record(&dispatch_tx, host.as_ref(), notification);
                             Ok(())
                         }
                     },
@@ -559,11 +532,7 @@ impl AcpV2Connection {
         let mut initialize_request =
             acp::InitializeRequest::new(ProtocolVersion::V2, info).capabilities(capabilities);
         if host.is_some() {
-            // The Host serves several agents: this names the one to Attach to.
-            initialize_request = initialize_request.meta(acp::Meta::from_iter([(
-                "zed".to_owned(),
-                serde_json::json!({ "agent": id.0.as_ref() }),
-            )]));
+            initialize_request = initialize_request.meta(HostAttachment::initialize_meta(&id));
         }
         let initialize_response = match connection
             .send_initialize(initialize_request.clone())
@@ -608,10 +577,9 @@ impl AcpV2Connection {
             pending_session_updates,
             session_owners: Rc::new(RefCell::new(HashMap::default())),
             runtime,
-            host,
-            zed_thread_ids: RefCell::default(),
+            host: host.map(HostAttachment::new),
         };
-        if let Some(state) = &result.host {
+        if let Some(state) = result.host() {
             let connection = result.connection.clone();
             let dispatch_tx = result.dispatch_tx.clone();
             let requester: host::HostRequester =
@@ -625,32 +593,24 @@ impl AcpV2Connection {
     /// What the Host said about this connection's Threads, when the agent
     /// runs in a Host.
     pub fn host(&self) -> Option<&Entity<HostConnectionState>> {
-        self.host.as_ref()
+        self.host.as_ref().map(HostAttachment::state)
     }
 
-    /// Names Zed's Thread for the next new session, or for resuming
-    /// `session_id`. A Host keeps it in the Thread's record, so every Zed app
-    /// and later resumes use the same id. Ignored without a Host.
-    pub fn set_zed_thread_id(&self, session_id: Option<&acp::SessionId>, thread_id: String) {
-        if self.host.is_none() {
-            return;
-        }
-        let mut ids = self.zed_thread_ids.borrow_mut();
-        match session_id {
-            Some(session_id) => {
-                ids.resumed_sessions.insert(session_id.clone(), thread_id);
-            }
-            None => ids.next_new_session = Some(thread_id),
+    /// Names Zed's Thread for the next new session. A Host keeps it in the
+    /// Thread's record, so every Zed app and later resumes use the same id.
+    /// Ignored without a Host.
+    pub fn set_zed_thread_id_for_new_session(&self, thread_id: String) {
+        if let Some(host) = &self.host {
+            host.name_new_session(thread_id);
         }
     }
 
-    fn zed_thread_id_meta(thread_id: Option<String>) -> Option<acp::Meta> {
-        thread_id.map(|thread_id| {
-            acp::Meta::from_iter([(
-                "zed".to_owned(),
-                serde_json::json!({ "threadId": thread_id }),
-            )])
-        })
+    /// Names Zed's Thread for resuming `session_id`, as
+    /// [`Self::set_zed_thread_id_for_new_session`] does for a new one.
+    pub fn set_zed_thread_id_for_resume(&self, session_id: &acp::SessionId, thread_id: String) {
+        if let Some(host) = &self.host {
+            host.name_resumed_session(session_id, thread_id);
+        }
     }
 
     /// Opens a Host Thread replaying from `from_turn` on, into a new
@@ -668,26 +628,11 @@ impl AcpV2Connection {
         if self.host.is_none() {
             return Task::ready(Err(anyhow!("Only a Host replays a Thread from a turn")));
         }
-        let replay_from = match host_cursor(TURN_REPLAY_CURSOR, "turn", from_turn) {
+        let replay_from = match host::turn_cursor(from_turn) {
             Ok(cursor) => cursor,
             Err(error) => return Task::ready(Err(error)),
         };
         self.open_session(session_id, project, work_dirs, title, Some(replay_from), cx)
-    }
-
-    /// Tells the Host that a terminal sign-in finished, so it sends the
-    /// messages it kept while the agent needed sign-in.
-    pub fn send_signed_in(&self, cx: &mut App) -> Task<Result<()>> {
-        if self.host.is_none() {
-            return Task::ready(Ok(()));
-        }
-        let request = UntypedMessage {
-            method: SIGNED_IN_METHOD.into(),
-            params: serde_json::json!({}),
-        };
-        let response = Self::scoped_request(&self.connection, &self.dispatch_tx, request);
-        cx.foreground_executor()
-            .spawn(async move { response.await.map(|_| ()) })
     }
 
     /// The version the Host runs, and a newer one installed for its channel.
@@ -695,22 +640,6 @@ impl AcpV2Connection {
     pub fn host_version(&self) -> Option<HostVersion> {
         self.host.as_ref()?;
         HostVersion::from_initialize_response(&self.initialize_response)
-    }
-
-    /// Asks the Host to exit as soon as no Thread is running or waiting.
-    /// Zed then Attaches again through `remote_server attach`, which starts
-    /// the newest version installed.
-    pub fn restart_host_when_idle(&self, cx: &mut App) -> Task<Result<()>> {
-        if self.host.is_none() {
-            return Task::ready(Err(anyhow!("Only a Host restarts when idle")));
-        }
-        let request = UntypedMessage {
-            method: RESTART_WHEN_IDLE_METHOD.into(),
-            params: serde_json::json!({}),
-        };
-        let response = Self::scoped_request(&self.connection, &self.dispatch_tx, request);
-        cx.foreground_executor()
-            .spawn(async move { response.await.map(|_| ()) })
     }
 
     pub fn initialize_request(&self) -> &acp::InitializeRequest {
@@ -1004,7 +933,7 @@ impl AcpV2Connection {
                 cx,
             )
         });
-        if let Some(host) = &self.host {
+        if let Some(host) = self.host() {
             host::mirror_message_queue(host, &thread, cx);
         }
         let release_subscription =
@@ -1334,12 +1263,11 @@ impl AcpV2Connection {
         if let Some(replay_from) = replay_from {
             request = request.replay_from(replay_from);
         }
-        let thread_id = self
-            .zed_thread_ids
-            .borrow_mut()
-            .resumed_sessions
-            .remove(&session_id);
-        if let Some(meta) = Self::zed_thread_id_meta(thread_id) {
+        if let Some(meta) = self
+            .host
+            .as_ref()
+            .and_then(|host| host.resume_meta(&session_id))
+        {
             request = request.meta(meta);
         }
         let thread =
@@ -1378,7 +1306,7 @@ impl AcpV2Connection {
                     let this = this.upgrade().context("Connection was released")?;
                     let thread = thread.upgrade().context("Session was released")?;
                     cx.update(|cx| {
-                        if let Some(host) = &this.host {
+                        if let Some(host) = this.host() {
                             let page = ReplayPage::from_resume_meta(response.meta.as_ref());
                             let session_id = thread.read(cx).session_id().clone();
                             host.update(cx, |host, _| host.set_replay(session_id, page));
@@ -1611,34 +1539,10 @@ impl AgentConnection for AcpV2Connection {
         change: RemoteQueueChange,
         cx: &mut App,
     ) -> Task<Result<()>> {
-        if self.host.is_none() {
-            return Task::ready(Err(anyhow!("Only a Host keeps message queues")));
+        match self.host() {
+            Some(host) => host.read(cx).change_message_queue(session_id, change, cx),
+            None => Task::ready(Err(anyhow!("Only a Host keeps message queues"))),
         }
-        // A message sent while its Thread is busy waits in the Host's queue.
-        let request = match change {
-            RemoteQueueChange::Add { content, .. } => serde_json::to_value(
-                acp::PromptRequest::new(session_id.clone(), content),
-            )
-            .map(|params| UntypedMessage {
-                method: "session/prompt".into(),
-                params,
-            }),
-            RemoteQueueChange::Edit { id, content } => Ok(UntypedMessage {
-                method: EDIT_QUEUED_MESSAGE_METHOD.into(),
-                params: serde_json::json!({ "sessionId": session_id, "id": id, "content": content }),
-            }),
-            RemoteQueueChange::Remove { id } => Ok(UntypedMessage {
-                method: REMOVE_QUEUED_MESSAGE_METHOD.into(),
-                params: serde_json::json!({ "sessionId": session_id, "id": id }),
-            }),
-        };
-        let request = match request {
-            Ok(request) => request,
-            Err(error) => return Task::ready(Err(error.into())),
-        };
-        let response = Self::scoped_request(&self.connection, &self.dispatch_tx, request);
-        cx.foreground_executor()
-            .spawn(async move { response.await.map(|_| ()) })
     }
 
     fn shutdown(&self) {
@@ -1681,8 +1585,11 @@ impl AgentConnection for AcpV2Connection {
         let mut request = acp::NewSessionRequest::new(context.cwd.clone())
             .additional_directories(context.additional_directories.clone())
             .mcp_servers(context.mcp_servers.clone());
-        let thread_id = self.zed_thread_ids.borrow_mut().next_new_session.take();
-        if let Some(meta) = Self::zed_thread_id_meta(thread_id) {
+        if let Some(meta) = self
+            .host
+            .as_ref()
+            .and_then(HostAttachment::new_session_meta)
+        {
             request = request.meta(meta);
         }
         if self.supports_initial_config_options() {
@@ -1835,7 +1742,7 @@ impl AgentConnection for AcpV2Connection {
     ) -> Task<Result<Entity<AcpThread>>> {
         // A Host replays a long Thread page by page, the newest page first.
         let replay_from = if self.host.is_some() {
-            match host_cursor(LAST_TURNS_REPLAY_CURSOR, "count", PAGE_TURNS) {
+            match host::last_turns_cursor() {
                 Ok(cursor) => cursor,
                 Err(error) => return Task::ready(Err(error)),
             }
@@ -2530,6 +2437,16 @@ mod tests {
             after_config: Vec<acp::SessionUpdate>,
             cx: &mut TestAppContext,
         ) -> Self {
+            Self::build(capabilities, after_new, after_config, false, cx).await
+        }
+
+        async fn build(
+            capabilities: acp::AgentCapabilities,
+            after_new: Vec<acp::SessionUpdate>,
+            after_config: Vec<acp::SessionUpdate>,
+            through_host: bool,
+            cx: &mut TestAppContext,
+        ) -> Self {
             cx.update(|cx| {
                 let store = settings::SettingsStore::test(cx);
                 cx.set_global(store);
@@ -2729,7 +2646,9 @@ mod tests {
                     acp::Implementation::new("test", "1"),
                     AcpDebugLog::default(),
                     None,
-                    None,
+                    through_host.then(|| {
+                        cx.new(|_| HostConnectionState::new(AgentId::new("session-test")))
+                    }),
                     &mut cx.to_async(),
                 ),
                 cx,

@@ -5,7 +5,7 @@
 
 use crate::{
     AgentId, Host, InitializedAgent, LaunchDescription, LiveSession, RunningAgent, Thread,
-    ThreadKey, host_id::new_host_id, respond, thread_log::ThreadLog,
+    ThreadKey, host_id::new_host_id, respond, thread_log::ThreadLog, zed_meta,
 };
 use agent_client_protocol::{
     Error, ErrorCode, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, UntypedMessage,
@@ -259,9 +259,10 @@ impl Records {
                     .write({
                         let host_id = host_id.clone();
                         move |connection| {
-                            connection.exec_bound::<String>(
-                                "INSERT INTO host_identity(id) VALUES (?)",
-                            )?(host_id)
+                            connection
+                                .exec_bound::<String>("INSERT INTO host_identity(id) VALUES (?)")?(
+                                host_id,
+                            )
                         }
                     })
                     .await
@@ -573,10 +574,10 @@ pub(crate) fn session_entry(thread_key: &ThreadKey, thread: &Thread) -> Option<V
         zed.insert("resetTimeUnknown".into(), json!(true));
     }
     if !thread.pull_requests.github.is_empty() {
-        zed.insert("github".into(), json!(thread.pull_requests.github));
+        zed.insert(zed_meta::GITHUB.into(), json!(thread.pull_requests.github));
     }
     if let Some(zed_thread_id) = &record.zed_thread_id {
-        zed.insert("threadId".into(), json!(zed_thread_id));
+        zed.insert(zed_meta::THREAD_ID.into(), json!(zed_thread_id));
     }
     if !record.main_checkouts.is_empty() {
         zed.insert("mainCheckouts".into(), json!(record.main_checkouts));
@@ -585,14 +586,13 @@ pub(crate) fn session_entry(thread_key: &ThreadKey, thread: &Thread) -> Option<V
     if let Some(interacted_at) = record.interacted_at {
         zed.insert("interactedAt".into(), json!(format_time(interacted_at)));
     }
-    session.insert("_meta".into(), json!({ "zed": zed }));
+    session.insert("_meta".into(), json!({ zed_meta::ZED: zed }));
     Some(Value::Object(session))
 }
 
 /// The Thread id the creating Zed app sends under `_meta.zed.threadId`.
 pub(crate) fn zed_thread_id(params: &Value) -> Option<String> {
-    params
-        .pointer("/_meta/zed/threadId")
+    zed_meta::param(params, zed_meta::THREAD_ID)
         .and_then(Value::as_str)
         .map(str::to_string)
 }

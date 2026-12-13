@@ -30,6 +30,7 @@ pub use acp::{
     MessageQueueNotification, PAGE_TURNS, QueuedMessage, ReplayPage, ThreadStatus,
     ThreadStatusNotification, connect_host_thread_list, v2_terminal_client_builder,
 };
+pub use host::zed_meta;
 
 pub struct AgentServerDelegate {
     store: Entity<AgentServerStore>,

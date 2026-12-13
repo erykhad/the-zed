@@ -4,23 +4,26 @@
 //! Dropping the connection only Detaches: the Threads keep running.
 
 use super::{ForegroundWork, enqueue_notification, session_thread};
-use acp_thread::AcpThread;
+use acp_thread::{AcpThread, RemoteQueueChange};
 use agent_client_protocol::{Client, DynConnectTo, UntypedMessage, v2::schema as acp};
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
-use futures::{channel::mpsc, future::LocalBoxFuture};
+use futures::{FutureExt as _, channel::mpsc, future::LocalBoxFuture};
 use gpui::{App, AsyncApp, Context, Entity, EventEmitter, Global, Task};
 use host::{
-    LINK_PULL_REQUEST_METHOD, LinkPullRequestRequest, SET_WAKE_ON_FAILED_CHECKS_METHOD,
-    SET_WATCH_METHOD, SetWakeOnFailedChecksRequest, SetWatchRequest, THREAD_GITHUB_METHOD,
-    ThreadGitHub, ThreadGitHubRequest, ThreadRecordNotification, UNLINK_PULL_REQUEST_METHOD,
-    UnlinkPullRequestRequest, WATCH_WAKE_UP_METHOD, WatchWakeUpRequest, WatchWakeUpResponse,
+    EDIT_QUEUED_MESSAGE_METHOD, LAST_TURNS_REPLAY_CURSOR, LINK_PULL_REQUEST_METHOD,
+    LinkPullRequestRequest, REMOVE_QUEUED_MESSAGE_METHOD, RESTART_WHEN_IDLE_METHOD,
+    SET_WAKE_ON_FAILED_CHECKS_METHOD, SET_WATCH_METHOD, SIGNED_IN_METHOD,
+    SetWakeOnFailedChecksRequest, SetWatchRequest, SetWatchResponse, THREAD_GITHUB_METHOD,
+    TURN_REPLAY_CURSOR, ThreadGitHub, ThreadGitHubRequest, ThreadRecordNotification,
+    UNLINK_PULL_REQUEST_METHOD, UnlinkPullRequestRequest, WATCH_WAKE_UP_METHOD, WatchWakeUpRequest,
+    WatchWakeUpResponse, zed_meta,
 };
 use project::{AgentId, Project};
 use remote::CommandTemplate;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 pub use host::{
     HostNotice, MessageQueueNotification, QueuedMessage, ThreadStatus, ThreadStatusNotification,
@@ -83,7 +86,7 @@ pub struct ReplayPage {
 
 impl ReplayPage {
     pub(crate) fn from_resume_meta(meta: Option<&acp::Meta>) -> Option<Self> {
-        let replay = meta?.get("zed")?.get("replay")?;
+        let replay = zed_meta::field(meta, zed_meta::REPLAY)?;
         match serde_json::from_value(replay.clone()) {
             Ok(page) => Some(page),
             Err(error) => {
@@ -167,7 +170,13 @@ impl HostConnectionState {
         let request = ThreadGitHubRequest {
             session_id: session_id.clone(),
         };
-        self.change_github(session_id, THREAD_GITHUB_METHOD, &request, "", cx)
+        self.update_github(
+            session_id,
+            THREAD_GITHUB_METHOD,
+            &request,
+            github_answer,
+            cx,
+        )
     }
 
     pub fn link_pull_request(
@@ -176,7 +185,13 @@ impl HostConnectionState {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let session_id = request.session_id.clone();
-        self.change_github(session_id, LINK_PULL_REQUEST_METHOD, &request, "", cx)
+        self.update_github(
+            session_id,
+            LINK_PULL_REQUEST_METHOD,
+            &request,
+            github_answer,
+            cx,
+        )
     }
 
     pub fn unlink_pull_request(
@@ -185,7 +200,13 @@ impl HostConnectionState {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let session_id = request.session_id.clone();
-        self.change_github(session_id, UNLINK_PULL_REQUEST_METHOD, &request, "", cx)
+        self.update_github(
+            session_id,
+            UNLINK_PULL_REQUEST_METHOD,
+            &request,
+            github_answer,
+            cx,
+        )
     }
 
     pub fn set_watch(
@@ -194,7 +215,7 @@ impl HostConnectionState {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let session_id = request.session_id.clone();
-        self.change_github(session_id, SET_WATCH_METHOD, &request, "/github", cx)
+        self.update_github(session_id, SET_WATCH_METHOD, &request, set_watch_answer, cx)
     }
 
     pub fn set_wake_on_failed_checks(
@@ -203,11 +224,11 @@ impl HostConnectionState {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let session_id = request.session_id.clone();
-        self.change_github(
+        self.update_github(
             session_id,
             SET_WAKE_ON_FAILED_CHECKS_METHOD,
             &request,
-            "",
+            github_answer,
             cx,
         )
     }
@@ -219,48 +240,85 @@ impl HostConnectionState {
         request: WatchWakeUpRequest,
         cx: &mut Context<Self>,
     ) -> Task<Result<WatchWakeUpResponse>> {
-        let Some(requester) = self.requester.clone() else {
-            return Task::ready(Err(anyhow!("Zed isn't connected to the Host yet")));
-        };
-        let params = match serde_json::to_value(request) {
-            Ok(params) => params,
-            Err(error) => return Task::ready(Err(error.into())),
-        };
-        let response = requester(UntypedMessage {
-            method: WATCH_WAKE_UP_METHOD.into(),
-            params,
-        });
+        let response = self.request(WATCH_WAKE_UP_METHOD, &request);
         cx.spawn(async move |_, _| Ok(serde_json::from_value(response.await?)?))
     }
 
-    /// Sends a request whose response holds the Thread's GitHub fields at
-    /// `pointer`, and keeps them.
-    fn change_github(
+    /// Tells the Host that a sign-in it couldn't see finished, such as one in
+    /// a terminal, so the queues of the agent's Threads that need sign-in
+    /// resume.
+    pub fn send_signed_in(&self, cx: &App) -> Task<Result<()>> {
+        let response = self.request(SIGNED_IN_METHOD, &serde_json::json!({}));
+        cx.foreground_executor()
+            .spawn(async move { response.await.map(|_| ()) })
+    }
+
+    /// Asks the Host to exit as soon as no Thread is running or waiting.
+    /// Zed then Attaches again through `remote_server attach`, which starts
+    /// the newest version installed.
+    pub fn restart_when_idle(&self, cx: &App) -> Task<Result<()>> {
+        let response = self.request(RESTART_WHEN_IDLE_METHOD, &serde_json::json!({}));
+        cx.foreground_executor()
+            .spawn(async move { response.await.map(|_| ()) })
+    }
+
+    /// Changes the Thread's queue, which the Host keeps. A message added
+    /// while its Thread is busy waits in that queue.
+    pub(crate) fn change_message_queue(
+        &self,
+        session_id: &acp::SessionId,
+        change: RemoteQueueChange,
+        cx: &App,
+    ) -> Task<Result<()>> {
+        let response = match change {
+            RemoteQueueChange::Add { content, .. } => self.request(
+                acp::AGENT_METHOD_NAMES.session_prompt,
+                &acp::PromptRequest::new(session_id.clone(), content),
+            ),
+            RemoteQueueChange::Edit { id, content } => self.request(
+                EDIT_QUEUED_MESSAGE_METHOD,
+                &serde_json::json!({ "sessionId": session_id, "id": id, "content": content }),
+            ),
+            RemoteQueueChange::Remove { id } => self.request(
+                REMOVE_QUEUED_MESSAGE_METHOD,
+                &serde_json::json!({ "sessionId": session_id, "id": id }),
+            ),
+        };
+        cx.foreground_executor()
+            .spawn(async move { response.await.map(|_| ()) })
+    }
+
+    fn request(
+        &self,
+        method: &'static str,
+        params: &impl Serialize,
+    ) -> LocalBoxFuture<'static, Result<Value>> {
+        let Some(requester) = self.requester.clone() else {
+            return async { Err(anyhow!("Zed isn't connected to the Host yet")) }.boxed_local();
+        };
+        match serde_json::to_value(params) {
+            Ok(params) => requester(UntypedMessage {
+                method: method.into(),
+                params,
+            }),
+            Err(error) => async move { Err(error.into()) }.boxed_local(),
+        }
+    }
+
+    /// Sends a request whose answer holds the Thread's GitHub fields, which
+    /// `github_in` takes out of it, and keeps them.
+    fn update_github(
         &mut self,
         session_id: acp::SessionId,
         method: &'static str,
         params: &impl Serialize,
-        pointer: &'static str,
+        github_in: fn(Value) -> Result<ThreadGitHub>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        let Some(requester) = self.requester.clone() else {
-            return Task::ready(Err(anyhow!("Zed isn't connected to the Host yet")));
-        };
-        let params = match serde_json::to_value(params) {
-            Ok(params) => params,
-            Err(error) => return Task::ready(Err(error.into())),
-        };
-        let response = requester(UntypedMessage {
-            method: method.into(),
-            params,
-        });
+        let response = self.request(method, params);
         cx.spawn(async move |this, cx| {
-            let response = response.await?;
-            let github = response
-                .pointer(pointer)
-                .cloned()
-                .ok_or_else(|| anyhow!("The Host's answer to {method} has no GitHub fields"))?;
-            let github = serde_json::from_value::<ThreadGitHub>(github)?;
+            let github = github_in(response.await?)
+                .with_context(|| format!("The Host's answer to {method} has no GitHub fields"))?;
             this.update(cx, |this, cx| this.set_github(session_id, github, cx))
         })
     }
@@ -299,11 +357,96 @@ impl HostConnectionState {
     }
 }
 
+/// The answer of most GitHub requests: the Thread's GitHub fields.
+fn github_answer(answer: Value) -> Result<ThreadGitHub> {
+    Ok(serde_json::from_value(answer)?)
+}
+
+fn set_watch_answer(answer: Value) -> Result<ThreadGitHub> {
+    Ok(serde_json::from_value::<SetWatchResponse>(answer)?.github)
+}
+
+/// A v2 connection's link to the Host its agent runs in.
+pub(crate) struct HostAttachment {
+    state: Entity<HostConnectionState>,
+    /// Zed's Thread ids for the next new session and for sessions about to
+    /// be resumed, sent to the Host so its record keeps them.
+    thread_ids: RefCell<ZedThreadIds>,
+}
+
+#[derive(Default)]
+struct ZedThreadIds {
+    next_new_session: Option<String>,
+    resumed_sessions: HashMap<acp::SessionId, String>,
+}
+
+impl HostAttachment {
+    pub(crate) fn new(state: Entity<HostConnectionState>) -> Self {
+        Self {
+            state,
+            thread_ids: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn state(&self) -> &Entity<HostConnectionState> {
+        &self.state
+    }
+
+    /// The Host serves several agents: this names the one to Attach to.
+    pub(crate) fn initialize_meta(agent_id: &AgentId) -> acp::Meta {
+        zed_meta::meta(zed_meta::AGENT, agent_id.0.as_ref())
+    }
+
+    pub(crate) fn name_new_session(&self, thread_id: String) {
+        self.thread_ids.borrow_mut().next_new_session = Some(thread_id);
+    }
+
+    pub(crate) fn name_resumed_session(&self, session_id: &acp::SessionId, thread_id: String) {
+        self.thread_ids
+            .borrow_mut()
+            .resumed_sessions
+            .insert(session_id.clone(), thread_id);
+    }
+
+    /// The `_meta` of the next `session/new`, naming its Zed Thread.
+    pub(crate) fn new_session_meta(&self) -> Option<acp::Meta> {
+        let thread_id = self.thread_ids.borrow_mut().next_new_session.take()?;
+        Some(zed_meta::meta(zed_meta::THREAD_ID, thread_id))
+    }
+
+    /// The `_meta` of a `session/resume`, naming its Zed Thread.
+    pub(crate) fn resume_meta(&self, session_id: &acp::SessionId) -> Option<acp::Meta> {
+        let thread_id = self
+            .thread_ids
+            .borrow_mut()
+            .resumed_sessions
+            .remove(session_id)?;
+        Some(zed_meta::meta(zed_meta::THREAD_ID, thread_id))
+    }
+}
+
+/// The Host's cursor replaying a Thread's newest page of turns.
+pub(crate) fn last_turns_cursor() -> Result<acp::ReplayFrom> {
+    Ok(serde_json::from_value(
+        serde_json::json!({ "type": LAST_TURNS_REPLAY_CURSOR, "count": PAGE_TURNS }),
+    )?)
+}
+
+/// The Host's cursor replaying a Thread from turn `turn` on.
+pub(crate) fn turn_cursor(turn: usize) -> Result<acp::ReplayFrom> {
+    Ok(serde_json::from_value(
+        serde_json::json!({ "type": TURN_REPLAY_CURSOR, "turn": turn }),
+    )?)
+}
+
 pub(crate) fn dispatch_thread_status(
     dispatch_tx: &mpsc::UnboundedSender<ForegroundWork>,
-    state: &Entity<HostConnectionState>,
+    state: Option<&Entity<HostConnectionState>>,
     notification: ThreadStatusNotification,
 ) {
+    let Some(state) = state else {
+        return;
+    };
     enqueue_notification(
         dispatch_tx,
         (state.clone(), notification),
@@ -319,9 +462,12 @@ pub(crate) fn dispatch_thread_status(
 
 pub(crate) fn dispatch_message_queue(
     dispatch_tx: &mpsc::UnboundedSender<ForegroundWork>,
-    state: &Entity<HostConnectionState>,
+    state: Option<&Entity<HostConnectionState>>,
     notification: MessageQueueNotification,
 ) {
+    let Some(state) = state else {
+        return;
+    };
     enqueue_notification(
         dispatch_tx,
         (state.clone(), notification),
@@ -368,9 +514,12 @@ pub(crate) fn mirror_message_queue(
 /// without them has none.
 pub(crate) fn dispatch_thread_record(
     dispatch_tx: &mpsc::UnboundedSender<ForegroundWork>,
-    state: &Entity<HostConnectionState>,
+    state: Option<&Entity<HostConnectionState>>,
     notification: ThreadRecordNotification,
 ) {
+    let Some(state) = state else {
+        return;
+    };
     let session = notification.session;
     let Some(session_id) = session
         .get("sessionId")
@@ -379,7 +528,7 @@ pub(crate) fn dispatch_thread_record(
     else {
         return;
     };
-    let github = match session.pointer("/_meta/zed/github") {
+    let github = match zed_meta::param(&session, zed_meta::GITHUB) {
         Some(github) => match serde_json::from_value::<ThreadGitHub>(github.clone()) {
             Ok(github) => github,
             Err(error) => {
@@ -400,9 +549,12 @@ pub(crate) fn dispatch_thread_record(
 
 pub(crate) fn dispatch_notice(
     dispatch_tx: &mpsc::UnboundedSender<ForegroundWork>,
-    state: &Entity<HostConnectionState>,
+    state: Option<&Entity<HostConnectionState>>,
     notice: HostNotice,
 ) {
+    let Some(state) = state else {
+        return;
+    };
     if notice == HostNotice::Unknown {
         return;
     }

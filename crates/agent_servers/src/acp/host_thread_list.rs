@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 use std::future::Future;
 use util::ResultExt as _;
 
-use host::HostNotice;
+use host::{ArchiveThreadRequest, HostNotice, RenameThreadRequest, zed_meta};
 pub use host::{HostVersion, ListedThread};
+use serde::Serialize;
 
 pub enum HostThreadListEvent {
     /// A Thread was created, or its status, title, archived state or other
@@ -147,9 +148,8 @@ async fn connect(
     let connection = connection_rx
         .await
         .context("The Host connection closed while starting")?;
-    let request = acp::InitializeRequest::new(ProtocolVersion::V2, info).meta(
-        acp::Meta::from_iter([("zed".to_owned(), json!({ "threadList": true }))]),
-    );
+    let request = acp::InitializeRequest::new(ProtocolVersion::V2, info)
+        .meta(zed_meta::meta(zed_meta::THREAD_LIST, true));
     let initialize_response = match connection
         .send_initialize(request)
         .block_task()
@@ -205,7 +205,8 @@ impl HostThreadList {
                     Some(cursor) => json!({ "cursor": cursor }),
                     None => json!({}),
                 };
-                let response = request(&connection, "session/list", params).await?;
+                let response =
+                    request(&connection, acp::AGENT_METHOD_NAMES.session_list, params).await?;
                 let sessions = response
                     .get("sessions")
                     .and_then(Value::as_array)
@@ -231,12 +232,11 @@ impl HostThreadList {
         session_id: &acp::SessionId,
         title: Option<String>,
     ) -> impl Future<Output = Result<()>> + use<> {
-        let response = request(
-            &self.connection,
-            host::RENAME_THREAD_METHOD,
-            json!({ "agent": agent_id.0.as_ref(), "sessionId": session_id, "title": title }),
-        );
-        async move { response.await.map(|_| ()) }
+        let request = RenameThreadRequest {
+            session_id: session_id.clone(),
+            title,
+        };
+        self.change_thread(agent_id, host::RENAME_THREAD_METHOD, request)
     }
 
     pub fn set_archived(
@@ -245,12 +245,30 @@ impl HostThreadList {
         session_id: &acp::SessionId,
         archived: bool,
     ) -> impl Future<Output = Result<()>> + use<> {
-        let response = request(
-            &self.connection,
-            host::ARCHIVE_THREAD_METHOD,
-            json!({ "agent": agent_id.0.as_ref(), "sessionId": session_id, "archived": archived }),
-        );
-        async move { response.await.map(|_| ()) }
+        let request = ArchiveThreadRequest {
+            session_id: session_id.clone(),
+            archived,
+        };
+        self.change_thread(agent_id, host::ARCHIVE_THREAD_METHOD, request)
+    }
+
+    /// Sends one of an agent's per-Thread requests, which a Thread list
+    /// client sends with the Thread's agent under `agent`.
+    fn change_thread<Params: Serialize>(
+        &self,
+        agent_id: &AgentId,
+        method: &'static str,
+        params: Params,
+    ) -> impl Future<Output = Result<()>> + use<Params> {
+        let response = serde_json::to_value(params)
+            .map_err(anyhow::Error::from)
+            .map(|mut params| {
+                if let Some(fields) = params.as_object_mut() {
+                    fields.insert("agent".into(), agent_id.0.as_ref().into());
+                }
+                request(&self.connection, method, params)
+            });
+        async move { response?.await.map(|_| ()) }
     }
 }
 

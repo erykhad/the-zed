@@ -1,4 +1,4 @@
-use crate::{Host, respond};
+use crate::{Host, respond, zed_meta};
 use agent_client_protocol::{
     JsonRpcRequest, JsonRpcResponse, UntypedMessage,
     v2::{Responder, schema as acp},
@@ -33,7 +33,7 @@ pub struct HostVersion {
 
 impl HostVersion {
     pub fn from_initialize_response(response: &acp::InitializeResponse) -> Option<Self> {
-        let host = response.meta.as_ref()?.get("zed")?.get("host")?;
+        let host = zed_meta::field(response.meta.as_ref(), zed_meta::HOST)?;
         serde_json::from_value(host.clone()).ok()
     }
 }
@@ -92,18 +92,6 @@ pub(crate) fn with_version(mut response: Value, version: Option<&HostVersion>) -
             return response;
         }
     };
-    // An agent's `_meta` that isn't an object breaks ACP; leave it alone.
-    if let Some(response_fields) = response.as_object_mut()
-        && let Some(meta) = response_fields
-            .entry("_meta")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-        && let Some(zed) = meta
-            .entry("zed")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-    {
-        zed.insert("host".into(), version);
-    }
+    zed_meta::insert(&mut response, zed_meta::HOST, version);
     response
 }
