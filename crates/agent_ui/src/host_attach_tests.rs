@@ -19,9 +19,18 @@ use gpui::{AppContext as _, Entity, Task, TestAppContext, VisualTestContext};
 use parking_lot::Mutex;
 use project::Project;
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::VecDeque, path::Path, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    path::Path,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use util::path;
-use workspace::MultiWorkspace;
+use workspace::{MultiWorkspace, notifications::simple_message_notification::MessageNotification};
 
 mod thread_list_tests;
 
@@ -945,4 +954,118 @@ async fn test_messages_sent_while_busy_wait_in_the_hosts_queue(cx: &mut TestAppC
     agent.send_update(idle(acp::StopReason::EndTurn));
     window_cx.run_until_parked();
     assert_eq!(agent.requests_so_far(), Vec::<String>::new());
+}
+
+fn notification_views(
+    workspace: &Entity<workspace::Workspace>,
+    cx: &mut VisualTestContext,
+) -> Vec<Entity<MessageNotification>> {
+    workspace.read_with(cx, |workspace, _| {
+        workspace
+            .notification_views()
+            .into_iter()
+            .filter_map(|view| view.downcast::<MessageNotification>().ok())
+            .collect()
+    })
+}
+
+/// Starts a Host that runs version 0.215.0, whose channel has 0.216.0
+/// installed while `newer_installed` is set.
+fn install_outdated_host(cx: &mut TestAppContext) -> (TestHost, Arc<AtomicBool>) {
+    let host = TestHost::install(cx);
+    let newer_installed = Arc::new(AtomicBool::new(true));
+    host.host.set_version_source({
+        let newer_installed = newer_installed.clone();
+        move || host::HostVersion {
+            version: "0.215.0".into(),
+            newer_installed_version: newer_installed
+                .load(Ordering::SeqCst)
+                .then(|| "0.216.0".into()),
+        }
+    });
+    (host, newer_installed)
+}
+
+#[gpui::test]
+async fn test_outdated_host_offers_to_restart_when_idle(cx: &mut TestAppContext) {
+    init(cx);
+    let (host, _) = install_outdated_host(cx);
+    let exit = host.host.wait_for_exit(host::ExitRules::default());
+    let agent = FakeAgent::launch(&host.launcher, cx).await;
+    let project = test_project(cx).await;
+    let mut window_cx = open_window(&project, cx);
+    let workspace = workspace_of(&mut window_cx);
+    let panel = add_agent_panel(&workspace, &mut window_cx);
+    start_running_thread(&panel, &agent, &mut window_cx).await;
+
+    let notices = notification_views(&workspace, &mut window_cx);
+    let [notice] = notices.as_slice() else {
+        panic!("one notice about the outdated Host");
+    };
+    notice.update_in(&mut window_cx, |notice, window, cx| {
+        notice.click_primary(window, cx)
+    });
+    window_cx.run_until_parked();
+    assert!(
+        !exit.is_ready(),
+        "the running Thread holds the restart back"
+    );
+
+    agent.send_update(idle(acp::StopReason::EndTurn));
+    window_cx.run_until_parked();
+    assert!(exit.is_ready(), "the Host exits once nothing is running");
+    assert_eq!(exit.await, host::ExitReason::Restart);
+}
+
+#[gpui::test]
+async fn test_after_a_host_restarts_zed_attaches_again_and_the_notice_goes(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let (host, newer_installed) = install_outdated_host(cx);
+    let exit = host.host.wait_for_exit(host::ExitRules::default());
+    let agent = FakeAgent::launch(&host.launcher, cx).await;
+    let project = test_project(cx).await;
+    let mut window_cx = open_window(&project, cx);
+    let workspace = workspace_of(&mut window_cx);
+    let panel = add_agent_panel(&workspace, &mut window_cx);
+    start_running_thread(&panel, &agent, &mut window_cx).await;
+    agent.send_update(idle(acp::StopReason::EndTurn));
+    window_cx.run_until_parked();
+    assert_eq!(notification_views(&workspace, &mut window_cx).len(), 1);
+
+    // Another window's restart request, say. The Host exits, and the next
+    // one runs the newest version.
+    host.host.restart_when_idle();
+    window_cx.run_until_parked();
+    assert_eq!(exit.await, host::ExitReason::Restart);
+    newer_installed.store(false, Ordering::SeqCst);
+    host.drop_connections();
+    window_cx.run_until_parked();
+
+    assert_eq!(host.attach_count(), 2);
+    assert_eq!(notification_views(&workspace, &mut window_cx).len(), 0);
+    let thread = shown_thread(&panel, &mut window_cx);
+    assert_eq!(
+        transcript(&thread, &mut window_cx),
+        ["user: Hello", "agent: Hi"]
+    );
+    let sessions = window_cx
+        .update(|_, cx| {
+            let connection = thread.read(cx).connection().clone();
+            connection
+                .session_list(cx)
+                .expect("the Host lists Threads")
+                .list_sessions(acp_thread::AgentSessionListRequest::default(), cx)
+        })
+        .await
+        .expect("session list");
+    assert_eq!(
+        sessions
+            .sessions
+            .iter()
+            .map(|session| session.session_id.to_string())
+            .collect::<Vec<_>>(),
+        [SESSION_ID]
+    );
 }

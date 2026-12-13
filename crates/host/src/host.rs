@@ -536,7 +536,7 @@ impl Host {
         Activity {
             attached: !state.clients.is_empty() || state.thread_list.has_clients(),
             working: waiting_for_usage_reset
-                || state.sending_messages()
+                || state.starting_turns()
                 || state.threads.iter().any(|(thread_key, thread)| {
                     keeps_host_up(thread.status_notification(&thread_key.session_id).status)
                 }),

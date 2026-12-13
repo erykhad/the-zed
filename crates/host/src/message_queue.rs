@@ -121,6 +121,9 @@ pub(crate) struct MessageQueue {
     /// Whether the agent reported work since it last reported idle, so that
     /// an idle state repeated after a resume isn't taken for a turn's end.
     turn_in_progress: bool,
+    /// Whether the agent accepted a message whose turn it hasn't reported
+    /// yet. The Thread counts as busy until the agent next reports idle.
+    turn_accepted: bool,
 }
 
 /// A queued message: the `session/prompt` params a client sent, kept
@@ -250,12 +253,18 @@ impl HostState {
         }
     }
 
-    /// Whether a message is on its way to an agent that hasn't answered it
-    /// yet. The turn it starts hasn't shown as running yet.
-    pub(crate) fn sending_messages(&self) -> bool {
-        self.message_queues
-            .values()
-            .any(|queue| queue.in_flight.is_some())
+    /// Whether a message's turn is starting: the message is on its way to
+    /// the agent, or the agent accepted it and hasn't reported idle since.
+    /// Either way the Thread doesn't show as running yet.
+    pub(crate) fn starting_turns(&self) -> bool {
+        self.message_queues.iter().any(|(thread_key, queue)| {
+            queue.in_flight.is_some()
+                || queue.turn_accepted
+                    && self
+                        .threads
+                        .get(thread_key)
+                        .is_some_and(|thread| thread.session.is_some())
+        })
     }
 
     /// Agent processes the Host has sent a queued message that they haven't
@@ -352,13 +361,15 @@ impl Host {
         let send_next = {
             let mut state = self.state();
             let idle = state.agent_idle(thread_key);
-            let Some(in_flight) = state
-                .message_queues
-                .get_mut(thread_key)
-                .and_then(|queue| queue.in_flight.take_if(|sent| sent.queued.is_none()))
-            else {
+            let Some(queue) = state.message_queues.get_mut(thread_key) else {
                 return;
             };
+            let Some(in_flight) = queue.in_flight.take_if(|sent| sent.queued.is_none()) else {
+                return;
+            };
+            if accepted && !in_flight.saw_work {
+                queue.turn_accepted = true;
+            }
             accepted && in_flight.saw_work && idle
         };
         if send_next {
@@ -524,7 +535,12 @@ impl Host {
                 return;
             };
             match result {
-                Ok(_) => saw_work && idle,
+                Ok(_) => {
+                    if !saw_work {
+                        queue.turn_accepted = true;
+                    }
+                    saw_work && idle
+                }
                 Err(error) => {
                     log::warn!(
                         "couldn't send a queued message to session {}: {error}",
@@ -569,6 +585,7 @@ impl Host {
                 }
                 return;
             }
+            queue.turn_accepted = false;
             let turn_ended = std::mem::take(&mut queue.turn_in_progress);
             if turn_ended && holds_back_queue(update) && !queue.paused {
                 queue.paused = true;

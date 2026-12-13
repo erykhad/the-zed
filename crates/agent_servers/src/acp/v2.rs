@@ -9,9 +9,9 @@ use super::{
     runtime, transport, with_v2_client_ingress, work_dirs_from_session_info,
 };
 use ::host::{
-    EDIT_QUEUED_MESSAGE_METHOD, HostNoticeNotification, LAST_TURNS_REPLAY_CURSOR,
-    MessageQueueNotification, REMOVE_QUEUED_MESSAGE_METHOD, SIGNED_IN_METHOD, TURN_REPLAY_CURSOR,
-    ThreadStatusNotification,
+    EDIT_QUEUED_MESSAGE_METHOD, HostNoticeNotification, HostVersion, LAST_TURNS_REPLAY_CURSOR,
+    MessageQueueNotification, REMOVE_QUEUED_MESSAGE_METHOD, RESTART_WHEN_IDLE_METHOD,
+    SIGNED_IN_METHOD, TURN_REPLAY_CURSOR, ThreadStatusNotification,
 };
 use acp_thread::{
     AcpThread, AgentConnection, AgentSessionConfigOptions, AgentSessionInfo, AgentSessionList,
@@ -663,6 +663,29 @@ impl AcpV2Connection {
         }
         let request = UntypedMessage {
             method: SIGNED_IN_METHOD.into(),
+            params: serde_json::json!({}),
+        };
+        let response = Self::scoped_request(&self.connection, &self.dispatch_tx, request);
+        cx.foreground_executor()
+            .spawn(async move { response.await.map(|_| ()) })
+    }
+
+    /// The version the Host runs, and a newer one installed for its channel.
+    /// `None` without a Host, or from a Host too old to report it.
+    pub fn host_version(&self) -> Option<HostVersion> {
+        self.host.as_ref()?;
+        HostVersion::from_initialize_response(&self.initialize_response)
+    }
+
+    /// Asks the Host to exit as soon as no Thread is running or waiting.
+    /// Zed then Attaches again through `remote_server attach`, which starts
+    /// the newest version installed.
+    pub fn restart_host_when_idle(&self, cx: &mut App) -> Task<Result<()>> {
+        if self.host.is_none() {
+            return Task::ready(Err(anyhow!("Only a Host restarts when idle")));
+        }
+        let request = UntypedMessage {
+            method: RESTART_WHEN_IDLE_METHOD.into(),
             params: serde_json::json!({}),
         };
         let response = Self::scoped_request(&self.connection, &self.dispatch_tx, request);
