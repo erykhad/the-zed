@@ -824,6 +824,13 @@ impl AcpV2Connection {
             additional_directories.iter().all(|path| is_absolute(path)),
             "Additional directories must be absolute"
         );
+        // A Host gives its Threads the MCP servers of the remote's settings,
+        // so local ones, whose environment can hold secrets, stay here.
+        let configurations = if self.host.is_some() {
+            Vec::new()
+        } else {
+            configurations
+        };
         let mut servers = Vec::new();
         for (name, configuration) in configurations {
             match &*configuration {
@@ -2438,6 +2445,14 @@ mod tests {
             cx: &mut TestAppContext,
         ) -> Self {
             Self::build(capabilities, after_new, after_config, false, cx).await
+        }
+
+        /// A client that reaches the agent through a Host.
+        async fn through_host(
+            capabilities: acp::AgentCapabilities,
+            cx: &mut TestAppContext,
+        ) -> Self {
+            Self::build(capabilities, Vec::new(), Vec::new(), true, cx).await
         }
 
         async fn build(
@@ -7547,6 +7562,43 @@ done
         assert!(
             connection.upgrade().is_none(),
             "session initialization must not form an ownership cycle"
+        );
+    }
+
+    #[gpui::test]
+    async fn v2_session_through_a_host_sends_no_local_mcp_servers(cx: &mut TestAppContext) {
+        let configurations = vec![(
+            "stdio".to_string(),
+            Arc::new(ContextServerConfiguration::Custom {
+                command: serde_json::from_value(json!({
+                    "command": session_path("bin/mcp"), "args": [], "env": {"TOKEN": "secret"}
+                }))
+                .expect("stdio configuration"),
+                remote: false,
+                launcher: None,
+            }),
+        )];
+        let mcp = acp::McpCapabilities::new().stdio(acp::McpStdioCapabilities::new());
+        let harness = SessionHarness::through_host(
+            acp::AgentCapabilities::new().session(acp::SessionCapabilities::new().mcp(mcp)),
+            cx,
+        )
+        .await;
+        let path_style = harness
+            .project
+            .read_with(cx, |project, cx| project.path_style(cx));
+        let request = harness
+            .client
+            .session_context(
+                configurations,
+                &PathList::new(&[session_path("a")]),
+                |path| path_style.is_absolute(path),
+            )
+            .expect("build request");
+        assert_eq!(
+            request.mcp_servers,
+            Vec::new(),
+            "the Host gives its Threads the remote's MCP servers"
         );
     }
 
