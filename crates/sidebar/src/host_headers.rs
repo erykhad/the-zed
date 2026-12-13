@@ -6,8 +6,8 @@
 use crate::{ListEntry, Sidebar};
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::host_thread_list::{
-    HostConnection, HostNotice, HostSummary, HostThreadList, HostThreadStatus,
-    LOGIND_KILLS_HOST_WARNING,
+    HostConnection, HostId, HostNotice, HostSummary, HostThreadList, HostThreadStatus,
+    LOGIND_KILLS_HOST_WARNING, RemoteKey,
 };
 use agent_ui::thread_metadata_store::ThreadMetadataStore;
 use gpui::{AnyElement, App, Context, FontWeight, SharedString};
@@ -22,9 +22,9 @@ enum HostKey {
     ThisComputer,
     /// The id the Host reported, so one machine reached through several
     /// connections is one Host.
-    Id(String),
+    Id(HostId),
     /// A remote whose Host Zed hasn't heard from, by its connection settings.
-    Remote(String),
+    Remote(RemoteKey),
 }
 
 #[derive(Clone, Debug)]
@@ -73,8 +73,8 @@ fn host_key(remote: Option<&RemoteConnectionOptions>, list: &HostThreadList) -> 
     match remote {
         None => HostKey::ThisComputer,
         Some(remote) => match list.host_id(remote) {
-            Some(host_id) => HostKey::Id(host_id.to_owned()),
-            None => HostKey::Remote(remote.host_key()),
+            Some(host_id) => HostKey::Id(host_id.clone()),
+            None => HostKey::Remote(RemoteKey::of(Some(remote))),
         },
     }
 }

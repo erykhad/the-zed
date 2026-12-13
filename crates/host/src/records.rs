@@ -5,7 +5,11 @@
 
 use crate::{
     AgentId, Host, InitializedAgent, LaunchDescription, LiveSession, RunningAgent, Thread,
-    ThreadKey, host_id::new_host_id, respond, thread_log::ThreadLog, zed_meta,
+    ThreadKey,
+    host_id::{HostId, new_host_id},
+    respond,
+    thread_log::ThreadLog,
+    zed_meta,
 };
 use agent_client_protocol::{
     Error, ErrorCode, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, UntypedMessage,
@@ -13,6 +17,7 @@ use agent_client_protocol::{
 };
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
+use futures::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlez::{
@@ -20,7 +25,7 @@ use sqlez::{
     domain::Domain,
     thread_safe_connection::{ThreadSafeConnection, ThreadSafeConnectionBuilder},
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 use util::ResultExt as _;
 
 pub const RENAME_THREAD_METHOD: &str = "_zed/rename_thread";
@@ -194,10 +199,50 @@ const CONNECTION_INITIALIZE_QUERY: &str = "PRAGMA foreign_keys=TRUE;";
 
 /// Where records are saved. Writes are queued in order and never block the
 /// Host; a failed write is logged.
+/// A write that resolves once it ran, to whether it was saved. Dropping it
+/// doesn't cancel the write.
+pub(crate) type Saved = futures::future::BoxFuture<'static, Result<()>>;
+
+/// A change a client asks for to a Thread's record.
+#[derive(Clone, Debug, PartialEq)]
+enum RecordChange {
+    Rename(Option<String>),
+    Archive(bool),
+}
+
+impl RecordChange {
+    /// Applies the change, returning the change that undoes it.
+    fn apply(&self, record: &mut ThreadRecord) -> RecordChange {
+        match self {
+            RecordChange::Rename(title) => {
+                RecordChange::Rename(std::mem::replace(&mut record.rename, title.clone()))
+            }
+            RecordChange::Archive(archived) => {
+                RecordChange::Archive(std::mem::replace(&mut record.archived, *archived))
+            }
+        }
+    }
+
+    fn is_applied(&self, record: &ThreadRecord) -> bool {
+        match self {
+            RecordChange::Rename(title) => &record.rename == title,
+            RecordChange::Archive(archived) => record.archived == *archived,
+        }
+    }
+}
+
+/// A record change on its way to the database.
+struct PendingRecordChange {
+    thread_key: ThreadKey,
+    change: RecordChange,
+    undo: RecordChange,
+    saved: Saved,
+}
+
 pub(crate) struct Records {
     pub(crate) database: Option<ThreadSafeConnection>,
     /// The Host's id, kept with its records.
-    pub(crate) host_id: String,
+    pub(crate) host_id: HostId,
 }
 
 impl Records {
@@ -252,12 +297,12 @@ impl Records {
         );
         let host_id = database.select_row::<String>("SELECT id FROM host_identity LIMIT 1")?()?;
         let host_id = match host_id {
-            Some(host_id) => host_id,
+            Some(host_id) => HostId::new(host_id),
             None => {
                 let host_id = new_host_id();
                 database
                     .write({
-                        let host_id = host_id.clone();
+                        let host_id = host_id.as_str().to_owned();
                         move |connection| {
                             connection
                                 .exec_bound::<String>("INSERT INTO host_identity(id) VALUES (?)")?(
@@ -430,6 +475,17 @@ impl Records {
     }
 
     pub(crate) fn save_thread(&self, number: u64, thread_key: &ThreadKey, record: &ThreadRecord) {
+        drop(self.save_thread_and_confirm(number, thread_key, record));
+    }
+
+    /// Saves a Thread's record like [`Records::save_thread`], resolving once
+    /// the write ran.
+    pub(crate) fn save_thread_and_confirm(
+        &self,
+        number: u64,
+        thread_key: &ThreadKey,
+        record: &ThreadRecord,
+    ) -> Saved {
         let row = (|| {
             Ok::<_, serde_json::Error>((
                 (
@@ -447,10 +503,11 @@ impl Records {
                 serde_json::to_string(&record.main_checkouts)?,
             ))
         })();
-        let Some(row) = row.log_err() else {
-            return;
+        let row = match row {
+            Ok(row) => row,
+            Err(error) => return futures::future::ready(Err(error.into())).boxed(),
         };
-        self.write("a Thread's record", move |connection| {
+        self.write_and_confirm("a Thread's record", move |connection| {
             connection.exec_bound(
                 "INSERT INTO host_threads(number, agent_id, session_id, zed_thread_id, location,
                     launch, rename, archived, created_at, interacted_at, main_checkouts)
@@ -464,7 +521,7 @@ impl Records {
                     interacted_at = excluded.interacted_at,
                     main_checkouts = excluded.main_checkouts",
             )?(row)
-        });
+        })
     }
 
     /// Deletes everything saved about a Thread.
@@ -538,16 +595,50 @@ impl Records {
         what: &'static str,
         write: impl FnOnce(&Connection) -> Result<()> + Send + 'static,
     ) {
+        // The write is queued when `write_and_confirm` is called, so dropping
+        // the future only drops its result.
+        drop(self.write_and_confirm(what, write));
+    }
+
+    /// Queues a write like [`Records::write`], resolving once it ran, to
+    /// whether it was saved.
+    pub(crate) fn write_and_confirm(
+        &self,
+        what: &'static str,
+        write: impl FnOnce(&Connection) -> Result<()> + Send + 'static,
+    ) -> Saved {
         let Some(database) = &self.database else {
-            return;
+            return futures::future::ready(Ok(())).boxed();
         };
-        // The write is queued when `write` is called, so dropping the future
-        // only drops its result.
+        let (saved_tx, saved_rx) = futures::channel::oneshot::channel();
+        // `ThreadSafeConnection::write` queues the write before returning, and
+        // its future borrows the connection, so the result comes back through
+        // a channel instead.
         drop(database.write(move |connection| {
-            if let Err(error) = write(connection) {
+            let result = write(connection);
+            if let Err(error) = &result {
                 log::error!("couldn't save {what}: {error:#}");
             }
+            // Nobody waits for the writes made through `Records::write`.
+            saved_tx.send(result).ok();
         }));
+        async move {
+            saved_rx
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("the write queue closed")))
+        }
+        .boxed()
+    }
+
+    /// Makes every later write of `table` fail.
+    #[cfg(test)]
+    pub(crate) async fn break_table_for_tests(&self, table: &'static str) {
+        if let Some(database) = &self.database {
+            database
+                .write(move |connection| connection.exec(&format!("DROP TABLE {table}"))?())
+                .await
+                .expect("drop table");
+        }
     }
 }
 
@@ -744,71 +835,119 @@ impl Host {
         request: &UntypedMessage,
         responder: Responder,
     ) -> Option<Responder> {
-        let result = match request.method() {
-            RENAME_THREAD_METHOD => {
-                serde_json::from_value::<RenameThreadRequest>(request.params().clone())
-                    .map_err(|error| Error::invalid_params().data(error.to_string()))
-                    .and_then(|rename| {
-                        self.change_record(agent_id, &rename.session_id, |record| {
-                            record.rename = rename.title.filter(|title| !title.is_empty());
-                        })
-                    })
-            }
-            ARCHIVE_THREAD_METHOD => {
-                serde_json::from_value::<ArchiveThreadRequest>(request.params().clone())
-                    .map_err(|error| Error::invalid_params().data(error.to_string()))
-                    .and_then(|archive| {
-                        self.change_record(agent_id, &archive.session_id, |record| {
-                            record.archived = archive.archived;
-                        })
-                    })
-            }
+        let change = match request.method() {
+            RENAME_THREAD_METHOD => crate::parse::<RenameThreadRequest>(request).map(|rename| {
+                (
+                    rename.session_id,
+                    RecordChange::Rename(rename.title.filter(|title| !title.is_empty())),
+                )
+            }),
+            ARCHIVE_THREAD_METHOD => crate::parse::<ArchiveThreadRequest>(request)
+                .map(|archive| (archive.session_id, RecordChange::Archive(archive.archived))),
             _ => return Some(responder),
         };
-        respond(responder, result);
+        let thread_key = |session_id| ThreadKey {
+            agent_id: agent_id.clone(),
+            session_id,
+        };
+        match change
+            .and_then(|(session_id, change)| self.change_record(thread_key(session_id), change))
+        {
+            Ok(pending) => self.answer_when_saved(pending, responder),
+            Err(error) => respond(responder, Err(error)),
+        }
         None
     }
 
-    /// Changes a Thread's record and sends it to every client of the agent.
+    /// Changes a Thread's record and saves it. Clients hear of the change
+    /// once it's saved.
     fn change_record(
         &self,
-        agent_id: &AgentId,
-        session_id: &acp::SessionId,
-        change: impl FnOnce(&mut ThreadRecord),
-    ) -> Result<Value, Error> {
-        let thread_key = ThreadKey {
-            agent_id: agent_id.clone(),
-            session_id: session_id.clone(),
+        thread_key: ThreadKey,
+        change: RecordChange,
+    ) -> Result<PendingRecordChange, Error> {
+        let mut state = self.state();
+        let thread = state
+            .threads
+            .get_mut(&thread_key)
+            .filter(|thread| thread.record.is_some())
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::RESOURCE_NOT_FOUND,
+                    format!("There's no Thread with session {}", thread_key.session_id),
+                )
+            })?;
+        let number = thread.number;
+        let Some(record) = &mut thread.record else {
+            return Err(Error::internal_error());
         };
+        let undo = change.apply(record);
+        let saved = self
+            .0
+            .records
+            .save_thread_and_confirm(number, &thread_key, record);
+        Ok(PendingRecordChange {
+            thread_key,
+            change,
+            undo,
+            saved,
+        })
+    }
+
+    /// Answers a record change once it's saved: on success after telling
+    /// every client of the agent, and otherwise with an error, undoing the
+    /// change unless something changed it again meanwhile.
+    fn answer_when_saved(&self, pending: PendingRecordChange, responder: Responder) {
+        let weak_host = Arc::downgrade(&self.0);
+        self.0
+            .executor
+            .spawn(async move {
+                let PendingRecordChange {
+                    thread_key,
+                    change,
+                    undo,
+                    saved,
+                } = pending;
+                let saved = saved.await;
+                let Some(host) = Host::upgrade(&weak_host) else {
+                    respond(responder, Err(Error::internal_error()));
+                    return;
+                };
+                let result = match saved {
+                    Ok(()) => {
+                        host.record_changed(&thread_key, &change);
+                        serde_json::to_value(ThreadRecordResponse::default()).map_err(Error::from)
+                    }
+                    Err(error) => {
+                        host.undo_record_change(&thread_key, &change, &undo);
+                        Err(Error::internal_error()
+                            .data(format!("couldn't save the change: {error:#}")))
+                    }
+                };
+                respond(responder, result);
+            })
+            .detach();
+    }
+
+    /// Sends a Thread's saved record to every client of its agent.
+    fn record_changed(&self, thread_key: &ThreadKey, change: &RecordChange) {
         let (session, recipients) = {
             let mut state = self.state();
-            let thread = state
-                .threads
-                .get_mut(&thread_key)
-                .filter(|thread| thread.record.is_some())
-                .ok_or_else(|| {
-                    Error::new(
-                        ErrorCode::RESOURCE_NOT_FOUND,
-                        format!("There's no Thread with session {session_id}"),
-                    )
-                })?;
-            let number = thread.number;
-            if let Some(record) = &mut thread.record {
-                change(record);
-                self.0.records.save_thread(number, &thread_key, record);
-                if record.archived
-                    && thread
-                        .pull_requests
-                        .github
-                        .stop_watches_of_archived_thread()
-                {
-                    self.0
-                        .records
-                        .save_thread_github(&thread_key, &thread.pull_requests.github);
-                }
+            let Some(thread) = state.threads.get_mut(thread_key) else {
+                return;
+            };
+            if *change == RecordChange::Archive(true)
+                && thread
+                    .pull_requests
+                    .github
+                    .stop_watches_of_archived_thread()
+            {
+                self.0
+                    .records
+                    .save_thread_github(thread_key, &thread.pull_requests.github);
             }
-            let session = session_entry(&thread_key, thread);
-            (session, state.clients_of(agent_id))
+            let session = session_entry(thread_key, thread);
+            (session, state.clients_of(&thread_key.agent_id))
         };
         if let Some(session) = session {
             let notification = ThreadRecordNotification { session };
@@ -818,6 +957,24 @@ impl Host {
                 }
             }
         }
-        Ok(serde_json::to_value(ThreadRecordResponse::default())?)
+    }
+
+    fn undo_record_change(
+        &self,
+        thread_key: &ThreadKey,
+        change: &RecordChange,
+        undo: &RecordChange,
+    ) {
+        let mut state = self.state();
+        let Some(thread) = state.threads.get_mut(thread_key) else {
+            return;
+        };
+        let number = thread.number;
+        if let Some(record) = &mut thread.record
+            && change.is_applied(record)
+        {
+            undo.apply(record);
+            self.0.records.save_thread(number, thread_key, record);
+        }
     }
 }

@@ -1,7 +1,7 @@
 use super::records_tests::open_host;
 use super::*;
 
-async fn reported_host_id(host: &Host, executor: &BackgroundExecutor) -> String {
+async fn reported_host_id(host: &Host, executor: &BackgroundExecutor) -> HostId {
     let client = FakeClient::attach(host, executor).await;
     let response = client.initialize(AGENT_ID).await.expect("initialize");
     host_id_from_initialize_response(&response).expect("the Host reports its id")

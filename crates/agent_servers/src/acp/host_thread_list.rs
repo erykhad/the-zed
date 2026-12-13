@@ -195,7 +195,7 @@ impl HostThreadListConnection {
     /// The Host's own id: the same for every connection to one Host, so one
     /// machine reached through several connections is one Host. `None` for a
     /// Host from before it was reported.
-    pub fn host_id(&self) -> Option<String> {
+    pub fn host_id(&self) -> Option<host::HostId> {
         host::host_id_from_initialize_response(&self.initialize_response)
     }
 

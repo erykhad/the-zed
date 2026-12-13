@@ -250,6 +250,51 @@ fn resuming_a_stopped_thread_relaunches_the_agent_with_its_saved_launch() {
 }
 
 #[test]
+fn a_rename_the_host_cannot_save_fails_and_reaches_no_other_client() {
+    let database = tempfile::tempdir().expect("temporary folder");
+    let database = database.path().join("host.db");
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = open_host(&database, &executor, launcher.clone()).await;
+        let client_a = FakeClient::attach(&host, &executor).await;
+        client_a.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client_a.new_session(&agent).await;
+        let client_b = FakeClient::attach(&host, &executor).await;
+        client_b.initialize(AGENT_ID).await.expect("initialize");
+        scheduler.run();
+        client_a.take_notifications();
+        client_b.take_notifications();
+        let listed = client_b
+            .request("session/list", json!({}))
+            .await
+            .expect("session list");
+
+        host.0.records.break_table_for_tests("host_threads").await;
+        let error = client_a
+            .request(
+                RENAME_THREAD_METHOD,
+                json!({"sessionId": session_id, "title": "My title"}),
+            )
+            .await
+            .expect_err("the rename isn't saved");
+        assert_eq!(error.code, Error::internal_error().code);
+        scheduler.run();
+        assert_eq!(client_a.take_notifications(), Vec::new());
+        assert_eq!(client_b.take_notifications(), Vec::new());
+        assert_eq!(
+            client_b
+                .request("session/list", json!({}))
+                .await
+                .expect("session list"),
+            listed,
+            "the rename is undone"
+        );
+    });
+}
+
+#[test]
 fn a_rename_or_archive_from_one_client_reaches_another() {
     TestScheduler::once(async |scheduler| {
         let executor = scheduler.background();

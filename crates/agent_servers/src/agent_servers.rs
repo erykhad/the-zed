@@ -28,7 +28,7 @@ pub use acp::{
     HostThreads, HostVersion, ListedThread, MessageQueueNotification, PAGE_TURNS, QueuedMessage,
     ReplayPage, ThreadStatusNotification, connect_host_thread_list, v2_terminal_client_builder,
 };
-pub use host::zed_meta;
+pub use host::{HostId, zed_meta};
 
 pub struct AgentServerDelegate {
     store: Entity<AgentServerStore>,

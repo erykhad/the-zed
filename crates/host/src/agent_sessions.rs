@@ -3,7 +3,8 @@
 //! a session from before the Host, and stopping agent processes nobody uses.
 
 use crate::{
-    AgentStartup, ClientId, Host, HostState, HostThreadStatus, RunningAgent, ThreadKey,
+    AgentGeneration, AgentStartup, ClientId, Host, HostState, HostThreadStatus, RunningAgent,
+    ThreadKey,
     records::{self, LogEntry},
     respond, session_location,
     thread_log::ThreadLog,
@@ -28,7 +29,7 @@ pub(crate) struct WaitingResume {
 
 /// The agent process a Thread's session is live in, or is being resumed in.
 pub(crate) struct LiveSession {
-    pub(crate) generation: u64,
+    pub(crate) generation: AgentGeneration,
     /// Resolves once the session is live, to the agent running it.
     pub(crate) ready: AgentStartup,
 }
@@ -349,7 +350,7 @@ impl Host {
         }
     }
 
-    fn stop_idle_agent(&self, generation: u64, idle: IdleSince) {
+    fn stop_idle_agent(&self, generation: AgentGeneration, idle: IdleSince) {
         let agent = {
             let mut state = self.state();
             let still_idle = state
@@ -379,7 +380,7 @@ impl Host {
 impl HostState {
     /// Agent processes that run a Thread that's running, waiting, Attached or
     /// being resumed, or that have a client's request in flight.
-    fn busy_agents(&self) -> HashSet<u64> {
+    fn busy_agents(&self) -> HashSet<AgentGeneration> {
         let mut busy = self
             .forwarded_requests
             .keys()

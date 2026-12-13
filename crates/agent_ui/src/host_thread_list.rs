@@ -33,6 +33,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, SharedString, Subscription,
     Task, TaskExt as _, WeakEntity,
 };
+pub use agent_servers::HostId;
 use project::{AgentId, Project, WorktreePaths};
 use remote::{RemoteClientEvent, RemoteConnectionOptions};
 use serde::{Deserialize, Serialize};
@@ -139,11 +140,11 @@ pub struct HostThreadList {
     hosts: Vec<RemoteHost>,
     /// Each remote's Host id, by the remote's connection key, so Hosts group
     /// the same way while unreachable.
-    host_ids: HashMap<String, String>,
+    host_ids: HashMap<RemoteKey, HostId>,
     /// Agents Zed launched directly on a remote with a Host, because they
     /// only speak ACP v1, by the remote's key. Their Threads are never on the
     /// Host.
-    launched_directly: HashSet<(String, AgentId)>,
+    launched_directly: HashSet<(RemoteKey, AgentId)>,
     /// Threads listed from a Host, by Zed's id, with their last known status.
     listed: HashMap<ThreadId, SavedStatus>,
     /// "Thread needs you" notifications shown for listed Threads.
@@ -209,11 +210,7 @@ impl HostThreadList {
                         for (remote, host_id) in host_ids {
                             this.host_ids.entry(remote).or_insert(host_id);
                         }
-                        this.launched_directly.extend(
-                            launched_directly
-                                .into_iter()
-                                .map(|(remote, agent_id)| (remote, AgentId::new(agent_id))),
-                        );
+                        this.launched_directly.extend(launched_directly);
                         cx.notify();
                     })
                     .log_err();
@@ -263,7 +260,7 @@ impl HostThreadList {
                 .host(thread.remote_connection.as_ref())
                 .is_some_and(|host| host.has_host)
             && !self.launched_directly.contains(&(
-                remote_key(thread.remote_connection.as_ref()),
+                RemoteKey::of(thread.remote_connection.as_ref()),
                 thread.agent_id.clone(),
             ))
     }
@@ -281,7 +278,7 @@ impl HostThreadList {
         let reaches_a_host = self
             .host(remote)
             .is_some_and(|host| !matches!(host.state, RemoteHostState::NoHost));
-        let key = (remote_key(remote), agent_id);
+        let key = (RemoteKey::of(remote), agent_id);
         let launched_directly = reaches_a_host && !through_host;
         if launched_directly == self.launched_directly.contains(&key) {
             return;
@@ -289,24 +286,19 @@ impl HostThreadList {
         let db = self.db.clone();
         if launched_directly {
             self.launched_directly.insert(key.clone());
-            cx.background_spawn(async move {
-                db.save_launched_directly(key.0, key.1.0.to_string()).await
-            })
-            .detach_and_log_err(cx);
+            cx.background_spawn(async move { db.save_launched_directly(key.0, key.1).await })
+                .detach_and_log_err(cx);
         } else {
             self.launched_directly.remove(&key);
-            cx.background_spawn(async move {
-                db.forget_launched_directly(key.0, key.1.0.to_string())
-                    .await
-            })
-            .detach_and_log_err(cx);
+            cx.background_spawn(async move { db.forget_launched_directly(key.0, key.1).await })
+                .detach_and_log_err(cx);
         }
         cx.notify();
     }
 
     /// The id of the remote's Host, as Zed last heard it.
-    pub fn host_id(&self, remote: &RemoteConnectionOptions) -> Option<&str> {
-        self.host_ids.get(&remote.host_key()).map(String::as_str)
+    pub fn host_id(&self, remote: &RemoteConnectionOptions) -> Option<&HostId> {
+        self.host_ids.get(&RemoteKey::of(Some(remote)))
     }
 
     /// The state of the remote's Host, or `None` when Zed knows of no Host
@@ -726,10 +718,10 @@ impl HostThreadList {
     fn remember_host_id(
         &mut self,
         remote: &RemoteConnectionOptions,
-        host_id: String,
+        host_id: HostId,
         cx: &mut Context<Self>,
     ) {
-        let remote = remote.host_key();
+        let remote = RemoteKey::of(Some(remote));
         if self.host_ids.get(&remote) == Some(&host_id) {
             return;
         }
@@ -986,11 +978,19 @@ impl HostThreadList {
     }
 }
 
-/// A remote's key in what Zed saves, empty for this computer.
-fn remote_key(remote: Option<&RemoteConnectionOptions>) -> String {
-    remote
-        .map(RemoteConnectionOptions::host_key)
-        .unwrap_or_default()
+/// A remote's key in what Zed saves: its connection settings, empty for this
+/// computer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RemoteKey(String);
+
+impl RemoteKey {
+    pub fn of(remote: Option<&RemoteConnectionOptions>) -> Self {
+        Self(
+            remote
+                .map(RemoteConnectionOptions::host_key)
+                .unwrap_or_default(),
+        )
+    }
 }
 
 fn same_remote(
@@ -1112,38 +1112,48 @@ impl HostThreadListDb {
             .collect())
     }
 
-    fn host_ids(&self) -> Result<Vec<(String, String)>> {
-        self.select::<(String, String)>("SELECT remote, host_id FROM host_ids")?()
+    fn host_ids(&self) -> Result<Vec<(RemoteKey, HostId)>> {
+        let rows = self.select::<(String, String)>("SELECT remote, host_id FROM host_ids")?()?;
+        Ok(rows
+            .into_iter()
+            .map(|(remote, host_id)| (RemoteKey(remote), HostId::new(host_id)))
+            .collect())
     }
 
-    async fn save_host_id(&self, remote: String, host_id: String) -> Result<()> {
+    async fn save_host_id(&self, remote: RemoteKey, host_id: HostId) -> Result<()> {
         self.write(move |connection| {
             connection.exec_bound::<(String, String)>(
                 "INSERT INTO host_ids(remote, host_id) VALUES (?1, ?2) \
                  ON CONFLICT(remote) DO UPDATE SET host_id = excluded.host_id",
-            )?((remote, host_id))
+            )?((remote.0, host_id.as_str().to_owned()))
         })
         .await
     }
 
-    fn launched_directly(&self) -> Result<Vec<(String, String)>> {
-        self.select::<(String, String)>("SELECT remote, agent_id FROM host_launched_directly")?()
+    fn launched_directly(&self) -> Result<Vec<(RemoteKey, AgentId)>> {
+        let rows = self
+            .select::<(String, String)>("SELECT remote, agent_id FROM host_launched_directly")?(
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|(remote, agent_id)| (RemoteKey(remote), AgentId::new(agent_id)))
+            .collect())
     }
 
-    async fn save_launched_directly(&self, remote: String, agent_id: String) -> Result<()> {
+    async fn save_launched_directly(&self, remote: RemoteKey, agent_id: AgentId) -> Result<()> {
         self.write(move |connection| {
             connection.exec_bound::<(String, String)>(
                 "INSERT OR IGNORE INTO host_launched_directly(remote, agent_id) VALUES (?1, ?2)",
-            )?((remote, agent_id))
+            )?((remote.0, agent_id.0.to_string()))
         })
         .await
     }
 
-    async fn forget_launched_directly(&self, remote: String, agent_id: String) -> Result<()> {
+    async fn forget_launched_directly(&self, remote: RemoteKey, agent_id: AgentId) -> Result<()> {
         self.write(move |connection| {
             connection.exec_bound::<(String, String)>(
                 "DELETE FROM host_launched_directly WHERE remote = ?1 AND agent_id = ?2",
-            )?((remote, agent_id))
+            )?((remote.0, agent_id.0.to_string()))
         })
         .await
     }

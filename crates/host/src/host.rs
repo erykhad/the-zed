@@ -42,7 +42,7 @@ pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription}
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
 pub use claude_limits::CLAUDE_AGENT_ID;
 pub use held_prompts::{PROMPT_EXPIRY, PermissionWithdrawnNotification};
-pub use host_id::host_id_from_initialize_response;
+pub use host_id::{HostId, host_id_from_initialize_response};
 pub use lifecycle::{ExitReason, ExitRules, IDLE_TIMEOUT, UNATTENDED_TIMEOUT};
 pub use message_queue::{
     EDIT_QUEUED_MESSAGE_METHOD, EditQueuedMessageRequest, MESSAGE_QUEUE_METHOD,
@@ -122,14 +122,14 @@ struct HostInner {
 #[derive(Default)]
 struct HostState {
     next_client_id: u64,
-    next_agent_generation: u64,
+    next_agent_generation: AgentGeneration,
     next_thread_number: u64,
     /// Numbers held prompts and each time one is asked.
     next_prompt_id: u64,
     clients: HashMap<ClientId, AttachedClient>,
     /// Running agent processes, by generation. An agent can run in several
     /// processes at once, one per launch its Threads were created with.
-    agents: HashMap<u64, AgentSlot>,
+    agents: HashMap<AgentGeneration, AgentSlot>,
     /// How each agent was last initialized, so a client can Attach and the
     /// Host can relaunch the agent without another client's `initialize`.
     initialized_agents: HashMap<AgentId, InitializedAgent>,
@@ -138,7 +138,7 @@ struct HostState {
     /// and the id the Host gave them toward it, with the client and the
     /// client's own id. An elicitation scoped to one of them goes to that
     /// client, under the client's id.
-    forwarded_requests: HashMap<(u64, acp::RequestId), (ClientId, acp::RequestId)>,
+    forwarded_requests: HashMap<(AgentGeneration, acp::RequestId), (ClientId, acp::RequestId)>,
     message_queues: HashMap<ThreadKey, message_queue::MessageQueue>,
     /// The root Thread of every subagent session an agent announced.
     subagent_roots: HashMap<ThreadKey, ThreadKey>,
@@ -160,6 +160,10 @@ struct HostState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ClientId(u64);
+
+/// One launch of an agent process. Later launches have greater generations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct AgentGeneration(u64);
 
 struct AttachedClient {
     connection: v2::ConnectionTo<Client>,
@@ -242,7 +246,7 @@ impl AgentSlot {
 
 struct RunningAgent {
     agent_id: AgentId,
-    generation: u64,
+    generation: AgentGeneration,
     connection: v2::ConnectionTo<Agent>,
     initialize_response: Value,
     launch: LaunchDescription,
@@ -422,7 +426,7 @@ impl Host {
             }
         };
         let version = self.version();
-        let host_id = self.id().to_owned();
+        let host_id = self.id().clone();
         let startup = {
             let mut state = self.state();
             state.clients.insert(
@@ -502,7 +506,7 @@ impl Host {
                 Error::internal_error().data(format!("{agent_id} was never initialized"))
             })?;
         let generation = state.next_agent_generation;
-        state.next_agent_generation += 1;
+        state.next_agent_generation = AgentGeneration(generation.0 + 1);
         let startup = self
             .0
             .executor
@@ -585,7 +589,7 @@ impl Host {
     /// Forgets an agent process that stopped or failed to start. Its
     /// sessions are no longer live anywhere, and a Thread it was running
     /// shows as stopped.
-    fn forget_agent(&self, generation: u64) {
+    fn forget_agent(&self, generation: AgentGeneration) {
         let stopped = {
             let mut state = self.state();
             state.agents.remove(&generation);
@@ -1075,7 +1079,7 @@ impl Host {
     fn handle_agent_dispatch(
         &self,
         agent_id: &AgentId,
-        generation: u64,
+        generation: AgentGeneration,
         dispatch: v2::Dispatch,
     ) -> Handled<v2::Dispatch> {
         let handled = match dispatch {
@@ -1181,7 +1185,7 @@ impl Host {
     fn relay_agent_request(
         &self,
         agent_id: &AgentId,
-        generation: u64,
+        generation: AgentGeneration,
         mut request: UntypedMessage,
         responder: Responder,
     ) {
@@ -1327,7 +1331,7 @@ async fn start_agent(
     launcher: Arc<dyn AgentLauncher>,
     executor: BackgroundExecutor,
     agent_id: AgentId,
-    generation: u64,
+    generation: AgentGeneration,
     launch: Option<LaunchDescription>,
     initialize: acp::InitializeRequest,
 ) -> Result<Arc<RunningAgent>, Error> {
