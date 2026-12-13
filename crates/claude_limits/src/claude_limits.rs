@@ -63,24 +63,31 @@ pub fn usage_limit_message(error_message: &str) -> Option<&str> {
         .then_some(message)
 }
 
-/// When the usage limit that stopped a turn resets, if anything says so: the
-/// latest of the rate limit info that Claude Agent reported in the session's
-/// usage updates and the limits that the usage endpoint reports as used up.
+/// When the usage limit that stopped a turn resets, from the first source
+/// that says, in the order both Zed and the Host read them: the turn error's
+/// own rate limit info (`data.rateLimit`), then the rate limit info that
+/// Claude Agent reported in the session's usage updates, then the limits that
+/// the usage endpoint reports as used up.
 ///
 /// Claude Agent reports the time while a turn runs into the limit, but not
 /// when a turn starts at it. The usage endpoint fills that gap.
 pub fn usage_limit_resets_at(
-    rate_limit_info: Option<&serde_json::Value>,
+    turn_error_data: Option<&serde_json::Value>,
+    usage_update_rate_limit_info: Option<&serde_json::Value>,
     checked_usage: Option<&Usage>,
     now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
-    let reported = rate_limit_info.and_then(rejected_until);
-    let checked = checked_usage.and_then(|usage| usage.exhausted_until(now));
-    reported
-        .into_iter()
-        .chain(checked)
-        .filter(|resets_at| *resets_at > now)
-        .max()
+    let ahead = |resets_at: &DateTime<Utc>| *resets_at > now;
+    let reported = |rate_limit_info: Option<&serde_json::Value>| {
+        rate_limit_info.and_then(rejected_until).filter(ahead)
+    };
+    reported(turn_error_data.and_then(|data| data.get("rateLimit")))
+        .or_else(|| reported(usage_update_rate_limit_info))
+        .or_else(|| {
+            checked_usage
+                .and_then(|usage| usage.exhausted_until(now))
+                .filter(ahead)
+        })
 }
 
 /// When the limit that rate limit info rejected a request for resets.
@@ -533,31 +540,49 @@ mod tests {
     }
 
     #[test]
-    fn test_usage_limit_resets_at() {
+    fn test_usage_limit_resets_at_reads_the_first_source_that_says() {
         let before = timestamp("2026-12-05T18:00:00Z");
-        let info = recorded_rate_limit_info();
-        assert_eq!(
-            usage_limit_resets_at(Some(&info), None, before),
-            Some(timestamp(RECORDED_RESET))
-        );
-        assert_eq!(usage_limit_resets_at(None, None, before), None);
-        assert_eq!(
-            usage_limit_resets_at(Some(&info), None, timestamp("2026-12-05T21:00:00Z")),
-            None
-        );
-
+        let usage_update_info = recorded_rate_limit_info();
+        let turn_error_data = serde_json::json!({
+            "errorKind": "rate_limit",
+            "rateLimit": {"status": "rejected", "resetsAt": 1796544000},
+        });
         let checked: Usage = serde_json::from_str(
             r#"{"seven_day": {"utilization": 100.0, "resets_at": "2026-12-07T00:00:00Z"}}"#,
         )
         .expect("valid response");
+
         assert_eq!(
-            usage_limit_resets_at(None, Some(&checked), before),
-            Some(timestamp("2026-12-07T00:00:00Z"))
+            usage_limit_resets_at(
+                Some(&turn_error_data),
+                Some(&usage_update_info),
+                Some(&checked),
+                before
+            ),
+            Some(timestamp("2026-12-06T08:00:00Z")),
+            "the turn error's own rate limit info comes first"
         );
         assert_eq!(
-            usage_limit_resets_at(Some(&info), Some(&checked), before),
-            Some(timestamp("2026-12-07T00:00:00Z"))
+            usage_limit_resets_at(None, Some(&usage_update_info), Some(&checked), before),
+            Some(timestamp(RECORDED_RESET)),
+            "then the usage updates' rate limit info"
         );
+        assert_eq!(
+            usage_limit_resets_at(None, None, Some(&checked), before),
+            Some(timestamp("2026-12-07T00:00:00Z")),
+            "then the usage endpoint"
+        );
+        assert_eq!(
+            usage_limit_resets_at(
+                None,
+                Some(&usage_update_info),
+                Some(&checked),
+                timestamp("2026-12-05T21:00:00Z")
+            ),
+            Some(timestamp("2026-12-07T00:00:00Z")),
+            "a reset time that has passed says nothing"
+        );
+        assert_eq!(usage_limit_resets_at(None, None, None, before), None);
     }
 
     #[test]

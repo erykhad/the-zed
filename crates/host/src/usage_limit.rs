@@ -208,11 +208,12 @@ impl Host {
             return;
         }
         let now = utc_now(&self.0.executor);
-        let reported = |rate_limit_info: Option<&Value>| {
-            claude_limits::usage_limit_resets_at(rate_limit_info, None, now)
-        };
-        let resets_at = reported(error.data.as_ref().and_then(|data| data.get("rateLimit")))
-            .or_else(|| reported(thread.log.usage_meta(RATE_LIMIT_META_KEY)));
+        let resets_at = claude_limits::usage_limit_resets_at(
+            error.data.as_ref(),
+            thread.log.usage_meta(RATE_LIMIT_META_KEY),
+            None,
+            now,
+        );
         let task = self.0.executor.spawn(continue_after_reset(
             Arc::downgrade(&self.0),
             self.0.executor.clone(),

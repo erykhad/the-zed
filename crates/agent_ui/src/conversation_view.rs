@@ -113,8 +113,14 @@ pub(crate) enum ThreadError {
     Refusal,
     AuthenticationRequired(SharedString),
     MaxOutputTokens,
-    UsageLimit { message: SharedString },
-    Other { message: SharedString },
+    UsageLimit {
+        message: SharedString,
+        /// The turn error's data, which can say when the limit resets.
+        error_data: Option<serde_json::Value>,
+    },
+    Other {
+        message: SharedString,
+    },
 }
 
 impl From<anyhow::Error> for ThreadError {
@@ -136,7 +142,11 @@ impl From<&anyhow::Error> for ThreadError {
                     .into(),
             )
         } else if let Some(message) = claude_usage::usage_limit_message(error) {
-            Self::UsageLimit { message }
+            Self::UsageLimit {
+                message,
+                error_data: ProtocolErrorInfo::from_error(error)
+                    .and_then(|info| info.data.cloned()),
+            }
         } else {
             Self::Other {
                 message: format!("{:#}", error).into(),
@@ -16559,6 +16569,27 @@ pub(crate) mod tests {
         Entity<AcpThread>,
         &mut VisualTestContext,
     ) {
+        run_into_usage_limit_with_error_data(
+            connection,
+            rejected_until,
+            json!({"errorKind": "rate_limit"}),
+            cx,
+        )
+        .await
+    }
+
+    /// `rejected_until` comes in a usage update before the turn fails with
+    /// an error carrying `error_data`.
+    async fn run_into_usage_limit_with_error_data(
+        connection: StubAgentConnection,
+        rejected_until: Option<chrono::DateTime<chrono::Utc>>,
+        error_data: serde_json::Value,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ThreadView>,
+        Entity<AcpThread>,
+        &mut VisualTestContext,
+    ) {
         let limited = connection.defer_next_prompt_response();
         let (conversation, cx) =
             setup_conversation_view(StubAgentServer::new(connection), cx).await;
@@ -16593,7 +16624,7 @@ pub(crate) mod tests {
                     -32603,
                     format!("Internal error: {USAGE_LIMIT_MESSAGE}"),
                 )
-                .data(json!({"errorKind": "rate_limit"}))
+                .data(error_data)
             )))
             .expect("limited turn");
         cx.run_until_parked();
@@ -16618,7 +16649,7 @@ pub(crate) mod tests {
         view.read_with(cx, |view, _| {
             assert!(matches!(
                 &view.thread_error,
-                Some(ThreadError::UsageLimit { message }) if message.as_ref() == USAGE_LIMIT_MESSAGE
+                Some(ThreadError::UsageLimit { message, .. }) if message.as_ref() == USAGE_LIMIT_MESSAGE
             ));
             assert!(view.is_waiting_for_usage_limit());
         });
@@ -16635,6 +16666,30 @@ pub(crate) mod tests {
             assert!(view.thread_error.is_none());
             assert!(!view.is_waiting_for_usage_limit());
         });
+    }
+
+    #[gpui::test]
+    async fn test_claude_thread_continues_at_the_reset_time_its_turn_error_reports(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let connection =
+            StubAgentConnection::new().with_agent_id(agent_servers::CLAUDE_AGENT_ID.into());
+        // The Host reads the turn error's rate limit info first too.
+        let resets_at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+        let later = resets_at + chrono::TimeDelta::hours(3);
+        let error_data = json!({
+            "errorKind": "rate_limit",
+            "rateLimit": {"status": "rejected", "resetsAt": resets_at.timestamp()},
+        });
+        let (view, thread, cx) =
+            run_into_usage_limit_with_error_data(connection, Some(later), error_data, cx).await;
+        assert!(view.read_with(cx, |view, _| view.is_waiting_for_usage_limit()));
+
+        cx.executor()
+            .advance_clock(Duration::from_secs(60 * 60 + 2 * 60));
+        cx.run_until_parked();
+        assert!(has_continuation_prompt(&thread, cx));
     }
 
     #[gpui::test]

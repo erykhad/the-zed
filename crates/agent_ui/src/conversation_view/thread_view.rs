@@ -2105,14 +2105,20 @@ impl ThreadView {
     ) {
         let error = error.into();
         self.usage_limit_continuation = match error {
-            ThreadError::UsageLimit { .. } => self.continue_after_usage_limit(cx),
+            ThreadError::UsageLimit { ref error_data, .. } => {
+                self.continue_after_usage_limit(error_data.clone(), cx)
+            }
             _ => None,
         };
         self.thread_error = Some(error);
         cx.notify();
     }
 
-    fn continue_after_usage_limit(&self, cx: &mut Context<Self>) -> Option<UsageLimitContinuation> {
+    fn continue_after_usage_limit(
+        &self,
+        error_data: Option<serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) -> Option<UsageLimitContinuation> {
         // A Host continues its own Threads, so Zed doing it too would send the agent
         // two continue messages.
         if !AgentSettings::get_global(cx).continue_after_usage_limit
@@ -2123,8 +2129,12 @@ impl ThreadView {
             return None;
         }
 
-        let known_resets_at =
-            claude_usage::usage_limit_resets_at(self.thread.read(cx), Utc::now(), cx);
+        let known_resets_at = claude_usage::usage_limit_resets_at(
+            self.thread.read(cx),
+            error_data.as_ref(),
+            Utc::now(),
+            cx,
+        );
         let window_handle = self.window_handle;
         let task = cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
@@ -2146,6 +2156,7 @@ impl ThreadView {
                         let Ok(resets_at) = this.read_with(cx, |this, cx| {
                             claude_usage::usage_limit_resets_at(
                                 this.thread.read(cx),
+                                error_data.as_ref(),
                                 Utc::now(),
                                 cx,
                             )
@@ -9761,7 +9772,7 @@ impl ThreadView {
                 self.render_any_thread_error(message.clone(), window, cx)
             }
             ThreadError::Refusal => self.render_refusal_error(cx),
-            ThreadError::UsageLimit { message } => {
+            ThreadError::UsageLimit { message, .. } => {
                 self.render_usage_limit_error(message.clone(), cx)
             }
             ThreadError::AuthenticationRequired(error) => {

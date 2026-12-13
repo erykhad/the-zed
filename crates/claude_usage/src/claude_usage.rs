@@ -52,12 +52,15 @@ pub fn usage_limit_message(error: &anyhow::Error) -> Option<SharedString> {
     claude_limits::usage_limit_message(&message).map(|message| message.to_string().into())
 }
 
-/// When the usage limit that stopped `thread` resets, if Zed knows.
+/// When the usage limit that stopped `thread` with an error carrying
+/// `turn_error_data` resets, if Zed knows. Read in the same order as the
+/// Host does.
 ///
 /// The usage check in the status bar fills in for Claude Agent when it's
 /// turned on.
 pub fn usage_limit_resets_at(
     thread: &AcpThread,
+    turn_error_data: Option<&serde_json::Value>,
     now: DateTime<Utc>,
     cx: &App,
 ) -> Option<DateTime<Utc>> {
@@ -67,7 +70,7 @@ pub fn usage_limit_resets_at(
     let checked = cx
         .try_global::<GlobalClaudeUsageStore>()
         .and_then(|store| store.0.read(cx).usage.as_ref());
-    claude_limits::usage_limit_resets_at(reported, checked, now)
+    claude_limits::usage_limit_resets_at(turn_error_data, reported, checked, now)
 }
 
 /// The adapter reports no account ID, so accounts are told apart by email and
