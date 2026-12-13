@@ -12,15 +12,17 @@ use futures::{
 use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
 use gpui_tokio::Tokio;
 use host::{
-    AgentLauncher, AgentProcess, CLAUDE_AGENT_ID, ClaudeUsageEndpoint, ExitRules, Host, HostNotice,
-    HostVersion, LaunchDescription,
+    AgentLauncher, AgentProcess, ClaudeUsageEndpoint, ExitRules, Host, HostNotice, HostVersion,
+    LaunchDescription,
 };
-use http_client::{HttpClient, read_no_proxy_from_env};
+use http_client::HttpClient;
 use net::async_net::{UnixListener, UnixStream};
 use node_runtime::NodeRuntime;
 use project::{
     AgentRegistryStore, AgentServerStore, ExternalAgentSource, ProjectEnvironment,
-    agent_server_store::{AgentInstallationLease, AgentServerCommand, ResolvedAgentServerCommand},
+    agent_server_store::{
+        AgentInstallationLease, AgentServerCommand, ResolvedAgentServerCommand, agent_launch_env,
+    },
     worktree_store::{WorktreeIdCounter, WorktreeStore},
 };
 use release_channel::{AppCommitSha, AppVersion, RELEASE_CHANNEL};
@@ -41,9 +43,6 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-
-/// `agent_servers` sets this id; `remote_server` doesn't depend on it.
-const GEMINI_ID: &str = "gemini";
 
 const HOST_START_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -813,7 +812,9 @@ fn resolve_agent_command(
 ) -> Task<Result<ResolvedAgentServerCommand>> {
     let agent_id = project::AgentId::new(agent_id.as_str().to_owned());
     store.update(cx, |store, cx| {
-        let extra_env = launch_env(&agent_id, store.agent_source(&agent_id), no_browser, cx);
+        let is_registry_agent =
+            store.agent_source(&agent_id) == Some(ExternalAgentSource::Registry);
+        let extra_env = agent_launch_env(&agent_id, is_registry_agent, no_browser, cx);
         match store.get_external_agent(&agent_id) {
             Some(agent) => agent.get_command(Vec::new(), extra_env, &mut cx.to_async()),
             None => Task::ready(Err(anyhow!(
@@ -821,46 +822,6 @@ fn resolve_agent_command(
             ))),
         }
     })
-}
-
-/// What Zed adds to an agent's environment when it launches the agent itself.
-fn launch_env(
-    agent_id: &project::AgentId,
-    source: Option<ExternalAgentSource>,
-    no_browser: bool,
-    cx: &App,
-) -> HashMap<String, String> {
-    let mut env = HashMap::default();
-    let proxy_url = ProxySettings::get_global(cx).proxy_url();
-    if let Some(proxy_url) = &proxy_url {
-        let variable = if proxy_url.scheme() == "https" {
-            "HTTPS_PROXY"
-        } else {
-            "HTTP_PROXY"
-        };
-        env.insert(variable.to_owned(), proxy_url.to_string());
-    }
-    if let Some(no_proxy) = read_no_proxy_from_env() {
-        env.insert("NO_PROXY".to_owned(), no_proxy);
-    } else if proxy_url.is_some() {
-        env.insert("NO_PROXY".to_owned(), "localhost,127.0.0.1".to_owned());
-    }
-    if no_browser {
-        env.insert("NO_BROWSER".to_owned(), "1".to_owned());
-    }
-    if source == Some(ExternalAgentSource::Registry) {
-        match agent_id.as_ref() {
-            // Keeps a stray key in the environment from switching Claude to API billing.
-            CLAUDE_AGENT_ID => {
-                env.insert("ANTHROPIC_API_KEY".to_owned(), String::new());
-            }
-            GEMINI_ID => {
-                env.insert("SURFACE".to_owned(), "zed".to_owned());
-            }
-            _ => {}
-        }
-    }
-    env
 }
 
 fn launch_description(

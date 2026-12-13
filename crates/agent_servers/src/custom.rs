@@ -1,4 +1,4 @@
-use crate::{AgentServer, AgentServerDelegate, load_proxy_env};
+use crate::{AgentServer, AgentServerDelegate};
 use acp_thread::AgentConnection;
 use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::{Context as _, Result};
@@ -13,9 +13,8 @@ use settings::{AgentConfigOptionValue, SettingsStore, update_settings_file};
 use std::{rc::Rc, sync::Arc};
 use ui::IconName;
 
-pub const GEMINI_ID: &str = "gemini";
 pub use host::CLAUDE_AGENT_ID;
-pub const CODEX_ID: &str = "codex-acp";
+pub use project::agent_server_store::{CODEX_ID, GEMINI_ID};
 pub const CURSOR_ID: &str = "cursor";
 
 /// A generic agent server implementation for custom user-defined agents
@@ -226,29 +225,12 @@ impl AgentServer for CustomAgentServer {
             }
         }
 
-        let mut extra_env = load_proxy_env(cx);
-        if delegate.store.read(cx).no_browser() {
-            extra_env.insert("NO_BROWSER".to_owned(), "1".to_owned());
-        }
-        if is_registry_agent {
-            match agent_id.as_ref() {
-                CLAUDE_AGENT_ID => {
-                    extra_env.insert("ANTHROPIC_API_KEY".into(), "".into());
-                }
-                CODEX_ID => {
-                    if let Ok(api_key) = std::env::var("CODEX_API_KEY") {
-                        extra_env.insert("CODEX_API_KEY".into(), api_key);
-                    }
-                    if let Ok(api_key) = std::env::var("OPEN_AI_API_KEY") {
-                        extra_env.insert("OPEN_AI_API_KEY".into(), api_key);
-                    }
-                }
-                GEMINI_ID => {
-                    extra_env.insert("SURFACE".to_owned(), "zed".to_owned());
-                }
-                _ => {}
-            }
-        }
+        let extra_env = project::agent_server_store::agent_launch_env(
+            &agent_id,
+            is_registry_agent,
+            delegate.store.read(cx).no_browser(),
+            cx,
+        );
         let store = delegate.store.downgrade();
         let host_target = crate::acp::host_target(&project, cx);
         cx.spawn(async move |cx| {

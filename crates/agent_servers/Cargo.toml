@@ -42,7 +42,6 @@ futures.workspace = true
 gpui.workspace = true
 gpui_tokio = { workspace = true, optional = true }
 host.workspace = true
-http_client.workspace = true
 indoc = { workspace = true, optional = true }
 log.workspace = true
 project.workspace = true

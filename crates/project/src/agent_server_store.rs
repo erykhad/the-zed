@@ -11,7 +11,7 @@ use fs::{FileLock, FileLockKind, Fs, RemoveOptions, RenameOptions};
 use futures::StreamExt;
 use github_releases::AssetKind;
 use gpui::{
-    AppContext as _, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, Task,
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, Task,
     TaskExt,
 };
 use http_client::HttpClient;
@@ -24,7 +24,8 @@ use schemars::JsonSchema;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use settings::{
-    AgentConfigOptionValue, MergeFromTrait as _, RegisterSetting, SettingsFile, SettingsStore,
+    AgentConfigOptionValue, MergeFromTrait as _, RegisterSetting, Settings as _, SettingsFile,
+    SettingsStore,
 };
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -2021,6 +2022,71 @@ impl settings::Settings for AllAgentServersSettings {
     }
 }
 
+pub const GEMINI_ID: &str = "gemini";
+pub const CODEX_ID: &str = "codex-acp";
+
+/// What Zed adds to an agent's environment when it launches the agent,
+/// whether the Zed app launches it or a remote's Host does.
+pub fn agent_launch_env(
+    agent_id: &AgentId,
+    is_registry_agent: bool,
+    no_browser: bool,
+    cx: &App,
+) -> HashMap<String, String> {
+    let mut env = HashMap::default();
+    let proxy_url = client::ProxySettings::get_global(cx).proxy_url();
+    if let Some(proxy_url) = &proxy_url {
+        let variable = if proxy_url.scheme() == "https" {
+            "HTTPS_PROXY"
+        } else {
+            "HTTP_PROXY"
+        };
+        env.insert(variable.to_owned(), proxy_url.to_string());
+    }
+    if let Some(no_proxy) = http_client::read_no_proxy_from_env() {
+        env.insert("NO_PROXY".to_owned(), no_proxy);
+    } else if proxy_url.is_some() {
+        // We sometimes need local MCP servers that we don't want to proxy
+        env.insert("NO_PROXY".to_owned(), "localhost,127.0.0.1".to_owned());
+    }
+    if no_browser {
+        env.insert("NO_BROWSER".to_owned(), "1".to_owned());
+    }
+    if is_registry_agent {
+        env.extend(registry_agent_env(agent_id.as_ref(), |name| {
+            std::env::var(name).ok()
+        }));
+    }
+    env
+}
+
+/// What a registry agent gets on top, reading Zed's own environment through
+/// `read_env`.
+fn registry_agent_env(
+    agent_id: &str,
+    read_env: impl Fn(&str) -> Option<String>,
+) -> HashMap<String, String> {
+    let mut env = HashMap::default();
+    match agent_id {
+        // Keeps a stray key in the environment from switching Claude to API billing.
+        claude_limits::CLAUDE_AGENT_ID => {
+            env.insert("ANTHROPIC_API_KEY".to_owned(), String::new());
+        }
+        CODEX_ID => {
+            for variable in ["CODEX_API_KEY", "OPEN_AI_API_KEY"] {
+                if let Some(api_key) = read_env(variable) {
+                    env.insert(variable.to_owned(), api_key);
+                }
+            }
+        }
+        GEMINI_ID => {
+            env.insert("SURFACE".to_owned(), "zed".to_owned());
+        }
+        _ => {}
+    }
+    env
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2032,7 +2098,6 @@ mod tests {
     #[cfg(feature = "test-support")]
     use http_client::{AsyncBody, FakeHttpClient, Response};
     use node_runtime::NodeRuntime;
-    use settings::Settings as _;
 
     #[cfg(feature = "test-support")]
     const TEST_ARCHIVE_URL: &str = "https://example.test/agent";
@@ -2115,6 +2180,40 @@ mod tests {
             args: Vec::new(),
             env: HashMap::default(),
         })
+    }
+
+    #[test]
+    fn registry_agents_get_their_own_variables() {
+        let read_env = |name: &str| (name == "CODEX_API_KEY").then(|| "codex-key".to_owned());
+        assert_eq!(
+            registry_agent_env(claude_limits::CLAUDE_AGENT_ID, read_env),
+            HashMap::from_iter([("ANTHROPIC_API_KEY".to_owned(), String::new())])
+        );
+        assert_eq!(
+            registry_agent_env(CODEX_ID, read_env),
+            HashMap::from_iter([("CODEX_API_KEY".to_owned(), "codex-key".to_owned())]),
+            "Codex gets the API keys set in Zed's environment"
+        );
+        assert_eq!(
+            registry_agent_env(GEMINI_ID, read_env),
+            HashMap::from_iter([("SURFACE".to_owned(), "zed".to_owned())])
+        );
+        assert_eq!(registry_agent_env("other", read_env), HashMap::default());
+    }
+
+    #[gpui::test]
+    fn launch_env_adds_registry_variables_only_for_registry_agents(cx: &mut TestAppContext) {
+        init_test_settings(cx);
+        cx.update(|cx| {
+            let claude = AgentId::new(claude_limits::CLAUDE_AGENT_ID);
+            let env = agent_launch_env(&claude, true, true, cx);
+            assert_eq!(env.get("ANTHROPIC_API_KEY").map(String::as_str), Some(""));
+            assert_eq!(env.get("NO_BROWSER").map(String::as_str), Some("1"));
+
+            let env = agent_launch_env(&claude, false, false, cx);
+            assert_eq!(env.get("ANTHROPIC_API_KEY"), None);
+            assert_eq!(env.get("NO_BROWSER"), None);
+        });
     }
 
     fn init_test_settings(cx: &mut TestAppContext) {
