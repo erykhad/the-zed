@@ -966,10 +966,7 @@ impl PullRequestStore {
             lookup.checked_links.remove(&key);
         }
         thread_folder.link = Some(Link { key, source });
-        self.db_writes
-            .unbounded_send(DatabaseWrite::SaveFolder(thread_id, thread_folder.clone()))
-            .log_err();
-        let sent = self.send_link_to_host(thread_id, folder, cx);
+        let sent = self.save_linked_folder(thread_id, folder, cx);
         self.sync_lookups(cx);
         cx.notify();
         sent
@@ -1641,12 +1638,9 @@ impl PullRequestStore {
                 key: pull_request.key.clone(),
                 source: LinkSource::CreatedInZed,
             });
-            self.db_writes
-                .unbounded_send(DatabaseWrite::SaveFolder(thread_id, folder.clone()))
-                .log_err();
             linked.push((thread_id, folder.path.clone()));
         }
-        self.send_links_to_host(linked, cx);
+        self.save_linked_folders(linked, cx);
         if let Some(lookup) = self.branch_lookups.get_mut(&key) {
             lookup
                 .links
@@ -2360,7 +2354,7 @@ impl PullRequestStore {
         let linked = self.link_open_pull_requests(cx);
         if !linked.is_empty() {
             changed = true;
-            self.send_links_to_host(linked, cx);
+            self.save_linked_folders(linked, cx);
         }
         self.reschedule_timers(cx);
         if changed {
@@ -2409,9 +2403,6 @@ impl PullRequestStore {
                 key: pull_request.key.clone(),
                 source: LinkSource::Discovered,
             });
-            self.db_writes
-                .unbounded_send(DatabaseWrite::SaveFolder(thread_id, folder.clone()))
-                .log_err();
             linked.push((thread_id, folder.path.clone()));
             if let Some(lookup) = self.branch_lookups.get_mut(&key) {
                 lookup.checked_links.insert(pull_request.key.clone());
@@ -3003,7 +2994,6 @@ impl PullRequestStore {
                 .filter(|pull_request| pull_request.state.is_open())
                 .cloned();
             let mut links = HashMap::<PullRequestKey, PullRequest>::default();
-            let mut writes = Vec::new();
             let mut relinked = Vec::new();
             for (thread_id, index) in folders_on_branch {
                 let Some(folder) = this
@@ -3054,7 +3044,6 @@ impl PullRequestStore {
                     changed = true;
                 }
                 if changed {
-                    writes.push(DatabaseWrite::SaveFolder(thread_id, folder.clone()));
                     relinked.push((thread_id, folder.path.clone()));
                 }
             }
@@ -3073,7 +3062,7 @@ impl PullRequestStore {
             lookup.target = target;
             lookup.checked_links.extend(links.keys().cloned());
             let mut changed =
-                lookup.status != status || lookup.links != links || !writes.is_empty();
+                lookup.status != status || lookup.links != links || !relinked.is_empty();
             // A view's copy should never be older than the branch's.
             for pull_request in status.pull_request().into_iter().chain(links.values()) {
                 if let Some(link_lookup) = this.link_lookups.get_mut(&pull_request.key)
@@ -3085,10 +3074,7 @@ impl PullRequestStore {
             }
             lookup.status = status;
             lookup.links = links;
-            for write in writes {
-                this.db_writes.unbounded_send(write).log_err();
-            }
-            this.send_links_to_host(relinked, cx);
+            this.save_linked_folders(relinked, cx);
             let interval = this.timer_interval(&key, cx);
             this.start_branch_timer(key, interval, cx);
             if changed {

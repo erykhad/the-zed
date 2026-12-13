@@ -298,13 +298,33 @@ impl PullRequestStore {
         Some(state.update(cx, |state, cx| state.link_pull_request(request, cx)))
     }
 
-    pub(super) fn send_links_to_host(
+    /// Saves a Thread folder whose link changed, and sends the link to the
+    /// Thread's Host for a Thread that runs in one. Every link change goes
+    /// through here, so none forgets the Host.
+    pub(super) fn save_linked_folder(
+        &mut self,
+        thread_id: ThreadId,
+        folder: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<()>>> {
+        let saved = self
+            .threads
+            .get(&thread_id)
+            .and_then(|thread| thread.folder(folder))
+            .cloned()?;
+        self.db_writes
+            .unbounded_send(DatabaseWrite::SaveFolder(thread_id, saved))
+            .log_err();
+        self.send_link_to_host(thread_id, folder, cx)
+    }
+
+    pub(super) fn save_linked_folders(
         &mut self,
         changes: Vec<(ThreadId, PathBuf)>,
         cx: &mut Context<Self>,
     ) {
         for (thread_id, folder) in changes {
-            if let Some(task) = self.send_link_to_host(thread_id, &folder, cx) {
+            if let Some(task) = self.save_linked_folder(thread_id, &folder, cx) {
                 task.detach_and_log_err(cx);
             }
         }
