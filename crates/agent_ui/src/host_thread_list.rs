@@ -22,6 +22,7 @@ use agent_servers::{HostThreadListEvent, ListedThread};
 use agent_settings::AgentSettings;
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
+use claude_limits::CONTINUE_DELAY_AFTER_RESET;
 use collections::{HashMap, HashSet};
 use db::{
     sqlez::{domain::Domain, statement::Statement, thread_safe_connection::ThreadSafeConnection},
@@ -68,16 +69,43 @@ impl Global for GlobalHostThreadList {}
 pub struct HostThreadStatus {
     pub status: ThreadStatus,
     /// While waiting for the usage reset, when the limit resets, if known.
-    pub resets_at: Option<String>,
+    pub resets_at: Option<DateTime<Utc>>,
+    /// While waiting for the usage reset: the Host couldn't find out when the
+    /// limit resets, so it won't continue the Thread.
+    pub reset_time_unknown: bool,
     /// Zed isn't connected to the Host, so this is the status it last heard.
     pub last_known: bool,
+}
+
+impl HostThreadStatus {
+    /// What a usage-limit wait shows: when the Host continues the Thread, or
+    /// that it won't because the reset time is unknown.
+    pub fn usage_limit_label(&self) -> Option<String> {
+        if self.status != ThreadStatus::WaitingForUsageReset {
+            return None;
+        }
+        Some(if self.reset_time_unknown {
+            "Usage limit, reset time unknown".to_string()
+        } else if let Some(resets_at) = self.resets_at {
+            format!(
+                "Waiting for usage reset, continues {}",
+                crate::conversation_view::format_continuation_time(
+                    resets_at + CONTINUE_DELAY_AFTER_RESET
+                )
+            )
+        } else {
+            "Waiting for usage reset".to_string()
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct SavedStatus {
     status: ThreadStatus,
     #[serde(default)]
-    resets_at: Option<String>,
+    resets_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    reset_time_unknown: bool,
 }
 
 /// How Zed is connected to a remote's Host, as the sidebar's Host header
@@ -205,7 +233,8 @@ impl HostThreadList {
         let saved = self.listed.get(&thread.thread_id)?;
         Some(HostThreadStatus {
             status: saved.status,
-            resets_at: saved.resets_at.clone(),
+            resets_at: saved.resets_at,
+            reset_time_unknown: saved.reset_time_unknown,
             last_known: self.connected_list(thread).is_none(),
         })
     }
@@ -832,7 +861,8 @@ impl HostThreadList {
 
         let status = SavedStatus {
             status: thread.meta.zed.status,
-            resets_at: thread.meta.zed.resets_at.clone(),
+            resets_at: thread.meta.zed.resets_at,
+            reset_time_unknown: thread.meta.zed.reset_time_unknown,
         };
         let previous = self.listed.insert(thread_id, status.clone());
         if previous.as_ref() != Some(&status) {

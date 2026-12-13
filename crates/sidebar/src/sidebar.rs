@@ -6346,7 +6346,7 @@ impl Sidebar {
         } else {
             let time = format_history_entry_timestamp(Self::thread_display_time(&thread.metadata));
             match &host_status {
-                Some(host_status) => host_status_label(host_status, thread.is_live, time.into()),
+                Some(host_status) => host_status_label(host_status, time.into()),
                 None if not_on_host => format!("Not on the Host · {time}").into(),
                 None => time.into(),
             }
@@ -8183,17 +8183,12 @@ fn agent_thread_status(host_status: &HostThreadStatus) -> AgentThreadStatus {
 }
 
 /// The time a Host Thread row shows, with what its status icon can't say:
-/// a usage-reset wait, a needed sign-in, and that the status is only the
-/// last one Zed heard while the remote is unreachable.
-fn host_status_label(
-    host_status: &HostThreadStatus,
-    is_live: bool,
-    time: SharedString,
-) -> SharedString {
+/// a usage-reset wait and when it ends, a needed sign-in, and that the
+/// status is only the last one Zed heard while the remote is unreachable.
+fn host_status_label(host_status: &HostThreadStatus, time: SharedString) -> SharedString {
     let status = match host_status.status {
-        _ if is_live => None,
-        HostStatus::WaitingForUsageReset => Some("Waiting for usage reset"),
-        HostStatus::NeedsSignIn => Some("Needs sign-in"),
+        HostStatus::WaitingForUsageReset => host_status.usage_limit_label(),
+        HostStatus::NeedsSignIn => Some("Needs sign-in".to_string()),
         HostStatus::Running
         | HostStatus::WaitingForYou
         | HostStatus::Stopped
@@ -8201,6 +8196,7 @@ fn host_status_label(
     };
     let last_known = host_status.last_known.then_some("Last known");
     status
+        .as_deref()
         .into_iter()
         .chain(last_known)
         .chain((!time.is_empty()).then_some(time.as_ref()))

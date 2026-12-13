@@ -80,7 +80,7 @@ pub struct ListedThreadDetails {
     pub agent: String,
     pub status: ThreadStatus,
     #[serde(default)]
-    pub resets_at: Option<String>,
+    pub resets_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     pub reset_time_unknown: bool,
     /// The id the creating Zed app gave the Thread, if it sent one.

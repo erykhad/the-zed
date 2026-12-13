@@ -18393,3 +18393,30 @@ async fn test_archive_saves_every_folder_of_a_multi_folder_thread(cx: &mut TestA
     // Restoring isn't covered: the fake git keeps archive checkpoints per
     // repository instance, so a worktree opened again can't restore them.
 }
+
+#[test]
+fn a_host_thread_row_says_when_a_usage_limit_wait_ends_or_that_it_wont() {
+    let waiting = |resets_at, reset_time_unknown| HostThreadStatus {
+        status: HostStatus::WaitingForUsageReset,
+        resets_at,
+        reset_time_unknown,
+        last_known: false,
+    };
+    assert_eq!(
+        host_status_label(&waiting(None, false), "5m".into()).as_ref(),
+        "Waiting for usage reset · 5m"
+    );
+    let resets_at = DateTime::parse_from_rfc3339("2030-01-01T12:00:00Z")
+        .expect("time")
+        .with_timezone(&chrono::Utc);
+    let label = host_status_label(&waiting(Some(resets_at), false), "5m".into());
+    assert!(
+        label.starts_with("Waiting for usage reset, continues ") && label.ends_with(" · 5m"),
+        "{label}"
+    );
+    assert_eq!(
+        host_status_label(&waiting(None, true), "5m".into()).as_ref(),
+        "Usage limit, reset time unknown · 5m",
+        "a wait that won't continue doesn't say it's waiting"
+    );
+}

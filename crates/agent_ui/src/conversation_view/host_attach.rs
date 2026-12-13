@@ -2,14 +2,17 @@
 //! Attaches to them through an ACP v2 connection, and closing a view or
 //! quitting only Detaches.
 
-use super::{AuthState, ConversationView, ServerState, StateChange, ThreadView};
+use super::{
+    AuthState, ConversationView, ServerState, StateChange, ThreadView, UsageLimitContinuationPhase,
+};
 use crate::agent_connection_store::AgentConnectionEntry;
 use crate::thread_metadata_store::ThreadId;
-use acp_thread::{AgentConnection, AgentThreadEntry};
+use acp_thread::{AcpThread, AgentConnection, AgentThreadEntry};
 use agent_client_protocol::v2::schema as acp;
 use agent_servers::{
     AcpV2Connection, HostConnectionEvent, HostConnectionState, HostNotice, ReplayPage, ThreadStatus,
 };
+use claude_limits::CONTINUE_DELAY_AFTER_RESET;
 use gpui::{
     App, AppContext as _, Context, Entity, Global, ListOffset, SharedString, Subscription,
     TaskExt as _, Window, px,
@@ -45,6 +48,42 @@ pub(super) fn send_zed_thread_id(
     if let Some(host) = host_connection(connection) {
         host.set_zed_thread_id(resume_session_id, thread_id.to_key_string());
     }
+}
+
+/// How the Host continues one of its Threads after a usage limit, while it
+/// waits for the limit to reset.
+pub(super) fn usage_limit_phase(
+    thread: &Entity<AcpThread>,
+    cx: &App,
+) -> Option<UsageLimitContinuationPhase> {
+    let thread = thread.read(cx);
+    let connection = host_connection(thread.connection())?;
+    let status = connection
+        .host()?
+        .read(cx)
+        .thread(thread.session_id())?
+        .status
+        .as_ref()?;
+    if status.status != ThreadStatus::WaitingForUsageReset {
+        return None;
+    }
+    Some(if status.reset_time_unknown {
+        UsageLimitContinuationPhase::ResetTimeUnknown
+    } else if let Some(resets_at) = status.resets_at {
+        UsageLimitContinuationPhase::Scheduled {
+            resume_at: resets_at + CONTINUE_DELAY_AFTER_RESET,
+        }
+    } else {
+        UsageLimitContinuationPhase::FindingResetTime
+    })
+}
+
+/// Stop is what cancels a Host's pending continue.
+pub(super) fn stop_usage_limit_wait(thread: &Entity<AcpThread>, cx: &mut App) {
+    let thread = thread.read(cx);
+    let connection = thread.connection().clone();
+    let session_id = thread.session_id().clone();
+    connection.cancel(&session_id, cx).log_err();
 }
 
 /// The turns the Thread's last replay from the Host covered.
@@ -286,6 +325,10 @@ impl ConversationView {
                     if this.root_session_id.as_ref() == Some(session_id) =>
                 {
                     this.show_host_sign_in(host, cx);
+                    // The Thread's usage-limit message shows the Host's wait.
+                    if let Some(view) = this.root_thread_view() {
+                        view.update(cx, |_, cx| cx.notify());
+                    }
                 }
                 HostConnectionEvent::ThreadStatusChanged(_)
                 | HostConnectionEvent::MessageQueueChanged(_)

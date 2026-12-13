@@ -52,9 +52,9 @@ To choose your billing method, open a Claude Agent thread, run `/login`, and aut
 
 ### Usage Limits {#claude-usage-limits}
 
-When a claude.ai usage limit stops a Claude Agent thread, Zed continues the thread on its own once the limit resets, as Claude Code does in a terminal. About a minute and a half after the reset, it sends the message Claude Code sends: "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete." For a local thread, Zed has to stay open until then. In a remote project the remote's Host continues the thread, so Zed can be closed; the thread shows "Waiting for usage reset" in the sidebar until then.
+When a claude.ai usage limit stops a Claude Agent thread, Zed continues the thread on its own once the limit resets, as Claude Code does in a terminal. About a minute and a half after the reset, it sends the message Claude Code sends: "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete." For a local thread, Zed has to stay open until then. In a remote project the remote's Host continues the thread, so Zed can be closed; until then the thread's row in the sidebar shows "Waiting for usage reset" and when it continues. If the Host can't find out when the limit resets, the row shows "reset time unknown" and the thread won't continue on its own.
 
-The thread shows when it will continue. Click **Don't Continue**, dismiss the message, or send a message of your own to stop it. If the limit stops the thread again right away, Zed gives up after two tries until you send a message yourself.
+The thread shows when it will continue. Click **Don't Continue**, dismiss the message, or send a message of your own to stop it. For a remote thread, **Don't Continue** and dismissing the message stop the thread in the Host, which also pauses its queued messages. If the limit stops the thread again right away, Zed gives up after two tries until you send a message yourself.
 
 Claude Agent reports the reset time when a turn runs into the limit. When a turn starts at the limit, Zed takes the reset time from the [Claude Code usage](../reference/all-settings.md#status-bar) shown in the status bar, so turning that off means such a thread won't continue on its own.
 

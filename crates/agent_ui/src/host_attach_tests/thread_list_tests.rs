@@ -167,6 +167,7 @@ async fn test_sidebar_lists_host_threads_with_statuses_without_a_replay(cx: &mut
         Some(HostThreadStatus {
             status: ThreadStatus::Running,
             resets_at: None,
+            reset_time_unknown: false,
             last_known: false,
         })
     );
@@ -235,6 +236,7 @@ async fn test_unreachable_host_threads_show_as_last_known_and_cannot_change(
         Some(HostThreadStatus {
             status: ThreadStatus::Running,
             resets_at: None,
+            reset_time_unknown: false,
             last_known: true,
         })
     );
@@ -573,6 +575,7 @@ async fn test_a_session_list_that_fails_partway_leaves_the_cache_unchanged(
         Some(HostThreadStatus {
             status: ThreadStatus::Running,
             resets_at: None,
+            reset_time_unknown: false,
             last_known: true,
         })
     );

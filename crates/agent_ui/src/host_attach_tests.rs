@@ -11,7 +11,7 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v2::{self, Responder, schema as acp},
 };
-use agent_servers::{CustomAgentServer, HostConnector, ReplayPage};
+use agent_servers::{CustomAgentServer, HostConnector, ReplayPage, ThreadStatus};
 use anyhow::anyhow;
 use fs::FakeFs;
 use futures::{channel::oneshot, future::BoxFuture};
@@ -608,6 +608,99 @@ async fn test_zed_never_continues_a_host_thread_after_a_usage_limit(cx: &mut Tes
         .advance_clock(std::time::Duration::from_secs(6 * 60 * 60));
     window_cx.run_until_parked();
     assert_eq!(agent.requests_so_far(), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn test_a_host_thread_shows_when_it_continues_after_a_usage_limit_and_can_be_stopped(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let host = TestHost::install(cx);
+    let agent = FakeAgent::launch(&host.launcher, cx).await;
+    let project = test_project(cx).await;
+    let mut window_cx = open_window(&project, cx);
+    let panel = add_agent_panel(&workspace_of(&mut window_cx), &mut window_cx);
+    start_running_thread_with(
+        agent_servers::CLAUDE_AGENT_ID,
+        &panel,
+        &agent,
+        &mut window_cx,
+    )
+    .await;
+
+    let mut limit = acp::Error::new(-32003, "You've hit your limit · resets 3pm (Europe/Warsaw)");
+    limit.data = Some(json!({
+        "errorKind": "rate_limit",
+        "rateLimit": {"status": "rejected", "resetsAt": 4102444800u64},
+    }));
+    agent.send_update(idle(acp::StopReason::Error(
+        acp::ErrorStopReason::new().error(limit),
+    )));
+    window_cx.run_until_parked();
+    let view = panel.read_with(&window_cx, |panel, cx| {
+        panel.active_thread_view(cx).unwrap()
+    });
+    let status = view.read_with(&window_cx, |view, cx| view.usage_limit_status(cx));
+    assert!(
+        status
+            .as_deref()
+            .is_some_and(|status| status.starts_with("This thread continues on its own")),
+        "{status:?}"
+    );
+    assert!(view.read_with(&window_cx, |view, cx| view.can_stop_usage_limit_wait(cx)));
+
+    view.update(&mut window_cx, |view, cx| {
+        view.dont_continue_after_usage_limit(cx)
+    });
+    window_cx.run_until_parked();
+    let host_state = conversation(&panel, &mut window_cx)
+        .read_with(&window_cx, |view, _| view.host_connection_state())
+        .expect("Host connection");
+    assert_eq!(
+        host_state.read_with(&window_cx, |host, _| host.status(&SESSION_ID.into())),
+        Some(ThreadStatus::Stopped),
+        "Don't Continue reaches the Host as Stop"
+    );
+    assert_eq!(
+        view.read_with(&window_cx, |view, cx| view.usage_limit_status(cx)),
+        None
+    );
+}
+
+#[gpui::test]
+async fn test_a_host_thread_says_when_it_wont_continue_after_a_usage_limit(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let host = TestHost::install(cx);
+    let agent = FakeAgent::launch(&host.launcher, cx).await;
+    let project = test_project(cx).await;
+    let mut window_cx = open_window(&project, cx);
+    let panel = add_agent_panel(&workspace_of(&mut window_cx), &mut window_cx);
+    start_running_thread_with(
+        agent_servers::CLAUDE_AGENT_ID,
+        &panel,
+        &agent,
+        &mut window_cx,
+    )
+    .await;
+
+    let mut limit = acp::Error::internal_error();
+    limit.message = "Internal error: You've hit your limit · resets 3pm (Europe/Warsaw)".into();
+    agent.send_update(idle(acp::StopReason::Error(
+        acp::ErrorStopReason::new().error(limit),
+    )));
+    window_cx.run_until_parked();
+    let view = panel.read_with(&window_cx, |panel, cx| {
+        panel.active_thread_view(cx).unwrap()
+    });
+    // Neither the error nor a usage endpoint gives this Host the reset time.
+    assert_eq!(
+        view.read_with(&window_cx, |view, cx| view.usage_limit_status(cx))
+            .as_deref(),
+        Some("The reset time is unknown, so this thread won't continue on its own.")
+    );
+    assert!(!view.read_with(&window_cx, |view, cx| view.can_stop_usage_limit_wait(cx)));
 }
 
 #[gpui::test]
