@@ -4,7 +4,7 @@
 //! Dropping the connection only Detaches: the Threads keep running.
 
 use super::{ForegroundWork, enqueue_notification, session_thread};
-use acp_thread::{AcpThread, RemoteQueueChange};
+use acp_thread::{AcpThread, RemoteQueueChange, RemoteQueueId};
 use agent_client_protocol::{Client, DynConnectTo, UntypedMessage, v2::schema as acp};
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
@@ -277,11 +277,11 @@ impl HostConnectionState {
             ),
             RemoteQueueChange::Edit { id, content } => self.request(
                 EDIT_QUEUED_MESSAGE_METHOD,
-                &serde_json::json!({ "sessionId": session_id, "id": id, "content": content }),
+                &serde_json::json!({ "sessionId": session_id, "id": id.0, "content": content }),
             ),
             RemoteQueueChange::Remove { id } => self.request(
                 REMOVE_QUEUED_MESSAGE_METHOD,
-                &serde_json::json!({ "sessionId": session_id, "id": id }),
+                &serde_json::json!({ "sessionId": session_id, "id": id.0 }),
             ),
         };
         cx.foreground_executor()
@@ -502,7 +502,7 @@ pub(crate) fn mirror_message_queue(
                 queue
                     .messages
                     .into_iter()
-                    .map(|message| (message.id, message.content)),
+                    .map(|message| (RemoteQueueId(message.id), message.content)),
                 queue.paused,
             ),
             None => message_queue.keep_remotely(),

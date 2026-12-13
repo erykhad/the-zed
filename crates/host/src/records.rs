@@ -5,7 +5,11 @@
 
 use crate::{
     AgentId, Host, InitializedAgent, LaunchDescription, LiveSession, RunningAgent, Thread,
-    ThreadKey, host_id::new_host_id, respond, thread_log::ThreadLog, zed_meta,
+    ThreadKey,
+    host_id::{HostId, new_host_id},
+    respond,
+    thread_log::ThreadLog,
+    zed_meta,
 };
 use agent_client_protocol::{
     Error, ErrorCode, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, UntypedMessage,
@@ -238,7 +242,7 @@ struct PendingRecordChange {
 pub(crate) struct Records {
     pub(crate) database: Option<ThreadSafeConnection>,
     /// The Host's id, kept with its records.
-    pub(crate) host_id: String,
+    pub(crate) host_id: HostId,
 }
 
 impl Records {
@@ -293,12 +297,12 @@ impl Records {
         );
         let host_id = database.select_row::<String>("SELECT id FROM host_identity LIMIT 1")?()?;
         let host_id = match host_id {
-            Some(host_id) => host_id,
+            Some(host_id) => HostId::new(host_id),
             None => {
                 let host_id = new_host_id();
                 database
                     .write({
-                        let host_id = host_id.clone();
+                        let host_id = host_id.as_str().to_owned();
                         move |connection| {
                             connection
                                 .exec_bound::<String>("INSERT INTO host_identity(id) VALUES (?)")?(

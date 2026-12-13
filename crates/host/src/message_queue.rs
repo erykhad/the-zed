@@ -13,7 +13,8 @@
 //! client signs in, resumes the queue or sends another message.
 
 use crate::{
-    AgentId, ClientId, Host, HostState, HostThreadStatus, RunningAgent, ThreadKey, parse,
+    AgentGeneration, AgentId, ClientId, Host, HostState, HostThreadStatus, RunningAgent, ThreadKey,
+    parse,
     records::{Records, Saved},
     respond, session_id,
 };
@@ -280,7 +281,9 @@ impl HostState {
 
     /// Agent processes the Host has sent a queued message that they haven't
     /// answered yet.
-    pub(crate) fn agents_sending_queued_messages(&self) -> impl Iterator<Item = u64> + '_ {
+    pub(crate) fn agents_sending_queued_messages(
+        &self,
+    ) -> impl Iterator<Item = AgentGeneration> + '_ {
         self.message_queues
             .iter()
             .filter(|(_, queue)| queue.in_flight.is_some())

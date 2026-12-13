@@ -170,12 +170,12 @@ async fn remote_project(
 fn thread_list_host_id(
     remote: &RemoteConnectionOptions,
     cx: &mut VisualTestContext,
-) -> Option<String> {
+) -> Option<agent_ui::host_thread_list::HostId> {
     cx.update(|_, cx| {
         agent_ui::host_thread_list::HostThreadList::global(cx)?
             .read(cx)
             .host_id(remote)
-            .map(str::to_owned)
+            .cloned()
     })
 }
 

@@ -13,6 +13,10 @@ use crate::{AcpThread, AcpThreadEvent, ForegroundActivity};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QueueEntryId(usize);
 
+/// A queued message's id in the queue the agent's side keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RemoteQueueId(pub u64);
+
 impl QueueEntryId {
     /// Identifies the entry within its Thread's queue, for screens outside Zed that show it.
     pub fn to_u64(self) -> u64 {
@@ -55,7 +59,7 @@ pub struct MessageQueue {
 
 #[derive(Default)]
 struct RemoteQueue {
-    ids: HashMap<QueueEntryId, u64>,
+    ids: HashMap<QueueEntryId, RemoteQueueId>,
     changes: Vec<RemoteQueueChange>,
 }
 
@@ -69,11 +73,11 @@ pub enum RemoteQueueChange {
         content: Vec<acp_v2::ContentBlock>,
     },
     Edit {
-        id: u64,
+        id: RemoteQueueId,
         content: Vec<acp_v2::ContentBlock>,
     },
     Remove {
-        id: u64,
+        id: RemoteQueueId,
     },
 }
 
@@ -346,7 +350,7 @@ impl MessageQueue {
     /// added here that it hasn't taken yet stay at the end.
     pub fn mirror_remote(
         &mut self,
-        messages: impl IntoIterator<Item = (u64, Vec<acp_v2::ContentBlock>)>,
+        messages: impl IntoIterator<Item = (RemoteQueueId, Vec<acp_v2::ContentBlock>)>,
         paused: bool,
     ) {
         self.keep_remotely();
