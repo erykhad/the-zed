@@ -1,4 +1,5 @@
 mod archive_offer;
+mod host_threads;
 mod merge_actions;
 mod watch;
 
@@ -27,6 +28,7 @@ use crate::pull_request::{
 use crate::send_to_agent::{DiscussionItem, discussion_message};
 use crate::{GitHubDependencies, GitHubSettings};
 use acp_thread::{AcpThread, AcpThreadEvent};
+use agent_servers::HostConnectionState;
 use agent_ui::ThreadId;
 use agent_ui::thread_metadata_store::{ThreadMetadata, ThreadMetadataStore};
 use anyhow::{Context as _, Result, anyhow};
@@ -127,6 +129,10 @@ pub struct PullRequestStore {
     watch_wakes: HashMap<ThreadId, u32>,
     /// Root Threads loaded anywhere, for Watch messages.
     acp_threads: Vec<WeakEntity<AcpThread>>,
+    /// Threads that run in a Host, whose folders and Watches come from the
+    /// Host's record.
+    host_threads: HashMap<ThreadId, host_threads::HostThreadLink>,
+    host_connections: Vec<WeakEntity<HostConnectionState>>,
     _db_writer: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -422,6 +428,19 @@ impl PullRequestStore {
             }
         })
         .detach();
+        cx.observe_new::<HostConnectionState>({
+            let store = store.downgrade();
+            move |_, _, cx| {
+                let state = cx.entity();
+                let store = store.clone();
+                cx.defer(move |cx| {
+                    store
+                        .update(cx, |store, cx| store.track_host_connection(state, cx))
+                        .log_err();
+                });
+            }
+        })
+        .detach();
         cx.on_window_closed({
             let store = store.downgrade();
             move |cx, window_id| {
@@ -544,6 +563,8 @@ impl PullRequestStore {
             watches: HashMap::default(),
             watch_wakes: HashMap::default(),
             acp_threads: Vec::new(),
+            host_threads: HashMap::default(),
+            host_connections: Vec::new(),
             _db_writer: db_writer,
             _subscriptions: subscriptions,
         }
@@ -921,23 +942,34 @@ impl PullRequestStore {
         source: LinkSource,
         cx: &mut Context<Self>,
     ) {
-        let Some(thread_folder) = self
+        if let Some(sent) = self.set_link(thread_id, folder, key, source, cx) {
+            sent.detach_and_log_err(cx);
+        }
+    }
+
+    /// Links the pull request, and gives the task sending the link to the
+    /// Thread's Host, for a Thread that runs in one.
+    fn set_link(
+        &mut self,
+        thread_id: ThreadId,
+        folder: &Path,
+        key: PullRequestKey,
+        source: LinkSource,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<()>>> {
+        let thread_folder = self
             .threads
             .get_mut(&thread_id)
-            .and_then(|thread| thread.folder_mut(folder))
-        else {
-            return;
-        };
+            .and_then(|thread| thread.folder_mut(folder))?;
         // Read it again even if a refresh read it before, when it was linked differently.
         for lookup in self.branch_lookups.values_mut() {
             lookup.checked_links.remove(&key);
         }
         thread_folder.link = Some(Link { key, source });
-        self.db_writes
-            .unbounded_send(DatabaseWrite::SaveFolder(thread_id, thread_folder.clone()))
-            .log_err();
+        let sent = self.save_linked_folder(thread_id, folder, cx);
         self.sync_lookups(cx);
         cx.notify();
+        sent
     }
 
     /// Links a pull request the user chose to a Thread folder, after reading
@@ -950,6 +982,9 @@ impl PullRequestStore {
         key: PullRequestKey,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        if let Err(error) = self.ensure_host_reachable(thread_id, cx) {
+            return Task::ready(Err(error));
+        }
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
             let host = key.repository.host.clone();
@@ -966,10 +1001,8 @@ impl PullRequestStore {
                     key.number
                 );
             };
-            this.update(cx, |this, cx| {
-                let Some(thread) = this.threads.get_mut(&thread_id) else {
-                    return;
-                };
+            let sent_to_host = this.update(cx, |this, cx| {
+                let thread = this.threads.get_mut(&thread_id)?;
                 if let Some(thread_folder) = thread.folder_mut(&folder)
                     && thread_folder.unlinked.contains(&key)
                 {
@@ -982,9 +1015,10 @@ impl PullRequestStore {
                         ))
                         .log_err();
                 }
-                this.link_pull_request(thread_id, &folder, key.clone(), LinkSource::SetByHand, cx);
+                let sent_to_host =
+                    this.set_link(thread_id, &folder, key.clone(), LinkSource::SetByHand, cx);
                 let Some(thread) = this.threads.get(&thread_id) else {
-                    return;
+                    return sent_to_host;
                 };
                 let folder_lookup = thread
                     .folder(&folder)
@@ -1004,7 +1038,12 @@ impl PullRequestStore {
                     Some(FolderLookup::None) | None => {}
                 }
                 cx.notify();
-            })
+                sent_to_host
+            })?;
+            if let Some(sent_to_host) = sent_to_host {
+                sent_to_host.await?;
+            }
+            Ok(())
         })
     }
 
@@ -1044,6 +1083,7 @@ impl PullRequestStore {
                 ))
                 .log_err();
         }
+        self.send_unlink_to_host(thread_id, folder, key, cx);
         if self
             .watch_status(key)
             .is_some_and(|watch| watch.thread_id == thread_id)
@@ -1585,6 +1625,7 @@ impl PullRequestStore {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
+        let mut linked = Vec::new();
         for (thread_id, index) in folders_on_branch {
             let Some(folder) = self
                 .threads
@@ -1597,10 +1638,9 @@ impl PullRequestStore {
                 key: pull_request.key.clone(),
                 source: LinkSource::CreatedInZed,
             });
-            self.db_writes
-                .unbounded_send(DatabaseWrite::SaveFolder(thread_id, folder.clone()))
-                .log_err();
+            linked.push((thread_id, folder.path.clone()));
         }
+        self.save_linked_folders(linked, cx);
         if let Some(lookup) = self.branch_lookups.get_mut(&key) {
             lookup
                 .links
@@ -2311,8 +2351,10 @@ impl PullRequestStore {
             }
         }
 
-        if self.link_open_pull_requests(cx) {
+        let linked = self.link_open_pull_requests(cx);
+        if !linked.is_empty() {
             changed = true;
+            self.save_linked_folders(linked, cx);
         }
         self.reschedule_timers(cx);
         if changed {
@@ -2322,7 +2364,8 @@ impl PullRequestStore {
 
     /// Links the open pull request a search already found to the Thread
     /// folders on its branch that have no link, such as a new Thread's.
-    fn link_open_pull_requests(&mut self, cx: &App) -> bool {
+    /// Gives the folders it linked.
+    fn link_open_pull_requests(&mut self, cx: &App) -> Vec<(ThreadId, PathBuf)> {
         let mut new_links = Vec::new();
         for (thread_id, thread) in &self.threads {
             if thread.metadata.archived {
@@ -2347,7 +2390,7 @@ impl PullRequestStore {
             }
         }
 
-        let linked_any = !new_links.is_empty();
+        let mut linked = Vec::new();
         for (thread_id, index, key, pull_request) in new_links {
             let Some(folder) = self
                 .threads
@@ -2360,15 +2403,13 @@ impl PullRequestStore {
                 key: pull_request.key.clone(),
                 source: LinkSource::Discovered,
             });
-            self.db_writes
-                .unbounded_send(DatabaseWrite::SaveFolder(thread_id, folder.clone()))
-                .log_err();
+            linked.push((thread_id, folder.path.clone()));
             if let Some(lookup) = self.branch_lookups.get_mut(&key) {
                 lookup.checked_links.insert(pull_request.key.clone());
                 lookup.links.insert(pull_request.key.clone(), pull_request);
             }
         }
-        linked_any
+        linked
     }
 
     /// Where a Thread folder's pull request comes from: the lookup of its
@@ -2529,9 +2570,37 @@ impl PullRequestStore {
             .collect::<Vec<_>>();
 
         let mut sent_messages = Vec::new();
+        let mut linked_host_threads = Vec::new();
         for metadata in changed_entries {
             changed = true;
             let thread_id = metadata.thread_id;
+            // A Host reads its Threads' Thread Branches itself.
+            if let Some((_, newly_linked)) = self.link_host_thread(&metadata, cx) {
+                if newly_linked {
+                    linked_host_threads.push(thread_id);
+                }
+                self.seen_thread_ids.insert(thread_id);
+                match self.threads.get_mut(&thread_id) {
+                    Some(thread) => {
+                        if metadata.interacted_at.is_some()
+                            && metadata.interacted_at != thread.metadata.interacted_at
+                        {
+                            sent_messages.push(thread_id);
+                        }
+                        thread.metadata = metadata;
+                    }
+                    None => {
+                        self.threads.insert(
+                            thread_id,
+                            TrackedThread {
+                                metadata,
+                                folders: Vec::new(),
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
             let folder_paths = metadata
                 .folder_paths()
                 .ordered_paths()
@@ -2663,6 +2732,9 @@ impl PullRequestStore {
         }
         for thread_id in sent_messages {
             self.developer_sent_message(thread_id);
+        }
+        for thread_id in linked_host_threads {
+            self.host_thread_linked(thread_id, cx);
         }
         if changed {
             self.sync_lookups(cx);
@@ -2922,7 +2994,7 @@ impl PullRequestStore {
                 .filter(|pull_request| pull_request.state.is_open())
                 .cloned();
             let mut links = HashMap::<PullRequestKey, PullRequest>::default();
-            let mut writes = Vec::new();
+            let mut relinked = Vec::new();
             for (thread_id, index) in folders_on_branch {
                 let Some(folder) = this
                     .threads
@@ -2972,7 +3044,7 @@ impl PullRequestStore {
                     changed = true;
                 }
                 if changed {
-                    writes.push(DatabaseWrite::SaveFolder(thread_id, folder.clone()));
+                    relinked.push((thread_id, folder.path.clone()));
                 }
             }
 
@@ -2990,7 +3062,7 @@ impl PullRequestStore {
             lookup.target = target;
             lookup.checked_links.extend(links.keys().cloned());
             let mut changed =
-                lookup.status != status || lookup.links != links || !writes.is_empty();
+                lookup.status != status || lookup.links != links || !relinked.is_empty();
             // A view's copy should never be older than the branch's.
             for pull_request in status.pull_request().into_iter().chain(links.values()) {
                 if let Some(link_lookup) = this.link_lookups.get_mut(&pull_request.key)
@@ -3002,9 +3074,7 @@ impl PullRequestStore {
             }
             lookup.status = status;
             lookup.links = links;
-            for write in writes {
-                this.db_writes.unbounded_send(write).log_err();
-            }
+            this.save_linked_folders(relinked, cx);
             let interval = this.timer_interval(&key, cx);
             this.start_branch_timer(key, interval, cx);
             if changed {

@@ -69,6 +69,19 @@ pub trait AgentConnection {
         AgentDescriptionFormat::PlainText
     }
 
+    /// Sends a change made in Zed to a Thread's queue that the agent's side keeps, see
+    /// [`crate::MessageQueue::keep_remotely`].
+    fn change_message_queue(
+        &self,
+        _session_id: &acp_v2::SessionId,
+        _change: crate::RemoteQueueChange,
+        _cx: &mut App,
+    ) -> Task<Result<()>> {
+        Task::ready(Err(anyhow::anyhow!(
+            "This agent doesn't keep message queues"
+        )))
+    }
+
     /// Initiate shutdown of connection-owned resources when their shared UI owner ends.
     /// This is independent of session close and may leave retained models alive.
     /// It does not wait for process exit or a complete protocol drain.

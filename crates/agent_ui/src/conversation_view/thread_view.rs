@@ -19,7 +19,11 @@ use crate::message_editor::SharedSessionCapabilities;
 use crate::ui::TerminalToolHeader;
 
 use agent_servers::CLAUDE_AGENT_ID;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
+use claude_limits::{
+    CONTINUE_AFTER_USAGE_LIMIT_PROMPT, CONTINUE_DELAY_AFTER_RESET, MAX_AUTOMATIC_CONTINUES,
+    RESET_TIME_LOOKUP_TIMEOUT, USAGE_LIMIT_CHECK_INTERVAL,
+};
 use gpui::AnyView;
 use gpui::List;
 use gpui::Stateful;
@@ -51,32 +55,29 @@ pub(super) fn subagent_label(thread: &AcpThread) -> SharedString {
         .unwrap_or_else(|| "Subagent".into())
 }
 
-/// Like Claude Code, give up rather than keep continuing a thread that a limit
-/// keeps stopping.
-const MAX_AUTOMATIC_CONTINUES: usize = 2;
-/// Claude Code also waits a little past the reset before it continues.
-const CONTINUE_DELAY_AFTER_RESET: TimeDelta = TimeDelta::seconds(90);
-/// The usage check in the status bar needs up to a minute to report a limit
-/// that Claude Agent didn't give a reset time for.
-const RESET_TIME_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3 * 60);
-const USAGE_LIMIT_CHECK_INTERVAL: Duration = Duration::from_secs(30);
-
 struct UsageLimitContinuation {
     phase: UsageLimitContinuationPhase,
     _task: Task<()>,
 }
 
-enum UsageLimitContinuationPhase {
+#[derive(Clone, Copy)]
+pub(super) enum UsageLimitContinuationPhase {
     FindingResetTime,
     Scheduled { resume_at: DateTime<Utc> },
     ResetTimeUnknown,
+}
+
+impl UsageLimitContinuationPhase {
+    fn will_continue(&self) -> bool {
+        !matches!(self, Self::ResetTimeUnknown)
+    }
 }
 
 /// Most agents echo an accepted prompt almost immediately, so the in-flight status row
 /// only appears for submissions that stay unsettled long enough to be worth reporting.
 pub(crate) const UNSETTLED_SUBMISSION_REVEAL_DELAY: Duration = Duration::from_secs(1);
 
-fn format_continuation_time(resume_at: DateTime<Utc>) -> String {
+pub(crate) fn format_continuation_time(resume_at: DateTime<Utc>) -> String {
     let now = time::OffsetDateTime::now_utc();
     let resume_at = time::OffsetDateTime::from_unix_timestamp(resume_at.timestamp()).unwrap_or(now);
     time_format::format_localized_timestamp(
@@ -2104,23 +2105,36 @@ impl ThreadView {
     ) {
         let error = error.into();
         self.usage_limit_continuation = match error {
-            ThreadError::UsageLimit { .. } => self.continue_after_usage_limit(cx),
+            ThreadError::UsageLimit { ref error_data, .. } => {
+                self.continue_after_usage_limit(error_data.clone(), cx)
+            }
             _ => None,
         };
         self.thread_error = Some(error);
         cx.notify();
     }
 
-    fn continue_after_usage_limit(&self, cx: &mut Context<Self>) -> Option<UsageLimitContinuation> {
+    fn continue_after_usage_limit(
+        &self,
+        error_data: Option<serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) -> Option<UsageLimitContinuation> {
+        // A Host continues its own Threads, so Zed doing it too would send the agent
+        // two continue messages.
         if !AgentSettings::get_global(cx).continue_after_usage_limit
             || self.thread.read(cx).connection().agent_id().as_ref() != CLAUDE_AGENT_ID
+            || crate::host_attach::is_host_connection(self.thread.read(cx).connection())
             || self.automatic_continues >= MAX_AUTOMATIC_CONTINUES
         {
             return None;
         }
 
-        let known_resets_at =
-            claude_usage::usage_limit_resets_at(self.thread.read(cx), Utc::now(), cx);
+        let known_resets_at = claude_usage::usage_limit_resets_at(
+            self.thread.read(cx),
+            error_data.as_ref(),
+            Utc::now(),
+            cx,
+        );
         let window_handle = self.window_handle;
         let task = cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
@@ -2142,6 +2156,7 @@ impl ThreadView {
                         let Ok(resets_at) = this.read_with(cx, |this, cx| {
                             claude_usage::usage_limit_resets_at(
                                 this.thread.read(cx),
+                                error_data.as_ref(),
                                 Utc::now(),
                                 cx,
                             )
@@ -2195,17 +2210,53 @@ impl ThreadView {
         })
     }
 
-    pub(crate) fn is_waiting_for_usage_limit(&self) -> bool {
+    pub(crate) fn hit_usage_limit(&self) -> bool {
         matches!(self.thread_error, Some(ThreadError::UsageLimit { .. }))
+    }
+
+    pub(crate) fn is_waiting_for_usage_limit(&self) -> bool {
+        self.hit_usage_limit()
             && self
                 .usage_limit_continuation
                 .as_ref()
-                .is_some_and(|continuation| {
-                    !matches!(
-                        continuation.phase,
-                        UsageLimitContinuationPhase::ResetTimeUnknown
-                    )
-                })
+                .is_some_and(|continuation| continuation.phase.will_continue())
+    }
+
+    /// How the Thread continues after the usage limit: Zed's own wait, or the
+    /// one a Host keeps for its Thread.
+    fn usage_limit_phase(&self, cx: &App) -> Option<UsageLimitContinuationPhase> {
+        match &self.usage_limit_continuation {
+            Some(continuation) => Some(continuation.phase),
+            None => crate::host_attach::usage_limit_phase(&self.thread, cx),
+        }
+    }
+
+    pub(crate) fn usage_limit_status(&self, cx: &App) -> Option<String> {
+        self.usage_limit_phase(cx).map(|phase| match phase {
+            UsageLimitContinuationPhase::FindingResetTime => {
+                "Finding out when the limit resets, to continue this thread then.".to_string()
+            }
+            UsageLimitContinuationPhase::Scheduled { resume_at } => format!(
+                "This thread continues on its own after the limit resets ({}).",
+                format_continuation_time(resume_at)
+            ),
+            UsageLimitContinuationPhase::ResetTimeUnknown => {
+                "The reset time is unknown, so this thread won't continue on its own.".to_string()
+            }
+        })
+    }
+
+    pub(crate) fn can_stop_usage_limit_wait(&self, cx: &App) -> bool {
+        self.usage_limit_phase(cx)
+            .is_some_and(|phase| phase.will_continue())
+    }
+
+    /// Stops the wait, also a Host's, which hears it as Stop.
+    pub(crate) fn dont_continue_after_usage_limit(&mut self, cx: &mut Context<Self>) {
+        if self.usage_limit_continuation.take().is_none() && self.can_stop_usage_limit_wait(cx) {
+            crate::host_attach::stop_usage_limit_wait(&self.thread, cx);
+        }
+        cx.notify();
     }
 
     fn send_usage_limit_continuation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2222,7 +2273,7 @@ impl ThreadView {
         // Messages queued before the limit still go after the continued task.
         self.update_message_queue(cx, MessageQueue::resume);
         let prompt = vec![acp_v2::ContentBlock::Text(acp_v2::TextContent::new(
-            claude_usage::CONTINUE_AFTER_USAGE_LIMIT_PROMPT,
+            CONTINUE_AFTER_USAGE_LIMIT_PROMPT,
         ))];
         self.send_content(Task::ready(Ok(Some((prompt, Vec::new())))), window, cx);
     }
@@ -9721,7 +9772,7 @@ impl ThreadView {
                 self.render_any_thread_error(message.clone(), window, cx)
             }
             ThreadError::Refusal => self.render_refusal_error(cx),
-            ThreadError::UsageLimit { message } => {
+            ThreadError::UsageLimit { message, .. } => {
                 self.render_usage_limit_error(message.clone(), cx)
             }
             ThreadError::AuthenticationRequired(error) => {
@@ -9758,24 +9809,8 @@ impl ThreadView {
     }
 
     fn render_usage_limit_error(&self, message: SharedString, cx: &mut Context<Self>) -> Callout {
-        let status = self
-            .usage_limit_continuation
-            .as_ref()
-            .map(|continuation| match continuation.phase {
-                UsageLimitContinuationPhase::FindingResetTime => {
-                    "Finding out when the limit resets, to continue this thread then.".to_string()
-                }
-                UsageLimitContinuationPhase::Scheduled { resume_at } => format!(
-                    "This thread continues on its own after the limit resets ({}).",
-                    format_continuation_time(resume_at)
-                ),
-                UsageLimitContinuationPhase::ResetTimeUnknown => {
-                    "Zed couldn't find out when the limit resets, \
-                    so this thread won't continue on its own."
-                        .to_string()
-                }
-            });
-        let is_waiting = self.is_waiting_for_usage_limit();
+        let status = self.usage_limit_status(cx);
+        let is_waiting = self.can_stop_usage_limit_wait(cx);
 
         Callout::new()
             .severity(Severity::Warning)
@@ -9796,8 +9831,7 @@ impl ThreadView {
                             Button::new("cancel-usage-limit-continuation", "Don't Continue")
                                 .label_size(LabelSize::Small)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.usage_limit_continuation = None;
-                                    cx.notify();
+                                    this.dont_continue_after_usage_limit(cx);
                                 })),
                         )
                     })
@@ -9986,6 +10020,9 @@ impl ThreadView {
             .tooltip(Tooltip::text("Dismiss"))
             .on_click(cx.listener({
                 move |this, _, _, cx| {
+                    if this.hit_usage_limit() {
+                        this.dont_continue_after_usage_limit(cx);
+                    }
                     this.clear_thread_error(cx);
                 }
             }))

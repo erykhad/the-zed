@@ -16,5 +16,5 @@ Three rules protect the data that exists:
 
 ## Consequences
 
-- Compatibility with things outside the fork isn't backward compatibility, and stays: every extension API version and the old extension manifest format ([ADR 0009](./0009-support-every-zed-extension.md)), the deprecated theme color names that store themes use, ACP v1, older remote servers, aliases for external API names, the macOS 12 and 13 and Windows 10 code paths, and `SoftWrap::PreferLine`, which the VS Code settings import still writes.
+- Compatibility with things outside the fork isn't backward compatibility, and stays: every extension API version and the old extension manifest format ([ADR 0009](./0009-support-every-zed-extension.md)), the deprecated theme color names that store themes use, ACP v1, older remote servers, a **Host** of another version than the Zed app or **Paired Device** **Attached** to it ([ADR 0012](./0012-one-headless-host-per-computer.md)), aliases for external API names, the macOS 12 and 13 and Windows 10 code paths, and `SoftWrap::PreferLine`, which the VS Code settings import still writes.
 - Upstream Zed shouldn't be pointed at the same folders. It appends its own database migration steps, after which the fork's database may not open, and its settings migrations rename keys to names the fork doesn't know.

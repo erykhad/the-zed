@@ -23,6 +23,7 @@ debug-embed = ["dep:rust-embed", "util/debug-embed"]
 test-support = ["fs/test-support"]
 
 [dependencies]
+agent-client-protocol.workspace = true
 agent_skills.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
@@ -43,6 +44,7 @@ git_hosting_providers.workspace = true
 gpui = { workspace = true, features = ["profiler"] }
 gpui_platform.workspace = true
 gpui_tokio.workspace = true
+host.workspace = true
 http_client.workspace = true
 image.workspace = true
 json_schema_store.workspace = true
@@ -61,6 +63,7 @@ remote.workspace = true
 reqwest_client.workspace = true
 rpc.workspace = true
 rust-embed = { workspace = true, optional = true, features = ["debug-embed"] }
+scheduler.workspace = true
 semver.workspace = true
 serde_json.workspace = true
 settings.workspace = true
@@ -69,8 +72,10 @@ smol.workspace = true
 sysinfo.workspace = true
 task.workspace = true
 terminal.workspace = true
+url.workspace = true
 util.workspace = true
 watch.workspace = true
+which.workspace = true
 worktree.workspace = true
 thiserror.workspace = true
 rayon.workspace = true
@@ -81,6 +86,7 @@ libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 gpui = { workspace = true, features = ["windows-manifest"] }
+windows.workspace = true
 
 [dev-dependencies]
 agent_servers.workspace = true

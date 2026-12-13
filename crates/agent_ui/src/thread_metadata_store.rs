@@ -40,6 +40,10 @@ impl ThreadId {
     pub fn to_key_string(&self) -> String {
         self.0.hyphenated().to_string()
     }
+
+    pub fn from_key_string(key: &str) -> Option<Self> {
+        uuid::Uuid::parse_str(key).ok().map(Self)
+    }
 }
 
 impl Bind for ThreadId {
@@ -88,6 +92,28 @@ pub(crate) fn run_thread_metadata_migrations(connection: &db::sqlez::connection:
 
 pub fn init(cx: &mut App) {
     ThreadMetadataStore::init_global(cx);
+}
+
+struct HostChangeFailed;
+
+fn show_host_change_error(archived: bool, error: &anyhow::Error, cx: &mut App) {
+    let message: SharedString = if archived {
+        format!("Couldn't archive the Thread on its Host: {error:#}").into()
+    } else {
+        format!("Couldn't unarchive the Thread on its Host: {error:#}").into()
+    };
+    workspace::notifications::show_app_notification(
+        workspace::notifications::NotificationId::unique::<HostChangeFailed>(),
+        cx,
+        move |cx| {
+            cx.new(|cx| {
+                workspace::notifications::simple_message_notification::MessageNotification::new(
+                    message.clone(),
+                    cx,
+                )
+            })
+        },
+    );
 }
 
 pub(crate) type WorktreePathColumns = (
@@ -659,7 +685,17 @@ impl ThreadMetadataStore {
                         .as_ref()
                         .is_none_or(|id| id == &session_id)
             };
-            let connection = connection.await;
+            // A Thread listed from a remote's Host is renamed there, without
+            // connecting to its agent.
+            let listed_from_host = store.read_with(cx, |_, cx| {
+                crate::host_thread_list::HostThreadList::global(cx)
+                    .is_some_and(|list| list.read(cx).is_listed(thread_id))
+            })?;
+            let connection = if listed_from_host {
+                None
+            } else {
+                Some(connection.await)
+            };
             let request = store.update(cx, |store, cx| -> anyhow::Result<_> {
                 if !store
                     .entry(thread_id)
@@ -667,6 +703,18 @@ impl ThreadMetadataStore {
                 {
                     return Ok(None);
                 }
+                let Some(connection) = connection else {
+                    let rename = crate::host_thread_list::HostThreadList::global(cx)
+                        .zip(store.entry(thread_id))
+                        .and_then(|(list, metadata)| {
+                            list.read(cx).rename(metadata, Some(title.to_string()))
+                        })
+                        .ok_or_else(|| anyhow::anyhow!("The Thread is no longer on its Host"))??;
+                    let title = title.clone();
+                    return Ok(Some(
+                        cx.spawn(async move |_, _| rename.await.map(|()| title)),
+                    ));
+                };
                 let state = connection.map_err(|error| {
                     anyhow::anyhow!("Title saved in Zed. Could not connect to the agent: {error}")
                 })?;
@@ -851,6 +899,9 @@ impl ThreadMetadataStore {
         archive_job: Option<(Task<()>, async_channel::Sender<()>)>,
         cx: &mut Context<Self>,
     ) {
+        if !self.archive_on_host(thread_id, true, cx) {
+            return;
+        }
         self.update_archived(thread_id, true, cx);
 
         if let Some(job) = archive_job {
@@ -861,6 +912,9 @@ impl ThreadMetadataStore {
     }
 
     pub fn unarchive(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
+        if !self.archive_on_host(thread_id, false, cx) {
+            return;
+        }
         self.update_archived(thread_id, false, cx);
         // Dropping the Sender triggers cancellation in the background task.
         self.in_flight_archives.remove(&thread_id);
@@ -1108,6 +1162,48 @@ impl ThreadMetadataStore {
         cx.background_spawn(async move { db.get_all_archived_branch_names() })
     }
 
+    /// A Thread listed from a remote's Host is archived there, for every Zed
+    /// app. Returns `false` when the Host can't take the change, so the
+    /// Thread stays as it is in Zed too. A change the Host refuses later is
+    /// undone in Zed.
+    fn archive_on_host(&self, thread_id: ThreadId, archived: bool, cx: &mut Context<Self>) -> bool {
+        let Some(thread) = self
+            .entry(thread_id)
+            .filter(|thread| thread.archived != archived)
+        else {
+            return true;
+        };
+        let Some(list) = crate::host_thread_list::HostThreadList::global(cx) else {
+            return true;
+        };
+        match list.read(cx).set_archived(thread, archived) {
+            Some(Ok(request)) => {
+                cx.spawn(async move |this, cx| {
+                    let Err(error) = request.await else {
+                        return anyhow::Ok(());
+                    };
+                    this.update(cx, |this, cx| {
+                        if !archived {
+                            this.update_archived(thread_id, true, cx);
+                            return;
+                        }
+                        this.in_flight_archives.remove(&thread_id);
+                        this.update_archived(thread_id, false, cx);
+                    })?;
+                    cx.update(|cx| show_host_change_error(archived, &error, cx));
+                    Ok(())
+                })
+                .detach_and_log_err(cx);
+                true
+            }
+            Some(Err(error)) => {
+                show_host_change_error(archived, &error, cx);
+                false
+            }
+            None => true,
+        }
+    }
+
     fn update_archived(&mut self, thread_id: ThreadId, archived: bool, cx: &mut Context<Self>) {
         if let Some(thread) = self.threads.get(&thread_id) {
             self.save_internal(ThreadMetadata {
@@ -1247,6 +1343,32 @@ impl ThreadMetadataStore {
         ops.into_values().collect()
     }
 
+    /// A Thread's Host can list it before its view saves it. The view's id
+    /// wins, so the Thread keeps one row.
+    fn adopt_host_listed_row(
+        &mut self,
+        thread_id: ThreadId,
+        session_id: &acp::SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(listed_id) = self
+            .threads_by_session
+            .get(session_id)
+            .copied()
+            .filter(|listed_id| *listed_id != thread_id)
+        else {
+            return;
+        };
+        let Some(list) = crate::host_thread_list::HostThreadList::global(cx) else {
+            return;
+        };
+        if !list.read(cx).is_listed(listed_id) {
+            return;
+        }
+        self.delete(listed_id, cx);
+        list.update(cx, |list, cx| list.move_thread(listed_id, thread_id, cx));
+    }
+
     fn handle_conversation_event(
         &mut self,
         conversation_view: Entity<crate::ConversationView>,
@@ -1271,6 +1393,11 @@ impl ThreadMetadataStore {
     ) {
         let thread_ref = thread.read(cx);
         let is_draft = thread_ref.is_draft_thread();
+        if !is_draft && !self.threads.contains_key(&thread_id) {
+            let session_id = thread_ref.session_id().clone();
+            self.adopt_host_listed_row(thread_id, &session_id, cx);
+        }
+        let thread_ref = thread.read(cx);
         let existing_thread = self.entry(thread_id);
 
         // Draft session IDs may change on reload, so let's not save them until they're valid

@@ -1,4 +1,5 @@
 mod archive_offer;
+mod host_headers;
 mod link_pull_request_modal;
 mod pull_request_badge;
 mod thread_switcher;
@@ -7,6 +8,7 @@ use acp_thread::ThreadStatus;
 use action_log::DiffStats;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::{AgentSettings, THREADS_LIST_MAX_WIDTH, THREADS_LIST_MIN_WIDTH};
+use agent_ui::host_thread_list::{HostThreadList, HostThreadStatus, ListedThreadStatus};
 use agent_ui::terminal_thread_metadata_store::{
     TerminalThreadMetadata, TerminalThreadMetadataStore, terminal_title_prefix,
 };
@@ -78,6 +80,7 @@ use zed_actions::{CreateWorktree, NewWorktreeBranchTarget, OpenRecent};
 
 use zed_actions::agents_sidebar::{FocusSidebarFilter, ToggleThreadSwitcher};
 
+use crate::host_headers::HostHeader;
 use crate::thread_switcher::{
     ThreadSwitcher, ThreadSwitcherEntry, ThreadSwitcherEvent, ThreadSwitcherSelection,
     ThreadSwitcherTerminalEntry, ThreadSwitcherThreadEntry,
@@ -393,6 +396,8 @@ enum ListEntry {
     },
     Thread(Arc<ThreadEntry>),
     Terminal(TerminalEntry),
+    /// Heads the project groups of one Host, when there are several.
+    HostHeader(HostHeader),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -412,7 +417,7 @@ impl RenameTarget {
                 Self::Terminal(terminal.metadata.terminal_id),
                 terminal.metadata.editable_title(),
             )),
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::HostHeader(_) => None,
         }
     }
 }
@@ -438,7 +443,7 @@ impl ActivatableEntry {
                 metadata: terminal.metadata.clone(),
                 workspace: terminal.workspace.clone(),
             }),
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::HostHeader(_) => None,
         }
     }
 }
@@ -448,7 +453,9 @@ impl ListEntry {
     fn session_id(&self) -> Option<&acp::SessionId> {
         match self {
             ListEntry::Thread(thread_entry) => thread_entry.metadata.session_id.as_ref(),
-            ListEntry::Terminal(_) | ListEntry::ProjectHeader { .. } => None,
+            ListEntry::Terminal(_) | ListEntry::ProjectHeader { .. } | ListEntry::HostHeader(_) => {
+                None
+            }
         }
     }
 
@@ -470,6 +477,7 @@ impl ListEntry {
                 .workspaces_for_project_group(key, cx)
                 .cloned()
                 .collect(),
+            ListEntry::HostHeader(_) => Vec::new(),
         }
     }
 }
@@ -510,6 +518,7 @@ enum EntryShape {
     },
     Thread(ThreadId),
     Terminal(TerminalId),
+    HostHeader(SharedString),
 }
 
 impl SidebarContents {
@@ -965,6 +974,13 @@ impl Sidebar {
             this.schedule_update_entries(false, cx);
         })
         .detach();
+
+        if let Some(host_threads) = HostThreadList::global(cx) {
+            cx.observe(&host_threads, |this, _, cx| {
+                this.schedule_update_entries(false, cx);
+            })
+            .detach();
+        }
 
         cx.observe(
             &TerminalThreadMetadataStore::global(cx),
@@ -1517,7 +1533,8 @@ impl Sidebar {
             (icon, icon_from_external_svg)
         };
 
-        let groups = mw.project_groups(cx);
+        let mut groups = mw.project_groups(cx);
+        host_headers::sort_groups_by_host(&mut groups, cx);
         let mut live_notified_terminal_ids: HashSet<TerminalId> = HashSet::new();
         for workspace in &workspaces {
             if let Some(agent_panel) = workspace.read(cx).panel::<AgentPanel>(cx) {
@@ -1699,11 +1716,15 @@ impl Sidebar {
                         // pass below downgrades them to `Empty` if no draft
                         // label can be derived.
                         let draft = row.is_draft().then_some(DraftKind::WithContent);
+                        let status = HostThreadList::global(cx)
+                            .and_then(|list| list.read(cx).status(&row))
+                            .map(|host_status| agent_thread_status(&host_status))
+                            .unwrap_or_default();
                         Arc::new(ThreadEntry {
                             metadata: row,
                             icon,
                             icon_from_external_svg,
-                            status: AgentThreadStatus::default(),
+                            status,
                             workspace,
                             is_live: false,
                             is_background: false,
@@ -1879,13 +1900,25 @@ impl Sidebar {
                     }
                 }
 
+                // Threads listed from a Host count too when no view has them
+                // open: only they have a status without a view.
+                for thread in threads.iter().filter(|thread| !thread.is_live) {
+                    match thread.status {
+                        AgentThreadStatus::Running => has_running_threads = true,
+                        AgentThreadStatus::WaitingForConfirmation => waiting_thread_count += 1,
+                        _ => {}
+                    }
+                }
+
                 threads.sort_by(|a, b| {
                     let a_time = Self::thread_display_time(&a.metadata);
                     let b_time = Self::thread_display_time(&b.metadata);
                     b_time.cmp(&a_time)
                 });
             } else {
+                let mut live_sessions = HashSet::new();
                 for info in live_infos {
+                    live_sessions.insert(info.session_id.clone());
                     if info.status == AgentThreadStatus::Running {
                         has_running_threads = true;
                     }
@@ -1921,6 +1954,11 @@ impl Sidebar {
                 {
                     notified_threads.remove(thread_id);
                 }
+
+                let (listed_running, listed_waiting) =
+                    host_headers::listed_thread_counts(group_key, &live_sessions, cx);
+                has_running_threads |= listed_running;
+                waiting_thread_count += listed_waiting;
             }
 
             let has_visible_rows = !threads.is_empty() || !terminals.is_empty();
@@ -2082,6 +2120,8 @@ impl Sidebar {
             }
         }
 
+        host_headers::insert_host_headers(&mut entries, &mut project_header_indices, cx);
+
         notified_threads.retain(|id| current_thread_ids.contains(id));
 
         self.thread_last_accessed
@@ -2198,6 +2238,7 @@ impl Sidebar {
             },
             ListEntry::Thread(thread) => EntryShape::Thread(thread.metadata.thread_id),
             ListEntry::Terminal(terminal) => EntryShape::Terminal(terminal.metadata.terminal_id),
+            ListEntry::HostHeader(header) => EntryShape::HostHeader(header.label.clone()),
         })
     }
 
@@ -2305,8 +2346,15 @@ impl Sidebar {
         // is_selected means the keyboard selector is here.
         let is_selected = is_focused && self.selection == Some(ix);
 
-        let is_group_header_after_first =
-            ix > 0 && matches!(entry, ListEntry::ProjectHeader { .. });
+        let is_group_header_after_first = ix > 0
+            && match entry {
+                ListEntry::ProjectHeader { .. } => !matches!(
+                    self.contents.entries.get(ix - 1),
+                    Some(ListEntry::HostHeader(_))
+                ),
+                ListEntry::HostHeader(_) => true,
+                ListEntry::Thread(_) | ListEntry::Terminal(_) => false,
+            };
 
         let is_active = self
             .active_entry
@@ -2349,6 +2397,7 @@ impl Sidebar {
             ListEntry::Terminal(terminal) => {
                 self.render_terminal(ix, terminal, is_active, is_selected, cx)
             }
+            ListEntry::HostHeader(header) => self.render_host_header(ix, header, cx),
         };
 
         if is_group_header_after_first {
@@ -3561,6 +3610,14 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let RenameTarget::Thread(thread_id) = target
+            && ThreadMetadataStore::global(cx)
+                .read(cx)
+                .entry(thread_id)
+                .is_some_and(|metadata| !thread_can_change(metadata, cx))
+        {
+            return;
+        }
         if self.rename_target == Some(target) {
             self.rename_editor.update(cx, |editor, cx| {
                 editor.select_all(&editor::actions::SelectAll, window, cx);
@@ -3834,6 +3891,7 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.activate_terminal_entry(metadata, workspace, false, window, cx);
             }
+            ListEntry::HostHeader(_) => {}
         }
     }
 
@@ -4360,7 +4418,7 @@ impl Sidebar {
                     }
                 }
             }
-            None => {}
+            Some(ListEntry::HostHeader(_)) | None => {}
         }
     }
 
@@ -4381,7 +4439,7 @@ impl Sidebar {
                     Some(ListEntry::ProjectHeader { .. })
                 )
             }),
-            None => None,
+            Some(ListEntry::HostHeader(_)) | None => None,
         };
 
         if let Some(header_ix) = header_ix {
@@ -5306,6 +5364,12 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         let (metadata, thread_entry) = self.thread_to_archive(session_id, cx);
+        if metadata
+            .as_ref()
+            .is_some_and(|metadata| !thread_can_change(metadata, cx))
+        {
+            return;
+        }
 
         if let (
             Some(metadata),
@@ -5808,7 +5872,7 @@ impl Sidebar {
                 }
                 ListEntry::Thread(thread) => Sidebar::thread_display_time(&thread.metadata),
                 ListEntry::Terminal(terminal) => terminal.metadata.created_at,
-                ListEntry::ProjectHeader { .. } => unreachable!(),
+                ListEntry::ProjectHeader { .. } | ListEntry::HostHeader(_) => unreachable!(),
             }
         }
 
@@ -5928,6 +5992,7 @@ impl Sidebar {
                         timestamp,
                     }))
                 }
+                ListEntry::HostHeader(_) => None,
             })
             .collect();
 
@@ -6235,6 +6300,17 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let has_notification = self.contents.is_thread_notified(&thread.metadata.thread_id);
+        let host_threads = HostThreadList::global(cx);
+        let host_status = host_threads
+            .as_ref()
+            .and_then(|list| list.read(cx).status(&thread.metadata));
+        let can_change = thread_can_change(&thread.metadata, cx);
+        // A remote Thread from before the Host is read-only until resuming
+        // it brings it into the Host.
+        let not_on_host = !thread.is_live
+            && host_threads
+                .as_ref()
+                .is_some_and(|list| list.read(cx).is_from_before_the_host(&thread.metadata));
 
         let title: SharedString = thread.metadata.display_title();
         let metadata = thread.metadata.clone();
@@ -6268,7 +6344,12 @@ impl Sidebar {
         let timestamp: SharedString = if is_empty_draft {
             SharedString::default()
         } else {
-            format_history_entry_timestamp(Self::thread_display_time(&thread.metadata)).into()
+            let time = format_history_entry_timestamp(Self::thread_display_time(&thread.metadata));
+            match &host_status {
+                Some(host_status) => host_status_label(host_status, time.into()),
+                None if not_on_host => format!("Not on the Host · {time}").into(),
+                None => time.into(),
+            }
         };
 
         let worktrees = apply_worktree_label_mode(
@@ -6404,6 +6485,7 @@ impl Sidebar {
                                 })
                                 .into_any_element(),
                         ),
+                        None if !can_change => None,
                         None => Some(
                             IconButton::new("archive-thread", IconName::Archive)
                                 .hover_background(button_hover_bg)
@@ -6436,7 +6518,7 @@ impl Sidebar {
                 this.action_slot(
                     h_flex()
                         .gap_0p5()
-                        .child(rename_button)
+                        .when(can_change, |this| this.child(rename_button))
                         .when_some(contextual_action, |this, action| this.child(action)),
                 )
             })
@@ -6493,23 +6575,27 @@ impl Sidebar {
                     let thread_workspace = thread_workspace.clone();
                     let rename_title = rename_title.clone();
                     ContextMenu::build(_window, cx, move |mut menu, _window, _cx| {
-                        menu = menu.entry("Rename Title", None, {
-                            let sidebar = sidebar.clone();
-                            let rename_title = rename_title.clone();
-                            move |window, cx| {
-                                sidebar
-                                    .update(cx, |sidebar, cx| {
-                                        sidebar.start_renaming_entry(
-                                            ix,
-                                            RenameTarget::Thread(thread_id),
-                                            rename_title.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                    .ok();
-                            }
-                        });
+                        menu = menu.item(
+                            ContextMenuEntry::new("Rename Title")
+                                .disabled(!can_change)
+                                .handler({
+                                    let sidebar = sidebar.clone();
+                                    let rename_title = rename_title.clone();
+                                    move |window, cx| {
+                                        sidebar
+                                            .update(cx, |sidebar, cx| {
+                                                sidebar.start_renaming_entry(
+                                                    ix,
+                                                    RenameTarget::Thread(thread_id),
+                                                    rename_title.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                            .log_err();
+                                    }
+                                }),
+                        );
 
                         if can_open_as_markdown {
                             menu = menu.entry("Open Thread as Markdown", None, {
@@ -6540,16 +6626,20 @@ impl Sidebar {
                             });
                         }
 
-                        menu.separator().entry("Archive Thread", None, {
-                            let session_id = session_id.clone();
-                            move |window, cx| {
-                                sidebar
-                                    .update(cx, |sidebar, cx| {
-                                        sidebar.archive_thread(&session_id, window, cx);
-                                    })
-                                    .ok();
-                            }
-                        })
+                        menu.separator().item(
+                            ContextMenuEntry::new("Archive Thread")
+                                .disabled(!can_change)
+                                .handler({
+                                    let session_id = session_id.clone();
+                                    move |window, cx| {
+                                        sidebar
+                                            .update(cx, |sidebar, cx| {
+                                                sidebar.archive_thread(&session_id, window, cx);
+                                            })
+                                            .log_err();
+                                    }
+                                }),
+                        )
                     })
                 }
             })
@@ -7262,7 +7352,7 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.activate_terminal_entry(metadata, workspace, true, window, cx);
             }
-            ListEntry::ProjectHeader { .. } => {}
+            ListEntry::ProjectHeader { .. } | ListEntry::HostHeader(_) => {}
         }
     }
 
@@ -8072,6 +8162,47 @@ impl Render for Sidebar {
             })
             .child(self.render_sidebar_bottom_bar(cx))
     }
+}
+
+/// Whether a Thread can be renamed or archived now. One listed from a
+/// remote's Host changes there, so not while the remote is unreachable, and
+/// one from before the Host not until it's resumed.
+fn thread_can_change(metadata: &ThreadMetadata, cx: &App) -> bool {
+    HostThreadList::global(cx).is_none_or(|list| list.read(cx).can_change(metadata))
+}
+
+fn agent_thread_status(host_status: &ListedThreadStatus) -> AgentThreadStatus {
+    match host_status.status {
+        HostThreadStatus::Running => AgentThreadStatus::Running,
+        HostThreadStatus::WaitingForYou => AgentThreadStatus::WaitingForConfirmation,
+        HostThreadStatus::NeedsSignIn => AgentThreadStatus::Error,
+        HostThreadStatus::WaitingForUsageReset
+        | HostThreadStatus::Stopped
+        | HostThreadStatus::Unknown => AgentThreadStatus::Completed,
+    }
+}
+
+/// The time a Host Thread row shows, with what its status icon can't say:
+/// a usage-reset wait and when it ends, a needed sign-in, and that the
+/// status is only the last one Zed heard while the remote is unreachable.
+fn host_status_label(host_status: &ListedThreadStatus, time: SharedString) -> SharedString {
+    let status = match host_status.status {
+        HostThreadStatus::WaitingForUsageReset => host_status.usage_limit_label(),
+        HostThreadStatus::NeedsSignIn => Some("Needs sign-in".to_string()),
+        HostThreadStatus::Running
+        | HostThreadStatus::WaitingForYou
+        | HostThreadStatus::Stopped
+        | HostThreadStatus::Unknown => None,
+    };
+    let last_known = host_status.last_known.then_some("Last known");
+    status
+        .as_deref()
+        .into_iter()
+        .chain(last_known)
+        .chain((!time.is_empty()).then_some(time.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" · ")
+        .into()
 }
 
 fn all_thread_infos_for_workspace(

@@ -1,5 +1,7 @@
 mod auth_status;
 mod debug_log;
+mod host;
+mod host_thread_list;
 mod runtime;
 mod session_updates;
 mod terminal_updates;
@@ -9,6 +11,16 @@ mod v2;
 
 use debug_log::AcpDebugLog;
 pub use debug_log::{AcpDebugMessage, AcpDebugMessageContent, AcpDebugMessageDirection};
+pub use host::{
+    HostConnectionEvent, HostConnectionState, HostConnector, HostNotice, HostThread,
+    HostThreadStatus, MessageQueueNotification, PAGE_TURNS, QueuedMessage, ReplayPage,
+    ThreadStatusNotification,
+};
+pub(crate) use host::{HostTarget, host_target};
+pub use host_thread_list::{
+    HostThreadListConnection, HostThreadListEvent, HostThreads, HostVersion, ListedThread,
+    connect_host_thread_list,
+};
 use session_updates::{InboundSessionNotification, InboundSessionUpdate, PendingSessionUpdates};
 pub use terminal_updates::{DecodedTerminalNotification, DecodedTerminalUpdate};
 #[cfg(any(test, feature = "test-support"))]
@@ -159,6 +171,46 @@ pub async fn connect(
         }
         Err(error) => return Err(error),
     };
+    v1::connect(
+        agent_id,
+        project,
+        command,
+        agent_server_store,
+        default_mode,
+        default_config_options,
+        cx,
+    )
+    .await
+    .map_err(|error| fallback_failure(error, negotiation_error))
+}
+
+/// Attaches to the agent's Threads in the project's Host. An agent that only
+/// speaks ACP v1 can't run in a Host: it's launched directly with
+/// `resolve_command`, and its Threads stop when Zed goes away.
+pub(crate) async fn connect_through_host(
+    agent_id: AgentId,
+    project: Entity<Project>,
+    target: HostTarget,
+    resolve_command: impl AsyncFnOnce(&mut AsyncApp) -> Result<ResolvedAgentServerCommand>,
+    agent_server_store: WeakEntity<AgentServerStore>,
+    default_mode: Option<acp_v2::SessionConfigValueId>,
+    default_config_options: HashMap<String, settings::AgentConfigOptionValue>,
+    cx: &mut AsyncApp,
+) -> Result<Rc<dyn acp_thread::AgentConnection>> {
+    let negotiation_error = match AcpV2Connection::attach_to_host(
+        agent_id.clone(),
+        target,
+        agent_server_store.clone(),
+        cx,
+    )
+    .await
+    {
+        Ok(connection) => return Ok(Rc::new(connection)),
+        Err(error) if error.is::<UnsupportedVersion>() => error,
+        Err(error) => return Err(error.context("Couldn't Attach to the remote's Host")),
+    };
+    log::info!("{agent_id} only speaks ACP v1, so it runs outside the Host");
+    let command = resolve_command(cx).await?;
     v1::connect(
         agent_id,
         project,

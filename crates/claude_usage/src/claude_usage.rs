@@ -1,211 +1,47 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::sync::Arc;
+use std::time::Duration;
 
 use acp_thread::{AcpThread, AcpThreadEvent, ProtocolErrorInfo};
 use agent_client_protocol::v2::schema as acp;
 use agent_servers::CLAUDE_AGENT_ID;
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
-use fs::Fs;
-use futures::{AsyncReadExt as _, FutureExt as _, StreamExt as _, channel::mpsc};
-use gpui::{App, Entity, Global, Role, Subscription, Task};
-use http_client::{
-    AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Request, StatusCode,
+use claude_limits::{
+    CredentialStore, Limit, LiveUpdate, RATE_LIMIT_META_KEY, Usage, claude_config_path,
 };
+use fs::Fs;
+use futures::{FutureExt as _, StreamExt as _, channel::mpsc, future::BoxFuture};
+use gpui::{App, Entity, Global, Role, Subscription, Task};
+use http_client::HttpClient;
 use serde::Deserialize;
 use settings::{Settings as _, SettingsStore};
 use ui::{ProgressBar, Tooltip, prelude::*};
 use workspace::{HideStatusItem, ItemHandle, StatusBarSettings, StatusItemView};
 
-const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-const OAUTH_BETA: &str = "oauth-2025-04-20";
 // The endpoint is undocumented and so are its rate limits, so poll sparingly.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 // Finished replies ask for an earlier refresh, but never more often than this.
 const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Where `claude-agent-acp` puts the Agent SDK's rate limit info in a usage update.
-const RATE_LIMIT_META_KEY: &str = "_claude/rateLimit";
 
-#[derive(Clone, Debug, Deserialize)]
-struct UsageWindow {
-    /// Percentage from 0 to 100.
-    utilization: Option<f32>,
-    resets_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct Usage {
-    five_hour: Option<UsageWindow>,
-    seven_day: Option<UsageWindow>,
-    seven_day_opus: Option<UsageWindow>,
-    seven_day_sonnet: Option<UsageWindow>,
-}
-
-struct Limit {
-    name: &'static str,
-    percent: f32,
-    resets_at: Option<DateTime<Utc>>,
-}
-
-impl Limit {
-    fn new(name: &'static str, window: Option<&UsageWindow>) -> Option<Self> {
-        let window = window?;
-        Some(Self {
-            name,
-            percent: window.utilization?,
-            resets_at: window.resets_at,
-        })
+fn limit_description(limit: &Limit, now: DateTime<Utc>) -> String {
+    if limit.has_reset(now) {
+        return format!("{}: reset, waiting for new data", limit.name);
     }
-
-    /// A stale response says nothing about the window that started after a reset.
-    fn has_reset(&self, now: DateTime<Utc>) -> bool {
-        self.resets_at.is_some_and(|resets_at| resets_at <= now)
-    }
-
-    fn description(&self, now: DateTime<Utc>) -> String {
-        if self.has_reset(now) {
-            return format!("{}: reset, waiting for new data", self.name);
+    let used = format!("{}: {:.0}% used", limit.name, limit.percent);
+    match limit.resets_at {
+        Some(resets_at) => {
+            format!("{used}, resets in {}", format_duration(resets_at - now))
         }
-        let used = format!("{}: {:.0}% used", self.name, self.percent);
-        match self.resets_at {
-            Some(resets_at) => {
-                format!("{used}, resets in {}", format_duration(resets_at - now))
-            }
-            None => used,
-        }
+        None => used,
     }
 }
 
-impl Usage {
-    fn limits(&self) -> impl Iterator<Item = Limit> {
-        [
-            Limit::new("5-hour session", self.five_hour.as_ref()),
-            Limit::new("Weekly", self.seven_day.as_ref()),
-            Limit::new("Weekly (Opus)", self.seven_day_opus.as_ref()),
-            Limit::new("Weekly (Sonnet)", self.seven_day_sonnet.as_ref()),
-        ]
-        .into_iter()
-        .flatten()
-    }
-
-    /// The percentage shown in the status bar: the 5-hour session if reported,
-    /// otherwise the weekly limit.
-    fn headline_percent(&self, now: DateTime<Utc>) -> Option<f32> {
-        let limit = self.limits().next()?;
-        (!limit.has_reset(now)).then_some(limit.percent)
-    }
+/// The percentage shown in the status bar: the 5-hour session if reported,
+/// otherwise the weekly limit.
+fn headline_percent(usage: &Usage, now: DateTime<Utc>) -> Option<f32> {
+    let limit = usage.limits().next()?;
+    (!limit.has_reset(now)).then_some(limit.percent)
 }
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LimitKind {
-    FiveHour,
-    SevenDay,
-    SevenDayOpus,
-    SevenDaySonnet,
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LimitStatus {
-    Rejected,
-    #[serde(other)]
-    Other,
-}
-
-/// The Agent SDK's `SDKRateLimitInfo`. Unlike the usage endpoint, it reports
-/// utilization as a fraction and the reset time in Unix seconds.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RateLimitInfo {
-    status: Option<LimitStatus>,
-    rate_limit_type: Option<LimitKind>,
-    utilization: Option<f32>,
-    resets_at: Option<i64>,
-}
-
-#[derive(Clone, Debug)]
-struct LiveUpdate {
-    kind: LimitKind,
-    window: UsageWindow,
-}
-
-impl LiveUpdate {
-    /// Returns `None` if there's no percentage for a limit that we show.
-    fn parse(value: &serde_json::Value) -> Option<Self> {
-        let info = match RateLimitInfo::deserialize(value) {
-            Ok(info) => info,
-            Err(error) => {
-                log::warn!("Unexpected Claude rate limit info: {error}");
-                return None;
-            }
-        };
-        let kind = info.rate_limit_type?;
-        if matches!(kind, LimitKind::Other) {
-            return None;
-        }
-        Some(Self {
-            kind,
-            window: UsageWindow {
-                utilization: Some(info.utilization? * 100.),
-                resets_at: info
-                    .resets_at
-                    .and_then(|seconds| DateTime::from_timestamp(seconds, 0)),
-            },
-        })
-    }
-}
-
-impl Usage {
-    fn apply_live_update(&mut self, update: &LiveUpdate, now: DateTime<Utc>) {
-        let slot = match update.kind {
-            LimitKind::FiveHour => &mut self.five_hour,
-            LimitKind::SevenDay => &mut self.seven_day,
-            LimitKind::SevenDayOpus => &mut self.seven_day_opus,
-            LimitKind::SevenDaySonnet => &mut self.seven_day_sonnet,
-            LimitKind::Other => return,
-        };
-        let mut window = update.window.clone();
-        window.resets_at = window.resets_at.or_else(|| {
-            slot.as_ref()?
-                .resets_at
-                .filter(|resets_at| *resets_at > now)
-        });
-        *slot = Some(window);
-    }
-
-    /// When the latest of the limits that are used up resets.
-    fn exhausted_until(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        self.limits()
-            .filter(|limit| limit.percent >= 100. && !limit.has_reset(now))
-            .filter_map(|limit| limit.resets_at)
-            .max()
-    }
-}
-
-/// The Agent SDK's `USAGE_LIMIT_ERROR_PREFIXES`: how Claude Code begins the
-/// message it reports when a claude.ai usage limit stops a turn.
-const USAGE_LIMIT_MESSAGE_PREFIXES: &[&str] = &[
-    "You've hit your",
-    "You've reached your",
-    "You're out of usage credits",
-    "Your org is out of usage · add funds to continue",
-    "Your org is out of usage · contact your admin",
-    "Your seat type doesn't include usage credits",
-    "Your seat type doesn't include usage",
-    "Your usage allocation has been disabled by your admin",
-    "Your group's usage limit is set to $0",
-    "Fable 5 requires usage credits",
-    "You're out of extra usage",
-    "Your seat type doesn't include extra usage",
-];
-
-/// The message Claude Code sends itself when it continues after a usage limit.
-pub const CONTINUE_AFTER_USAGE_LIMIT_PROMPT: &str = "Your claude.ai usage limit has reset. \
-    Continue the task you were working on when the limit was reached; \
-    do not repeat work that is already complete.";
 
 /// Claude Code's message, if `error` is a claude.ai usage limit that stopped a turn.
 pub fn usage_limit_message(error: &anyhow::Error) -> Option<SharedString> {
@@ -213,45 +49,28 @@ pub fn usage_limit_message(error: &anyhow::Error) -> Option<SharedString> {
         Some(protocol_error) => protocol_error.message.to_string(),
         None => error.root_cause().to_string(),
     };
-    // claude-agent-acp fails the prompt with an internal error, and the ACP SDK
-    // puts this in front of the message.
-    let message = message.strip_prefix("Internal error: ").unwrap_or(&message);
-    USAGE_LIMIT_MESSAGE_PREFIXES
-        .iter()
-        .any(|prefix| message.starts_with(prefix))
-        .then(|| message.to_string().into())
+    claude_limits::usage_limit_message(&message).map(|message| message.to_string().into())
 }
 
-/// When the usage limit that stopped `thread` resets, if Zed knows.
+/// When the usage limit that stopped `thread` with an error carrying
+/// `turn_error_data` resets, if Zed knows. Read in the same order as the
+/// Host does.
 ///
-/// Claude Agent reports the time while a turn runs into the limit, but not
-/// when a turn starts at it. The usage check in the status bar fills that
-/// gap when it's turned on.
+/// The usage check in the status bar fills in for Claude Agent when it's
+/// turned on.
 pub fn usage_limit_resets_at(
     thread: &AcpThread,
+    turn_error_data: Option<&serde_json::Value>,
     now: DateTime<Utc>,
     cx: &App,
 ) -> Option<DateTime<Utc>> {
     let reported = thread
         .usage_meta()
-        .and_then(|meta| meta.get(RATE_LIMIT_META_KEY))
-        .and_then(rejected_until);
+        .and_then(|meta| meta.get(RATE_LIMIT_META_KEY));
     let checked = cx
         .try_global::<GlobalClaudeUsageStore>()
-        .and_then(|store| store.0.read(cx).usage.as_ref()?.exhausted_until(now));
-    reported
-        .into_iter()
-        .chain(checked)
-        .filter(|resets_at| *resets_at > now)
-        .max()
-}
-
-fn rejected_until(value: &serde_json::Value) -> Option<DateTime<Utc>> {
-    let info = RateLimitInfo::deserialize(value).ok()?;
-    if info.status != Some(LimitStatus::Rejected) {
-        return None;
-    }
-    DateTime::from_timestamp(info.resets_at?, 0)
+        .and_then(|store| store.0.read(cx).usage.as_ref());
+    claude_limits::usage_limit_resets_at(turn_error_data, reported, checked, now)
 }
 
 /// The adapter reports no account ID, so accounts are told apart by email and
@@ -317,137 +136,29 @@ async fn load_account(fs: &dyn Fs) -> Option<Account> {
     })
 }
 
-#[derive(Deserialize)]
-struct CredentialsFile {
-    #[serde(rename = "claudeAiOauth")]
-    claude_ai_oauth: Option<OauthCredentials>,
-}
+/// Claude Code's files, read through Zed's `Fs` so that tests can fake them.
+struct FsCredentialStore(Arc<dyn Fs>);
 
-// Deliberately not `Debug`, so that the token can't end up in logs.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OauthCredentials {
-    access_token: String,
-    /// Milliseconds since the Unix epoch.
-    expires_at: Option<i64>,
-}
-
-fn parse_credentials(contents: &[u8]) -> Result<Option<OauthCredentials>> {
-    // The parse error is dropped because it can quote values from the file.
-    let file: CredentialsFile = serde_json::from_slice(contents)
-        .map_err(|_| anyhow!("Couldn't parse Claude Code credentials"))?;
-    Ok(file.claude_ai_oauth)
-}
-
-fn custom_config_directory() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|directory| !directory.is_empty())
-        .map(PathBuf::from)
-}
-
-fn credentials_path() -> PathBuf {
-    custom_config_directory()
-        .unwrap_or_else(|| util::paths::home_dir().join(".claude"))
-        .join(".credentials.json")
-}
-
-fn claude_config_path() -> PathBuf {
-    custom_config_directory()
-        .unwrap_or_else(|| util::paths::home_dir().clone())
-        .join(".claude.json")
-}
-
-#[cfg(target_os = "macos")]
-async fn read_keychain_credentials() -> Result<Option<Vec<u8>>> {
-    const ITEM_NOT_FOUND_EXIT_CODE: i32 = 44;
-
-    let output = util::command::new_command("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
-        .output()
-        .await
-        .context("Couldn't read the macOS Keychain")?;
-    if output.status.success() {
-        Ok(Some(output.stdout))
-    } else if output.status.code() == Some(ITEM_NOT_FOUND_EXIT_CODE) {
-        Ok(None)
-    } else {
-        bail!("Couldn't read Claude Code credentials from the macOS Keychain")
-    }
-}
-
-/// Returns `None` when Claude Code isn't signed in with a Claude account.
-async fn load_credentials(fs: &dyn Fs) -> Result<Option<OauthCredentials>> {
-    #[cfg(target_os = "macos")]
-    if !fs.is_fake()
-        && custom_config_directory().is_none()
-        && let Some(contents) = read_keychain_credentials().await?
-    {
-        return parse_credentials(&contents);
-    }
-
-    let path = credentials_path();
-    if !fs.is_file(&path).await {
-        return Ok(None);
-    }
-    let contents = fs
-        .load(&path)
-        .await
-        .context("Couldn't read Claude Code credentials")?;
-    parse_credentials(contents.as_bytes())
-}
-
-async fn fetch_usage(
-    fs: Arc<dyn Fs>,
-    http_client: Arc<dyn HttpClient>,
-    now: DateTime<Utc>,
-) -> Result<Option<Usage>> {
-    let Some(credentials) = load_credentials(fs.as_ref()).await? else {
-        return Ok(None);
-    };
-
-    // Refreshing the token here could rotate Claude Code's refresh token and
-    // sign the user out, so leave that to Claude Code.
-    if credentials
-        .expires_at
-        .is_some_and(|expires_at| expires_at <= now.timestamp_millis())
-    {
-        bail!("Claude Code login expired. Use Claude Code to renew it.");
-    }
-
-    let request = Request::get(USAGE_URL)
-        .follow_redirects(RedirectPolicy::NoFollow)
-        .timeout(REQUEST_TIMEOUT)
-        .header(
-            "Authorization",
-            format!("Bearer {}", credentials.access_token),
-        )
-        .header("anthropic-beta", OAUTH_BETA)
-        .body(AsyncBody::default())?;
-    let mut response = http_client
-        .send(request)
-        .await
-        .context("Couldn't reach Anthropic")?;
-
-    match response.status() {
-        status if status.is_success() => {}
-        StatusCode::UNAUTHORIZED => {
-            bail!("Anthropic rejected the Claude Code login. Sign in to Claude Code again.")
+impl CredentialStore for FsCredentialStore {
+    fn read_file<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
+        async move {
+            if !self.0.is_file(path).await {
+                return Ok(None);
+            }
+            Ok(Some(self.0.load_bytes(path).await?))
         }
-        StatusCode::TOO_MANY_REQUESTS => {
-            bail!("Anthropic is rate limiting usage requests")
-        }
-        status => bail!("Anthropic returned {status} for the usage request"),
+        .boxed()
     }
 
-    let mut body = Vec::new();
-    response.body_mut().read_to_end(&mut body).await?;
-    let usage = serde_json::from_slice(&body).context("Unexpected usage response")?;
-    Ok(Some(usage))
+    fn read_keychain(&self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
+        if self.0.is_fake() {
+            return futures::future::ready(Ok(None)).boxed();
+        }
+        claude_limits::read_keychain_credentials().boxed()
+    }
 }
 
 struct Refresh {
@@ -458,7 +169,7 @@ struct Refresh {
 async fn refresh(fs: Arc<dyn Fs>, http_client: Arc<dyn HttpClient>, now: DateTime<Utc>) -> Refresh {
     Refresh {
         account: load_account(fs.as_ref()).await,
-        usage: fetch_usage(fs, http_client, now).await,
+        usage: claude_limits::fetch_usage(&FsCredentialStore(fs), http_client.as_ref(), now).await,
     }
 }
 
@@ -669,7 +380,7 @@ impl ClaudeUsageStore {
             .usage
             .iter()
             .flat_map(Usage::limits)
-            .map(|limit| limit.description(now).into())
+            .map(|limit| limit_description(&limit, now).into())
             .collect();
         lines.extend(self.error.clone());
         lines
@@ -722,7 +433,7 @@ impl Render for ClaudeUsageIndicator {
         let percent = store
             .usage
             .as_ref()
-            .and_then(|usage| usage.headline_percent(now));
+            .and_then(|usage| headline_percent(usage, now));
         let is_stale = store.error.is_some();
         let label = percent.map_or_else(|| "—".to_string(), |percent| format!("{percent:.0}%"));
         let accessibility_label =
@@ -800,6 +511,8 @@ impl StatusItemView for ClaudeUsageIndicator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::anyhow;
+    use claude_limits::credentials_path;
     use fs::FakeFs;
     use gpui::TestAppContext;
     use http_client::{FakeHttpClient, Response};
@@ -822,7 +535,10 @@ mod tests {
         let usage: Usage = serde_json::from_str(RESPONSE).expect("valid response");
         let now = timestamp("2030-01-01T02:47:00Z");
 
-        let descriptions: Vec<_> = usage.limits().map(|limit| limit.description(now)).collect();
+        let descriptions: Vec<_> = usage
+            .limits()
+            .map(|limit| limit_description(&limit, now))
+            .collect();
         assert_eq!(
             descriptions,
             [
@@ -830,9 +546,9 @@ mod tests {
                 "Weekly: 12% used",
             ]
         );
-        assert_eq!(usage.headline_percent(now), Some(42.));
+        assert_eq!(headline_percent(&usage, now), Some(42.));
         assert_eq!(
-            usage.headline_percent(timestamp("2030-01-01T06:00:00Z")),
+            headline_percent(&usage, timestamp("2030-01-01T06:00:00Z")),
             None
         );
     }
@@ -843,13 +559,6 @@ mod tests {
         assert_eq!(format_duration(TimeDelta::minutes(59)), "59m");
         assert_eq!(format_duration(TimeDelta::minutes(61)), "1h 1m");
         assert_eq!(format_duration(TimeDelta::hours(76)), "3d 4h");
-    }
-
-    #[test]
-    fn test_parse_error_does_not_quote_credentials() {
-        let result = parse_credentials(br#"{"claudeAiOauth": "secret-token"}"#);
-        let error = result.err().expect("parsing should fail");
-        assert!(!format!("{error:?}").contains("secret-token"));
     }
 
     fn account(email: &str) -> Account {
@@ -869,40 +578,22 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_live_update() {
-        let update = LiveUpdate::parse(&serde_json::json!({
-            "status": "allowed_warning",
-            "rateLimitType": "seven_day",
-            "utilization": 0.5,
-            "resetsAt": 1893474000,
-        }))
-        .expect("valid rate limit info");
-        assert!(matches!(update.kind, LimitKind::SevenDay));
-        assert_eq!(update.window.utilization, Some(50.));
-        assert_eq!(
-            update.window.resets_at,
-            Some(timestamp("2030-01-01T05:00:00Z"))
-        );
-
-        for ignored in [
-            serde_json::json!({"status": "allowed", "rateLimitType": "five_hour"}),
-            serde_json::json!({"status": "allowed", "utilization": 0.5}),
-            serde_json::json!({"rateLimitType": "overage", "utilization": 0.5}),
-        ] {
-            assert!(LiveUpdate::parse(&ignored).is_none(), "{ignored}");
-        }
-    }
-
-    #[test]
     fn test_usage_limit_message() {
         let limit = "You've hit your limit · resets 3pm (Europe/Warsaw)";
         let data = serde_json::json!({"errorKind": "rate_limit"});
+        // claude-agent-acp's "Quota exceeded", for a limit that came with
+        // rate limit info.
+        let quota_exceeded = serde_json::json!({
+            "errorKind": "rate_limit",
+            "rateLimit": {"status": "rejected", "resetsAt": 1796500800, "rateLimitType": "five_hour"},
+        });
         for error in [
             anyhow!(
                 agent_client_protocol::Error::new(-32603, format!("Internal error: {limit}"))
                     .data(data.clone())
             ),
             anyhow!(acp::Error::new(-32603, format!("Internal error: {limit}")).data(data)),
+            anyhow!(acp::Error::new(-32003, limit).data(quota_exceeded)),
             anyhow!(limit.to_string()),
         ] {
             let error = error.context("Sending prompt");
@@ -918,53 +609,6 @@ mod tests {
         ] {
             assert_eq!(usage_limit_message(&other), None);
         }
-    }
-
-    #[test]
-    fn test_rejected_until() {
-        let info = |status: &str| {
-            serde_json::json!({
-                "status": status,
-                "rateLimitType": "five_hour",
-                "utilization": 1.0,
-                "resetsAt": 1893474000,
-            })
-        };
-        assert_eq!(
-            rejected_until(&info("rejected")),
-            Some(timestamp("2030-01-01T05:00:00Z"))
-        );
-        assert_eq!(rejected_until(&info("allowed_warning")), None);
-        assert_eq!(
-            rejected_until(&serde_json::json!({"status": "rejected"})),
-            None
-        );
-    }
-
-    #[test]
-    fn test_exhausted_until() {
-        let usage: Usage = serde_json::from_str(
-            r#"{
-                "five_hour": {"utilization": 100.0, "resets_at": "2030-01-01T05:00:00Z"},
-                "seven_day": {"utilization": 100.0, "resets_at": "2030-01-03T00:00:00Z"},
-                "seven_day_sonnet": {"utilization": 20.0, "resets_at": "2030-01-05T00:00:00Z"}
-            }"#,
-        )
-        .expect("valid response");
-        assert_eq!(
-            usage.exhausted_until(timestamp("2030-01-01T02:00:00Z")),
-            Some(timestamp("2030-01-03T00:00:00Z"))
-        );
-        assert_eq!(
-            usage.exhausted_until(timestamp("2030-01-04T00:00:00Z")),
-            None
-        );
-
-        let usage: Usage = serde_json::from_str(RESPONSE).expect("valid response");
-        assert_eq!(
-            usage.exhausted_until(timestamp("2030-01-01T02:00:00Z")),
-            None
-        );
     }
 
     #[test]
@@ -1093,6 +737,14 @@ mod tests {
         assert_eq!(five_hour(cx), None);
     }
 
+    async fn fetch_usage(
+        fs: Arc<dyn Fs>,
+        http_client: Arc<dyn HttpClient>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Usage>> {
+        claude_limits::fetch_usage(&FsCredentialStore(fs), http_client.as_ref(), now).await
+    }
+
     #[gpui::test]
     async fn test_fetch_usage(cx: &mut TestAppContext) {
         let fs = FakeFs::new(cx.executor());
@@ -1102,7 +754,10 @@ mod tests {
             move |request| {
                 request_count.fetch_add(1, Ordering::SeqCst);
                 async move {
-                    assert_eq!(request.uri().to_string(), USAGE_URL);
+                    assert_eq!(
+                        request.uri().to_string(),
+                        "https://api.anthropic.com/api/oauth/usage"
+                    );
                     assert_eq!(
                         request
                             .headers()
@@ -1144,7 +799,7 @@ mod tests {
             .await
             .expect("fetch succeeds")
             .expect("signed in");
-        assert_eq!(usage.headline_percent(now), Some(42.));
+        assert_eq!(headline_percent(&usage, now), Some(42.));
         assert_eq!(request_count.load(Ordering::SeqCst), 1);
     }
 }

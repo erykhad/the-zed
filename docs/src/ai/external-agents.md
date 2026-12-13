@@ -52,13 +52,13 @@ To choose your billing method, open a Claude Agent thread, run `/login`, and aut
 
 ### Usage Limits {#claude-usage-limits}
 
-When a claude.ai usage limit stops a Claude Agent thread, Zed continues the thread on its own once the limit resets, as Claude Code does in a terminal. About a minute and a half after the reset, it sends the message Claude Code sends: "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete." Zed has to stay open until then.
+When a claude.ai usage limit stops a Claude Agent thread, Zed continues the thread on its own once the limit resets, as Claude Code does in a terminal. About a minute and a half after the reset, it sends the message Claude Code sends: "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete." For a local thread, Zed has to stay open until then. In a remote project the remote's Host continues the thread, so Zed can be closed; until then the thread's row in the sidebar shows "Waiting for usage reset" and when it continues. If the Host can't find out when the limit resets, the row shows "reset time unknown" and the thread won't continue on its own.
 
-The thread shows when it will continue. Click **Don't Continue**, dismiss the message, or send a message of your own to stop it. If the limit stops the thread again right away, Zed gives up after two tries until you send a message yourself.
+The thread shows when it will continue. Click **Don't Continue**, dismiss the message, or send a message of your own to stop it. For a remote thread, **Don't Continue** and dismissing the message stop the thread in the Host, which also pauses its queued messages. If the limit stops the thread again right away, Zed gives up after two tries until you send a message yourself.
 
 Claude Agent reports the reset time when a turn runs into the limit. When a turn starts at the limit, Zed takes the reset time from the [Claude Code usage](../reference/all-settings.md#status-bar) shown in the status bar, so turning that off means such a thread won't continue on its own.
 
-To turn this off, set `agent.continue_after_usage_limit` to `false`.
+To turn this off, set `agent.continue_after_usage_limit` to `false`. For remote threads, set it in the server settings on the remote, which is where the Host reads it.
 
 ## Codex {#codex-cli}
 
@@ -91,6 +91,8 @@ Copilot agent auth is owned by the Copilot integration. To use Copilot for edit 
 ## Cursor {#cursor}
 
 Use Cursor agents where available when you want Cursor running as an ACP-integrated agent in Zed.
+
+Cursor only speaks ACP v1, so in a remote project Zed starts it directly instead of in the remote's Host, and its threads stop when Zed disconnects or quits.
 
 ## Pi Coding Agent {#pi}
 
@@ -164,7 +166,11 @@ If an agent supports subscription-backed behavior, configure that in the agent u
 
 ## Remote Projects {#remote-projects}
 
-Agents may read credentials locally, remotely, or through their own sign-in flow. Check the specific agent's setup path when using SSH, dev containers, or other remote projects.
+In a remote project (SSH, WSL or a dev container), agents run on the remote machine, in a **Host** that keeps their threads running while Zed is away. Zed **Attaches** to the Host when you open the project and only Detaches when you close the panel, the window or the project, or quit. Threads keep running, prompts wait for the next window that Attaches, and a second machine sees and drives the same threads. See [Agent Threads on the Remote](../remote-development.md#agent-threads-on-the-remote).
+
+The agent's command, environment and MCP servers come from the remote machine's server settings, not from your local settings: local `agent_servers` and `context_servers` entries don't apply to remote threads. Set them in the server settings on the remote, as described in [Agent settings on the remote](../remote-development.md#agent-settings-on-the-remote). Agents that only speak ACP v1, such as [Cursor](#cursor), are the exception: Zed starts them directly with your local settings, and their threads stop when Zed goes away.
+
+Agents read credentials on the remote, or through their own sign-in flow, which you can complete from any Zed window Attached to the Host.
 
 ## Custom Agents {#custom-agents}
 
@@ -203,9 +209,11 @@ Zed connects to each selected agent over ACP and adds sessions that are not alre
 
 Only configured agents appear in the import dialog. Sessions without an associated working directory are skipped, and re-importing is safe because threads already in your history are skipped.
 
+In a remote project, the sidebar lists the threads the remote's Host runs. Threads from before the Host are in the agent's own session history on the remote: import them this way, and opening one continues it on the Host.
+
 ## MCP {#mcp}
 
-Zed-configured [MCP servers](./mcp.md) may be forwarded to agents over ACP. Agents may also read their own native MCP configuration.
+Zed-configured [MCP servers](./mcp.md) may be forwarded to agents over ACP. Agents may also read their own native MCP configuration. In a remote project, threads get the MCP servers from the remote's server settings instead of your local ones. See [Remote Projects](#remote-projects).
 
 If an MCP tool does not appear in an agent, check both Zed's MCP server configuration and the agent's native MCP configuration.
 

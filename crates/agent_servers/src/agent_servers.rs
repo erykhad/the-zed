@@ -25,8 +25,12 @@ pub use acp::test_support::{
 pub use acp::{
     AcpConnection, AcpDebugMessage, AcpDebugMessageContent, AcpDebugMessageDirection,
     AcpV2Connection, DecodedTerminalNotification, DecodedTerminalUpdate,
-    GEMINI_TERMINAL_AUTH_METHOD_ID, v2_terminal_client_builder,
+    GEMINI_TERMINAL_AUTH_METHOD_ID, HostConnectionEvent, HostConnectionState, HostConnector,
+    HostNotice, HostThread, HostThreadListConnection, HostThreadListEvent, HostThreadStatus,
+    HostThreads, HostVersion, ListedThread, MessageQueueNotification, PAGE_TURNS, QueuedMessage,
+    ReplayPage, ThreadStatusNotification, connect_host_thread_list, v2_terminal_client_builder,
 };
+pub use host::zed_meta;
 
 pub struct AgentServerDelegate {
     store: Entity<AgentServerStore>,

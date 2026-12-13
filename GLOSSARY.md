@@ -10,6 +10,18 @@ Domain terms for this fork of Zed that the code-level glossary (`docs/src/develo
 One conversation with one agent, working in one `Project`.
 _Avoid_: Session, chat, conversation
 
+**Host**:
+The computer that runs a **Thread**'s agent and keeps the Thread going while nothing is **Attached**: this computer for a local `Project`, the remote machine for a remote one.
+_Avoid_: Daemon, server, remote
+
+**Attach**:
+To connect a Zed app or a **Paired Device** to a **Host**'s **Threads**, to watch and drive them. Any number can be Attached to one Thread at once.
+_Avoid_: Connect, join, open
+
+**Detached Thread**:
+A **Thread** that is running, or waiting for an answer, while nothing is **Attached** to it.
+_Avoid_: Background thread, orphaned thread
+
 ### GitHub
 
 **Thread Branch**:
@@ -34,14 +46,10 @@ _Avoid_: Babysitter, auto-fix, subscription
 
 ### Paired Devices
 
-**Host**:
-The computer whose agents run the **Threads** that **Paired Devices** control.
-_Avoid_: Daemon, server, desktop
-
 **Paired Device**:
-A phone or other device that has completed **Pairing** with a **Host**, and can control that Host's **Threads**.
+A phone or other device that has completed **Pairing** with a **Host**, and can **Attach** to that Host's **Threads**.
 _Avoid_: Client, remote, mobile
 
 **Pairing**:
-The one-time exchange, started from a QR code the **Host** shows, that turns a device into a **Paired Device**.
+The one-time exchange, started from a QR code that Zed shows for a **Host**, that turns a device into a **Paired Device** of that Host.
 _Avoid_: Linking, login

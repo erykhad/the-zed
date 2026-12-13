@@ -83,6 +83,8 @@ pub struct MockRemoteConnection {
         >,
     >,
     pub(crate) proxy_exit_code: parking_lot::Mutex<Option<i32>>,
+    /// The server name and reconnect flag of every proxy started on this connection.
+    pub(crate) proxy_starts: parking_lot::Mutex<Vec<(String, bool)>>,
 }
 
 /// Wrapper to pass `AsyncApp` across thread boundaries in tests.
@@ -245,6 +247,7 @@ impl MockConnection {
             reported_options: parking_lot::Mutex::new(None),
             proxy_tx: Default::default(),
             proxy_exit_code: Default::default(),
+            proxy_starts: Default::default(),
         });
 
         let (tx, rx) = oneshot::channel();
@@ -381,14 +384,17 @@ impl RemoteConnection for MockRemoteConnection {
 
     fn start_proxy(
         &self,
-        _unique_identifier: String,
-        _reconnect: bool,
+        unique_identifier: String,
+        reconnect: bool,
         mut client_incoming_tx: mpsc::UnboundedSender<Envelope>,
         mut client_outgoing_rx: mpsc::UnboundedReceiver<Envelope>,
         mut connection_activity_tx: Sender<()>,
         _delegate: Arc<dyn RemoteClientDelegate>,
         cx: &mut AsyncApp,
     ) -> Task<Result<i32>> {
+        self.proxy_starts
+            .lock()
+            .push((unique_identifier, reconnect));
         if let Some(exit_code) = *self.proxy_exit_code.lock() {
             return Task::ready(Ok(exit_code));
         }

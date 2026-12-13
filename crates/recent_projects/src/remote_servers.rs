@@ -24,10 +24,7 @@ use open_path_prompt::OpenPathDelegate;
 use paths::{global_ssh_config_file, user_ssh_config_file};
 use picker::{Picker, PickerDelegate, PickerEditorPosition};
 use project::{Fs, Project};
-use remote::{
-    RemoteClient, RemoteConnectionOptions, SshConnectionOptions, WslConnectionOptions,
-    remote_client::ConnectionIdentifier,
-};
+use remote::{RemoteClient, RemoteConnectionOptions, SshConnectionOptions, WslConnectionOptions};
 use settings::{
     RemoteProject, RemoteSettingsContent, Settings as _, SettingsStore, update_settings_file,
     watch_config_file,
@@ -1617,7 +1614,6 @@ impl RemoteServerProjects {
         });
 
         let connection = connect(
-            ConnectionIdentifier::setup(),
             RemoteConnectionOptions::Ssh(connection_options.clone()),
             ssh_prompt.clone(),
             window,
@@ -1691,7 +1687,6 @@ impl RemoteServerProjects {
             )
         });
         let connection = connect(
-            ConnectionIdentifier::setup(),
             connection_options.clone().into(),
             prompt.clone(),
             window,
@@ -1803,14 +1798,12 @@ impl RemoteServerProjects {
                 };
                 let prompt = modal.read(cx).prompt.clone();
 
-                let connect = connect(
-                    ConnectionIdentifier::setup(),
-                    connection_options.clone(),
-                    prompt,
+                let connect = connect(connection_options.clone(), prompt, window, cx).prompt_err(
+                    "Failed to connect",
                     window,
                     cx,
-                )
-                .prompt_err("Failed to connect", window, cx, |_, _, _| None);
+                    |_, _, _| None,
+                );
 
                 cx.spawn_in(window, async move |workspace, cx| {
                     let session = connect.await;

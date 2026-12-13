@@ -302,6 +302,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_tokio",
+ "host",
  "http_client",
  "indoc",
  "log",
@@ -377,6 +378,7 @@ dependencies = [
  "base64 0.22.1",
  "buffer_diff",
  "chrono",
+ "claude_limits",
  "claude_usage",
  "client",
  "clock",
@@ -398,6 +400,7 @@ dependencies = [
  "gpui",
  "gpui_tokio",
  "heapless",
+ "host",
  "html_to_markdown",
  "http_client",
  "idna",
@@ -1956,6 +1959,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1d728cc89cf3aee9ff92b05e62b19ee65a02b5702cff7d5a377e32c6ae29d8d"
 
 [[package]]
+name = "claude_limits"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures",
+ "http_client",
+ "log",
+ "serde",
+ "serde_json",
+ "smol",
+ "util",
+]
+
+[[package]]
 name = "claude_usage"
 version = "0.1.0"
 dependencies = [
@@ -1964,6 +1982,7 @@ dependencies = [
  "agent_servers",
  "anyhow",
  "chrono",
+ "claude_limits",
  "fs",
  "futures",
  "gpui",
@@ -1973,7 +1992,6 @@ dependencies = [
  "serde_json",
  "settings",
  "ui",
- "util",
  "workspace",
 ]
 
@@ -5006,9 +5024,11 @@ version = "0.1.0"
 dependencies = [
  "acp_thread",
  "agent-client-protocol",
+ "agent_servers",
  "agent_ui",
  "anyhow",
  "askpass",
+ "async-channel 2.5.0",
  "chrono",
  "collections",
  "credentials_provider",
@@ -5018,14 +5038,17 @@ dependencies = [
  "git",
  "git_hosting_providers",
  "gpui",
+ "host",
  "http_client",
  "log",
  "parking_lot",
  "pretty_assertions",
  "project",
+ "release_channel",
  "serde",
  "serde_json",
  "settings",
+ "tempfile",
  "util",
  "zed_actions",
  "zed_credentials_provider",
@@ -5706,6 +5729,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589533453244b0995c858700322199b2becb13b627df2851f64a2775d024abcf"
 dependencies = [
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "host"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "async-channel 2.5.0",
+ "chrono",
+ "claude_limits",
+ "collections",
+ "futures",
+ "http_client",
+ "log",
+ "parking_lot",
+ "rand 0.9.4",
+ "scheduler",
+ "serde",
+ "serde_json",
+ "sqlez",
+ "tempfile",
+ "util",
 ]
 
 [[package]]
@@ -11279,6 +11325,7 @@ dependencies = [
  "log",
  "parking_lot",
  "paths",
+ "rand 0.9.4",
  "release_channel",
  "rpc",
  "schemars 1.0.4",
@@ -11321,6 +11368,7 @@ dependencies = [
 name = "remote_server"
 version = "0.1.0"
 dependencies = [
+ "agent-client-protocol",
  "agent_servers",
  "agent_skills",
  "anyhow",
@@ -11343,6 +11391,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_tokio",
+ "host",
  "http_client",
  "image",
  "json_schema_store",
@@ -11364,6 +11413,7 @@ dependencies = [
  "reqwest_client",
  "rpc",
  "rust-embed",
+ "scheduler",
  "semver",
  "serde_json",
  "settings",
@@ -11378,9 +11428,12 @@ dependencies = [
  "thiserror 2.0.21",
  "toml_edit 0.22.27",
  "unindent",
+ "url",
  "util",
  "uuid",
  "watch",
+ "which",
+ "windows 0.62.2",
  "workspace",
  "worktree",
  "zlog",
@@ -12438,6 +12491,7 @@ dependencies = [
  "acp_thread",
  "action_log",
  "agent-client-protocol",
+ "agent_servers",
  "agent_settings",
  "agent_ui",
  "anyhow",
@@ -12449,11 +12503,13 @@ dependencies = [
  "editor",
  "extension",
  "fs",
+ "futures",
  "git",
  "git_ui",
  "git_ui_core",
  "github",
  "gpui",
+ "host",
  "http_client",
  "itertools 0.14.0",
  "language",
@@ -12461,6 +12517,7 @@ dependencies = [
  "menu",
  "node_runtime",
  "notifications",
+ "parking_lot",
  "picker",
  "platform_title_bar",
  "pretty_assertions",

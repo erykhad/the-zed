@@ -124,8 +124,28 @@ impl AgentConnectionStore {
         }
     }
 
+    /// Whether the store let its connections go, as when its project closes
+    /// or Zed quits.
+    pub fn is_shut_down(&self) -> bool {
+        self.shutdown.is_none()
+    }
+
     pub fn project(&self) -> &Entity<Project> {
         &self.project
+    }
+
+    /// Tells the sidebar's Host Thread list whether the agent runs in the
+    /// remote's Host.
+    fn note_connection(&self, connected: &AgentConnectedState, cx: &mut App) {
+        let Some(list) = crate::host_thread_list::HostThreadList::global(cx) else {
+            return;
+        };
+        let remote = self.project.read(cx).remote_connection_options(cx).cloned();
+        let agent_id = connected.connection.agent_id();
+        let through_host = crate::host_attach::is_host_connection(&connected.connection);
+        list.update(cx, |list, cx| {
+            list.connected_to_agent(remote.as_ref(), agent_id, through_host, cx)
+        });
     }
 
     pub fn entry(&self, key: &Agent) -> Option<&Entity<AgentConnectionEntry>> {
@@ -213,6 +233,7 @@ impl AgentConnectionStore {
                         if this.entries.get(&key) != entry.upgrade().as_ref() {
                             return;
                         }
+                        this.note_connection(&connected_state, cx);
 
                         entry
                             .update(cx, move |entry, cx| {

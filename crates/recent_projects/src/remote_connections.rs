@@ -1378,41 +1378,6 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    async fn test_new_connection_stops_reconnecting_client_of_same_workspace(
-        cx: &mut TestAppContext,
-        server_cx: &mut TestAppContext,
-    ) {
-        let (opts, paths, app_state, window, _headless) =
-            open_connected_remote_project(cx, server_cx).await;
-        let old_client = window_remote_client(window, cx);
-        old_client.update(cx, |client, cx| client.force_heartbeat_timeout(0, cx));
-
-        let new_window = open_remote_project(
-            opts,
-            paths,
-            app_state,
-            workspace::OpenOptions {
-                workspace_matching: workspace::WorkspaceMatching::None,
-                ..Default::default()
-            },
-            &mut cx.to_async(),
-        )
-        .await
-        .unwrap();
-
-        assert_ne!(new_window, window);
-        assert_eq!(
-            old_client.read_with(cx, |client, _| client.connection_state()),
-            ConnectionState::Disconnected
-        );
-        assert_eq!(
-            window_remote_client(new_window, cx)
-                .read_with(cx, |client, _| client.connection_state()),
-            ConnectionState::Connected
-        );
-    }
-
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update(|cx| {
             let state = AppState::test(cx);

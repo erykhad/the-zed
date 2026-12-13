@@ -45,7 +45,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Weak,
-        atomic::{AtomicU32, AtomicU64, Ordering::SeqCst},
+        atomic::{AtomicU32, Ordering::SeqCst},
     },
     time::{Duration, Instant},
 };
@@ -349,38 +349,24 @@ pub enum RemoteClientEvent {
 
 impl EventEmitter<RemoteClientEvent> for RemoteClient {}
 
-/// Identifies the socket on the remote server so that reconnects
-/// can re-join the same project.
-pub enum ConnectionIdentifier {
-    Setup(u64),
-    Workspace(i64),
-}
-
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-
-impl ConnectionIdentifier {
-    pub fn setup() -> Self {
-        Self::Setup(NEXT_ID.fetch_add(1, SeqCst))
-    }
-
-    // This string gets used in a socket name, and so must be relatively short.
-    // The total length of:
-    //   /home/{username}/.local/share/zed/server_state/{name}/stdout.sock
-    // Must be less than about 100 characters
-    //   https://unix.stackexchange.com/questions/367008/why-is-socket-path-length-limited-to-a-hundred-chars
-    // So our strings should be at most 20 characters or so.
-    fn to_string(&self, cx: &App) -> String {
-        let identifier_prefix = match ReleaseChannel::global(cx) {
-            ReleaseChannel::Stable => "".to_string(),
-            release_channel => format!("{}-", release_channel.dev_name()),
-        };
-        match self {
-            Self::Setup(setup_id) => format!("{identifier_prefix}setup-{setup_id}"),
-            Self::Workspace(workspace_id) => {
-                format!("{identifier_prefix}workspace-{workspace_id}",)
-            }
-        }
-    }
+/// Names the remote server of a new connection, so that reconnects re-join the same server.
+///
+/// The name is random rather than derived from local state such as a workspace id, because
+/// Zed processes on different machines can share one remote account, and their names must
+/// never collide.
+//
+// This string gets used in a socket name, and so must be relatively short.
+// The total length of:
+//   /home/{username}/.local/share/zed/server_state/{name}/stdout.sock
+// Must be less than about 100 characters
+//   https://unix.stackexchange.com/questions/367008/why-is-socket-path-length-limited-to-a-hundred-chars
+// So our strings should be at most 24 characters or so.
+fn new_server_name(cx: &App) -> String {
+    let prefix = match ReleaseChannel::global(cx) {
+        ReleaseChannel::Stable => "".to_string(),
+        release_channel => format!("{}-", release_channel.dev_name()),
+    };
+    format!("{prefix}{:016x}", rand::random::<u64>())
 }
 
 pub async fn connect(
@@ -413,13 +399,12 @@ pub fn has_active_connection(opts: &RemoteConnectionOptions, cx: &App) -> bool {
 
 impl RemoteClient {
     pub fn new(
-        unique_identifier: ConnectionIdentifier,
         remote_connection: Arc<dyn RemoteConnection>,
         cancellation: oneshot::Receiver<()>,
         delegate: Arc<dyn RemoteClientDelegate>,
         cx: &mut App,
     ) -> Task<Result<Option<Entity<Self>>>> {
-        let unique_identifier = unique_identifier.to_string(cx);
+        let unique_identifier = new_server_name(cx);
         cx.spawn(async move |cx| {
             let success = Box::pin(async move {
                 let (outgoing_tx, outgoing_rx) = mpsc::unbounded::<Envelope>();
@@ -448,17 +433,6 @@ impl RemoteClient {
                     state: Some(State::Connecting),
                     reconnect_task: None,
                 });
-
-                let superseded_client = cx.update(|cx| {
-                    let active_clients = &mut cx.default_global::<ActiveRemoteClients>().0;
-                    active_clients.retain(|_, client| client.upgrade().is_some());
-                    active_clients.insert(unique_identifier.clone(), this.downgrade())
-                });
-                if let Some(superseded_client) =
-                    superseded_client.and_then(|client| client.upgrade())
-                {
-                    superseded_client.update(cx, |client, cx| client.supersede(cx));
-                }
 
                 let mut io_task = remote_connection.start_proxy(
                     unique_identifier,
@@ -799,18 +773,6 @@ impl RemoteClient {
         Ok(())
     }
 
-    fn supersede(&mut self, cx: &mut Context<Self>) {
-        if !self.state_is(|state| state.can_reconnect() || state.is_reconnecting()) {
-            return;
-        }
-        log::info!(
-            "a new connection took over the remote server {}, stopping this client",
-            self.unique_identifier
-        );
-        self.reconnect_task = None;
-        self.set_state(State::ServerNotRunning, cx);
-    }
-
     fn heartbeat(
         this: WeakEntity<Self>,
         mut connection_activity_rx: mpsc::Receiver<()>,
@@ -1019,6 +981,13 @@ impl RemoteClient {
             return Err(anyhow!("no remote connection"));
         };
         connection.build_stdio_command(command)
+    }
+
+    pub fn build_host_attach_command(&self) -> Result<CommandTemplate> {
+        let Some(connection) = self.remote_connection() else {
+            return Err(anyhow!("no remote connection"));
+        };
+        connection.build_host_attach_command()
     }
 
     pub fn tcp_proxy_commands(
@@ -1244,15 +1213,7 @@ impl RemoteClient {
             .await
             .unwrap();
         client_cx
-            .update(|cx| {
-                Self::new(
-                    ConnectionIdentifier::setup(),
-                    connection,
-                    rx,
-                    Arc::new(MockDelegate),
-                    cx,
-                )
-            })
+            .update(|cx| Self::new(connection, rx, Arc::new(MockDelegate), cx))
             .await
             .unwrap()
             .unwrap()
@@ -1276,11 +1237,6 @@ struct ConnectionPool {
 }
 
 impl Global for ConnectionPool {}
-
-#[derive(Default)]
-struct ActiveRemoteClients(HashMap<String, WeakEntity<RemoteClient>>);
-
-impl Global for ActiveRemoteClients {}
 
 impl ConnectionPool {
     fn connect(
@@ -1545,6 +1501,11 @@ pub trait RemoteConnection: Send + Sync {
         Err(anyhow!(
             "stdio commands are not supported by this remote connection"
         ))
+    }
+    /// Runs `remote_server attach` on the remote: its stdio becomes a
+    /// connection to the remote's Host (ADR 0012).
+    fn build_host_attach_command(&self) -> Result<CommandTemplate> {
+        Err(anyhow!("this remote connection can't reach a Host"))
     }
     fn build_forward_ports_command(
         &self,
@@ -2139,13 +2100,7 @@ mod tests {
                 connection.connection_options(),
                 ConnectionPoolEntry::Connected(Arc::downgrade(&connection)),
             );
-            RemoteClient::new(
-                ConnectionIdentifier::setup(),
-                connection,
-                cancellation_rx,
-                Arc::new(MockDelegate),
-                cx,
-            )
+            RemoteClient::new(connection, cancellation_rx, Arc::new(MockDelegate), cx)
         });
 
         let (incoming_tx, mut outgoing_rx) = proxy_rx.next().await.unwrap();
@@ -2265,9 +2220,39 @@ mod tests {
         let error = cx
             .update(|cx| {
                 release_channel::init_test(Version::new(0, 0, 0), ReleaseChannel::Dev, cx);
+                RemoteClient::new(connection, cancellation_rx, Arc::new(MockDelegate), cx)
+            })
+            .await
+            .err()
+            .unwrap();
+
+        assert_eq!(error.to_string(), "Client exited with exit_code 255");
+        assert_eq!(cx.executor().now(), started_at);
+    }
+
+    #[gpui::test]
+    async fn test_each_connection_gets_its_own_random_server_name(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let (options, _, connect_guard) = MockConnection::new(cx, server_cx);
+        drop(connect_guard);
+        let mock_connection = cx
+            .update(|cx| {
+                cx.default_global::<MockConnectionRegistry>()
+                    .take(&options)
+                    .unwrap()
+            })
+            .await;
+        *mock_connection.proxy_exit_code.lock() = Some(255);
+        let connection: Arc<dyn RemoteConnection> = mock_connection.clone();
+        cx.update(|cx| release_channel::init_test(Version::new(0, 0, 0), ReleaseChannel::Dev, cx));
+
+        for _ in 0..2 {
+            let (_cancellation_tx, cancellation_rx) = oneshot::channel();
+            cx.update(|cx| {
                 RemoteClient::new(
-                    ConnectionIdentifier::setup(),
-                    connection,
+                    connection.clone(),
                     cancellation_rx,
                     Arc::new(MockDelegate),
                     cx,
@@ -2276,9 +2261,74 @@ mod tests {
             .await
             .err()
             .unwrap();
+        }
 
-        assert_eq!(error.to_string(), "Client exited with exit_code 255");
-        assert_eq!(cx.executor().now(), started_at);
+        let proxy_starts = mock_connection.proxy_starts.lock().clone();
+        assert_eq!(proxy_starts.len(), 2);
+        assert_ne!(proxy_starts[0].0, proxy_starts[1].0);
+        for (server_name, reconnect) in &proxy_starts {
+            assert!(!reconnect, "a new connection must start a fresh server");
+            let random_part = server_name
+                .strip_prefix("dev-")
+                .unwrap_or_else(|| panic!("{server_name} lacks the release channel prefix"));
+            assert_eq!(random_part.len(), 16, "{server_name}");
+            assert!(
+                random_part
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit()),
+                "{server_name}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_reconnect_reuses_the_server_name(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let (options, _, connect_guard) = MockConnection::new(cx, server_cx);
+        drop(connect_guard);
+        let mock_connection = cx
+            .update(|cx| {
+                cx.default_global::<MockConnectionRegistry>()
+                    .take(&options)
+                    .unwrap()
+            })
+            .await;
+        let (proxy_tx, mut proxy_rx) = mpsc::unbounded();
+        *mock_connection.proxy_tx.lock() = Some(proxy_tx);
+        let connection: Arc<dyn RemoteConnection> = mock_connection.clone();
+
+        let (_cancellation_tx, cancellation_rx) = oneshot::channel();
+        let initial_connection = cx.update(|cx| {
+            release_channel::init_test(Version::new(0, 0, 0), ReleaseChannel::Dev, cx);
+            cx.default_global::<ConnectionPool>().connections.insert(
+                connection.connection_options(),
+                ConnectionPoolEntry::Connected(Arc::downgrade(&connection)),
+            );
+            RemoteClient::new(connection, cancellation_rx, Arc::new(MockDelegate), cx)
+        });
+
+        let (incoming_tx, mut outgoing_rx) = proxy_rx.next().await.unwrap();
+        outgoing_rx.next().await.unwrap();
+        incoming_tx
+            .unbounded_send(proto::RemoteStarted {}.into_envelope(0, None, None))
+            .unwrap();
+        outgoing_rx.next().await.unwrap();
+        let ping = outgoing_rx.next().await.unwrap();
+        incoming_tx
+            .unbounded_send(proto::Ack {}.into_envelope(1, Some(ping.id), None))
+            .unwrap();
+        let remote = initial_connection.await.unwrap().unwrap();
+
+        remote.update(cx, |remote, cx| remote.reconnect(cx).unwrap());
+        proxy_rx.next().await.unwrap();
+
+        let proxy_starts = mock_connection.proxy_starts.lock().clone();
+        assert_eq!(proxy_starts.len(), 2);
+        assert!(!proxy_starts[0].1);
+        assert!(proxy_starts[1].1);
+        assert_eq!(proxy_starts[0].0, proxy_starts[1].0);
     }
 
     #[gpui::test]

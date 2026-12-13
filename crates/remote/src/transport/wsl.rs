@@ -1,6 +1,6 @@
 use crate::{
     RemoteArch, RemoteClientDelegate, RemoteOs, RemotePlatform,
-    command::{RemoteCommand, home_stdio_launcher_command},
+    command::{RemoteCommand, home_host_attach_command, home_stdio_launcher_command},
     remote_client::{CommandTemplate, Interactive, RemoteConnection, RemoteConnectionOptions},
     transport::{HOME_DIR_ARGS, HOME_DIR_PROGRAM, parse_home_dir, parse_platform, parse_shell},
 };
@@ -644,6 +644,40 @@ impl RemoteConnection for WslRemoteConnection {
             },
             command.encode()?,
         ))
+    }
+
+    fn build_host_attach_command(&self) -> Result<CommandTemplate> {
+        let remote_binary_path = self
+            .remote_binary_path
+            .as_ref()
+            .context("Remote binary path not set")?;
+        let exec = home_host_attach_command(
+            self.shell_kind,
+            self.home_dir.as_deref(),
+            &remote_binary_path.display(PathStyle::Unix),
+        )?;
+        let (shell, shell_args) =
+            ShellBuilder::new(&Shell::Program(self.shell.clone()), false).build(Some(exec), &[]);
+        let mut args = vec![
+            String::from("--distribution"),
+            self.connection_options.distro_name.clone(),
+        ];
+        if let Some(user) = &self.connection_options.user {
+            args.push(String::from("--user"));
+            args.push(user.clone());
+        }
+        args.extend([
+            String::from("--cd"),
+            String::from("~"),
+            String::from("--"),
+            shell,
+        ]);
+        args.extend(shell_args);
+        Ok(CommandTemplate {
+            program: String::from("wsl.exe"),
+            args,
+            env: HashMap::default(),
+        })
     }
 
     fn build_forward_ports_command(

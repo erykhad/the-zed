@@ -19,6 +19,7 @@ members = [
     "crates/breadcrumbs",
     "crates/buffer_diff",
     "crates/call_hierarchy",
+    "crates/claude_limits",
     "crates/claude_usage",
     "crates/cli",
     "crates/client",
@@ -80,6 +81,7 @@ members = [
     "crates/gpui_wgpu",
     "crates/gpui_windows",
     "crates/grammars",
+    "crates/host",
     "crates/html_to_markdown",
     "crates/http_client",
     "crates/http_client_tls",
@@ -236,6 +238,7 @@ auto_update_ui = { path = "crates/auto_update_ui" }
 breadcrumbs = { path = "crates/breadcrumbs" }
 buffer_diff = { path = "crates/buffer_diff" }
 call_hierarchy = { path = "crates/call_hierarchy" }
+claude_limits = { path = "crates/claude_limits" }
 claude_usage = { path = "crates/claude_usage" }
 cli = { path = "crates/cli", default-features = false }
 client = { path = "crates/client" }
@@ -297,6 +300,7 @@ gpui_util = { path = "crates/gpui_util" }
 gpui_wgpu = { path = "crates/gpui_wgpu" }
 gpui_windows = { path = "crates/gpui_windows", default-features = false }
 grammars = { path = "crates/grammars" }
+host = { path = "crates/host" }
 html_to_markdown = { path = "crates/html_to_markdown" }
 http_client = { path = "crates/http_client" }
 http_client_tls = { path = "crates/http_client_tls" }

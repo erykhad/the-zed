@@ -13,6 +13,10 @@ pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
 pub mod hand_off;
+use conversation_view::host_attach;
+#[cfg(test)]
+mod host_attach_tests;
+pub mod host_thread_list;
 mod host_threads;
 mod mention_image;
 mod mention_set;
@@ -540,6 +544,7 @@ pub fn init(fs: Arc<dyn Fs>, language_registry: Arc<LanguageRegistry>, cx: &mut 
     host_threads::init(cx);
     context_server_configuration::init(language_registry, fs.clone(), cx);
     thread_metadata_store::init(cx);
+    host_thread_list::init(cx);
     terminal_thread_metadata_store::init(cx);
     cx.observe_new(|_workspace: &mut Workspace, window, cx| {
         if window.is_some() {

@@ -82,6 +82,7 @@ use crate::completion_provider::AgentContextSelection;
 use crate::entry_view_state::{EntryViewEvent, ViewEvent};
 use crate::host_threads::HostThreads;
 use crate::message_editor::{InputAttempt, MessageEditor, MessageEditorEvent};
+use host_attach::EarlierHostPage;
 
 use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore};
 use crate::{
@@ -101,6 +102,7 @@ const TOKEN_THRESHOLD: u64 = 250;
 pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis(250);
 
 pub(crate) mod elicitation;
+pub(crate) mod host_attach;
 mod subagent_card;
 mod thread_search_bar;
 mod thread_view;
@@ -111,8 +113,14 @@ pub(crate) enum ThreadError {
     Refusal,
     AuthenticationRequired(SharedString),
     MaxOutputTokens,
-    UsageLimit { message: SharedString },
-    Other { message: SharedString },
+    UsageLimit {
+        message: SharedString,
+        /// The turn error's data, which can say when the limit resets.
+        error_data: Option<serde_json::Value>,
+    },
+    Other {
+        message: SharedString,
+    },
 }
 
 impl From<anyhow::Error> for ThreadError {
@@ -134,7 +142,11 @@ impl From<&anyhow::Error> for ThreadError {
                     .into(),
             )
         } else if let Some(message) = claude_usage::usage_limit_message(error) {
-            Self::UsageLimit { message }
+            Self::UsageLimit {
+                message,
+                error_data: ProtocolErrorInfo::from_error(error)
+                    .and_then(|info| info.data.cloned()),
+            }
         } else {
             Self::Other {
                 message: format!("{:#}", error).into(),
@@ -560,6 +572,9 @@ pub struct ConversationView {
     /// Shared with the child [`ThreadView`] when one is constructed.
     pub(crate) code_span_resolver: AgentCodeSpanResolver,
     request_elicitation_form_states: HashMap<ElicitationEntryId, ElicitationFormState>,
+    /// Follows the Host the Thread was last shown from, if any, which it
+    /// Attaches to again when the remote reconnects.
+    host_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -836,6 +851,7 @@ impl ConversationView {
                 Self::handle_agent_servers_updated,
             ),
         ];
+        subscriptions.extend(Self::attach_again_on_reconnect(&project, window, cx));
         subscriptions.push(cx.subscribe(&project, {
             let resolver = code_span_resolver.clone();
             move |_this: &mut Self, _project, event: &project::Event, cx| {
@@ -883,6 +899,7 @@ impl ConversationView {
                 project,
                 initial_content,
                 true,
+                None,
                 window,
                 cx,
             ),
@@ -899,6 +916,7 @@ impl ConversationView {
             draft_prompt_persist_task: None,
             code_span_resolver,
             request_elicitation_form_states: HashMap::default(),
+            host_subscription: None,
             _subscriptions: subscriptions,
             focus_handle: cx.focus_handle(),
         }
@@ -1042,6 +1060,7 @@ impl ConversationView {
             // Explicit retries, including after a successful login, must reach the agent
             // even if its last reported snapshot still says signed out.
             false,
+            None,
             window,
             cx,
         );
@@ -1066,6 +1085,7 @@ impl ConversationView {
         project: Entity<Project>,
         initial_content: Option<AgentInitialContent>,
         preflight_new_session: bool,
+        earlier_page: Option<EarlierHostPage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ServerState {
@@ -1137,9 +1157,24 @@ impl ConversationView {
             else {
                 return;
             };
+            if let Some(thread_id) = this.read_with(cx, |this, _| this.thread_id).log_err() {
+                host_attach::send_zed_thread_id(&connection, resume_session_id.as_ref(), thread_id);
+            }
             let result = if let Some(session_id) = resume_session_id.clone() {
                 cx.update(|_, cx| {
-                    if let Some(thread) = HostThreads::held_session(&connection, &session_id, cx) {
+                    let host = host_attach::host_connection(&connection);
+                    if let Some((page, host)) = earlier_page.zip(host) {
+                        host.load_session_from_turn(
+                            session_id,
+                            project.clone(),
+                            session_work_dirs,
+                            title,
+                            page.from_turn,
+                            cx,
+                        )
+                    } else if let Some(thread) =
+                        HostThreads::held_session(&connection, &session_id, cx)
+                    {
                         Task::ready(Ok(thread))
                     } else if connection.supports_load_session() {
                         connection.clone().load_session(
@@ -1262,6 +1297,7 @@ impl ConversationView {
                         this.root_session_id = Some(root_session_id.clone());
                         let request_elicitation_subscription =
                             Self::request_elicitation_subscription(&connection, cx);
+                        this.observe_host(&connection, &current, earlier_page, window, cx);
                         this.set_server_state(
                             ServerState::Connected(ConnectedServerState {
                                 connection,
@@ -2017,6 +2053,13 @@ impl ConversationView {
                     self.notify_with_sound("Agent stopped due to an error", window, cx);
                 }
             }
+            AcpThreadEvent::ConnectionLost
+                if host_attach::is_host_connection(thread.read(cx).connection())
+                    && self.root_session_id.as_ref() == Some(thread.read(cx).session_id()) =>
+            {
+                let connection = thread.read(cx).connection().clone();
+                self.attach_to_host_again(connection, window, cx);
+            }
             AcpThreadEvent::ConnectionLost => {
                 self.handle_load_error(
                     LoadError::Other(
@@ -2213,7 +2256,7 @@ impl ConversationView {
                         if let Err(err) = result {
                             this.authentication_failed(err, cx);
                         } else {
-                            this.authentication_succeeded(window, cx);
+                            this.terminal_sign_in_finished(&connection, window, cx);
                         }
                         this.auth_task.take()
                     })
@@ -16526,6 +16569,27 @@ pub(crate) mod tests {
         Entity<AcpThread>,
         &mut VisualTestContext,
     ) {
+        run_into_usage_limit_with_error_data(
+            connection,
+            rejected_until,
+            json!({"errorKind": "rate_limit"}),
+            cx,
+        )
+        .await
+    }
+
+    /// `rejected_until` comes in a usage update before the turn fails with
+    /// an error carrying `error_data`.
+    async fn run_into_usage_limit_with_error_data(
+        connection: StubAgentConnection,
+        rejected_until: Option<chrono::DateTime<chrono::Utc>>,
+        error_data: serde_json::Value,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ThreadView>,
+        Entity<AcpThread>,
+        &mut VisualTestContext,
+    ) {
         let limited = connection.defer_next_prompt_response();
         let (conversation, cx) =
             setup_conversation_view(StubAgentServer::new(connection), cx).await;
@@ -16560,7 +16624,7 @@ pub(crate) mod tests {
                     -32603,
                     format!("Internal error: {USAGE_LIMIT_MESSAGE}"),
                 )
-                .data(json!({"errorKind": "rate_limit"}))
+                .data(error_data)
             )))
             .expect("limited turn");
         cx.run_until_parked();
@@ -16585,7 +16649,7 @@ pub(crate) mod tests {
         view.read_with(cx, |view, _| {
             assert!(matches!(
                 &view.thread_error,
-                Some(ThreadError::UsageLimit { message }) if message.as_ref() == USAGE_LIMIT_MESSAGE
+                Some(ThreadError::UsageLimit { message, .. }) if message.as_ref() == USAGE_LIMIT_MESSAGE
             ));
             assert!(view.is_waiting_for_usage_limit());
         });
@@ -16602,6 +16666,30 @@ pub(crate) mod tests {
             assert!(view.thread_error.is_none());
             assert!(!view.is_waiting_for_usage_limit());
         });
+    }
+
+    #[gpui::test]
+    async fn test_claude_thread_continues_at_the_reset_time_its_turn_error_reports(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let connection =
+            StubAgentConnection::new().with_agent_id(agent_servers::CLAUDE_AGENT_ID.into());
+        // The Host reads the turn error's rate limit info first too.
+        let resets_at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+        let later = resets_at + chrono::TimeDelta::hours(3);
+        let error_data = json!({
+            "errorKind": "rate_limit",
+            "rateLimit": {"status": "rejected", "resetsAt": resets_at.timestamp()},
+        });
+        let (view, thread, cx) =
+            run_into_usage_limit_with_error_data(connection, Some(later), error_data, cx).await;
+        assert!(view.read_with(cx, |view, _| view.is_waiting_for_usage_limit()));
+
+        cx.executor()
+            .advance_clock(Duration::from_secs(60 * 60 + 2 * 60));
+        cx.run_until_parked();
+        assert!(has_continuation_prompt(&thread, cx));
     }
 
     #[gpui::test]

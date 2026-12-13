@@ -4,7 +4,7 @@ use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::{Context as _, Result};
 use collections::HashSet;
 use fs::Fs;
-use gpui::{App, AppContext as _, Entity, Task};
+use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
 use project::{
     Project,
     agent_server_store::{AgentId, AllAgentServersSettings},
@@ -14,7 +14,7 @@ use std::{rc::Rc, sync::Arc};
 use ui::IconName;
 
 pub const GEMINI_ID: &str = "gemini";
-pub const CLAUDE_AGENT_ID: &str = "claude-acp";
+pub use host::CLAUDE_AGENT_ID;
 pub const CODEX_ID: &str = "codex-acp";
 pub const CURSOR_ID: &str = "cursor";
 
@@ -250,21 +250,42 @@ impl AgentServer for CustomAgentServer {
             }
         }
         let store = delegate.store.downgrade();
+        let host_target = crate::acp::host_target(&project, cx);
         cx.spawn(async move |cx| {
-            let command = store
-                .update(cx, |store, cx| {
-                    let agent = store.get_external_agent(&agent_id).with_context(|| {
-                        format!("Custom agent server `{}` is not registered", agent_id)
-                    })?;
-                    if let Some(new_version_available_tx) = delegate.new_version_available {
-                        agent.set_new_version_available_tx(new_version_available_tx);
-                    }
-                    if let Some(loading_status_tx) = delegate.loading_status {
-                        agent.set_loading_status_tx(loading_status_tx);
-                    }
-                    anyhow::Ok(agent.get_command(vec![], extra_env, &mut cx.to_async()))
-                })??
-                .await?;
+            let resolve_command = {
+                let agent_id = agent_id.clone();
+                let store = store.clone();
+                async move |cx: &mut AsyncApp| {
+                    store
+                        .update(cx, |store, cx| {
+                            let agent = store.get_external_agent(&agent_id).with_context(|| {
+                                format!("Custom agent server `{}` is not registered", agent_id)
+                            })?;
+                            if let Some(new_version_available_tx) = delegate.new_version_available {
+                                agent.set_new_version_available_tx(new_version_available_tx);
+                            }
+                            if let Some(loading_status_tx) = delegate.loading_status {
+                                agent.set_loading_status_tx(loading_status_tx);
+                            }
+                            anyhow::Ok(agent.get_command(vec![], extra_env, &mut cx.to_async()))
+                        })??
+                        .await
+                }
+            };
+            if let Some(target) = host_target {
+                return crate::acp::connect_through_host(
+                    agent_id,
+                    project,
+                    target?,
+                    resolve_command,
+                    store,
+                    default_mode,
+                    default_config_options,
+                    cx,
+                )
+                .await;
+            }
+            let command = resolve_command(cx).await?;
             let connection = crate::acp::connect(
                 agent_id,
                 project,

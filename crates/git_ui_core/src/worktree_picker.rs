@@ -2741,14 +2741,12 @@ pub async fn open_remote_worktree(
             .prompt
             .clone();
 
-        remote_connection::connect(
-            remote::remote_client::ConnectionIdentifier::setup(),
-            connection_options.clone(),
-            prompt,
+        remote_connection::connect(connection_options.clone(), prompt, window, cx).prompt_err(
+            "Failed to connect",
             window,
             cx,
+            |_, _, _| None,
         )
-        .prompt_err("Failed to connect", window, cx, |_, _, _| None)
     })?;
 
     let session = connect_task.await;

@@ -977,6 +977,26 @@ impl RemoteConnection for DockerExecConnection {
         ))
     }
 
+    fn build_host_attach_command(&self) -> Result<CommandTemplate> {
+        let mut args = vec![
+            String::from("exec"),
+            String::from("-u"),
+            self.connection_options.remote_user.clone(),
+        ];
+        push_environment(&mut args, &self.connection_options.remote_env);
+        args.extend([
+            String::from("-i"),
+            self.connection_options.container_id.clone(),
+            self.remote_binary_path()?,
+            String::from("attach"),
+        ]);
+        Ok(CommandTemplate {
+            program: self.docker_cli().to_string(),
+            args,
+            env: HashMap::default(),
+        })
+    }
+
     fn build_forward_ports_command(
         &self,
         _forwards: Vec<(u16, String, u16)>,

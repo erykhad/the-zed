@@ -18,6 +18,7 @@ agent-client-protocol.workspace = true
 agent_servers.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
+claude_limits.workspace = true
 fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
@@ -27,7 +28,6 @@ serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 ui.workspace = true
-util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
