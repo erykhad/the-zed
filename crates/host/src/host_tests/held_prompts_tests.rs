@@ -319,7 +319,10 @@ fn a_held_prompt_keeps_the_host_up_until_it_expires() {
 
         scheduler.advance_clock(PROMPT_EXPIRY - Duration::from_secs(1));
         scheduler.run();
-        assert!(!exit.is_ready(), "a prompt waiting for you keeps the Host up");
+        assert!(
+            !exit.is_ready(),
+            "a prompt waiting for you keeps the Host up"
+        );
 
         scheduler.advance_clock(Duration::from_secs(1));
         scheduler.run();

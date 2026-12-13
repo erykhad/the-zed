@@ -8,7 +8,7 @@ use acp_thread::ThreadStatus;
 use action_log::DiffStats;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::{AgentSettings, THREADS_LIST_MAX_WIDTH, THREADS_LIST_MIN_WIDTH};
-use agent_ui::host_thread_list::{HostThreadList, HostThreadStatus, ThreadStatus as HostStatus};
+use agent_ui::host_thread_list::{HostThreadList, HostThreadStatus, ListedThreadStatus};
 use agent_ui::terminal_thread_metadata_store::{
     TerminalThreadMetadata, TerminalThreadMetadataStore, terminal_title_prefix,
 };
@@ -8171,12 +8171,12 @@ fn thread_can_change(metadata: &ThreadMetadata, cx: &App) -> bool {
     HostThreadList::global(cx).is_none_or(|list| list.read(cx).can_change(metadata))
 }
 
-fn agent_thread_status(host_status: &HostThreadStatus) -> AgentThreadStatus {
+fn agent_thread_status(host_status: &ListedThreadStatus) -> AgentThreadStatus {
     match host_status.status {
-        HostStatus::Running => AgentThreadStatus::Running,
-        HostStatus::WaitingForYou => AgentThreadStatus::WaitingForConfirmation,
-        HostStatus::NeedsSignIn => AgentThreadStatus::Error,
-        HostStatus::WaitingForUsageReset | HostStatus::Stopped | HostStatus::Unknown => {
+        HostThreadStatus::Running => AgentThreadStatus::Running,
+        HostThreadStatus::WaitingForYou => AgentThreadStatus::WaitingForConfirmation,
+        HostThreadStatus::NeedsSignIn => AgentThreadStatus::Error,
+        HostThreadStatus::WaitingForUsageReset | HostThreadStatus::Stopped | HostThreadStatus::Unknown => {
             AgentThreadStatus::Completed
         }
     }
@@ -8185,14 +8185,14 @@ fn agent_thread_status(host_status: &HostThreadStatus) -> AgentThreadStatus {
 /// The time a Host Thread row shows, with what its status icon can't say:
 /// a usage-reset wait and when it ends, a needed sign-in, and that the
 /// status is only the last one Zed heard while the remote is unreachable.
-fn host_status_label(host_status: &HostThreadStatus, time: SharedString) -> SharedString {
+fn host_status_label(host_status: &ListedThreadStatus, time: SharedString) -> SharedString {
     let status = match host_status.status {
-        HostStatus::WaitingForUsageReset => host_status.usage_limit_label(),
-        HostStatus::NeedsSignIn => Some("Needs sign-in".to_string()),
-        HostStatus::Running
-        | HostStatus::WaitingForYou
-        | HostStatus::Stopped
-        | HostStatus::Unknown => None,
+        HostThreadStatus::WaitingForUsageReset => host_status.usage_limit_label(),
+        HostThreadStatus::NeedsSignIn => Some("Needs sign-in".to_string()),
+        HostThreadStatus::Running
+        | HostThreadStatus::WaitingForYou
+        | HostThreadStatus::Stopped
+        | HostThreadStatus::Unknown => None,
     };
     let last_known = host_status.last_known.then_some("Last known");
     status

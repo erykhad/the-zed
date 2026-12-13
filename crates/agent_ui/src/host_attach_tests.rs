@@ -11,7 +11,7 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v2::{self, Responder, schema as acp},
 };
-use agent_servers::{CustomAgentServer, HostConnector, ReplayPage, ThreadStatus};
+use agent_servers::{CustomAgentServer, HostConnector, HostThreadStatus, ReplayPage};
 use anyhow::anyhow;
 use fs::FakeFs;
 use futures::{channel::oneshot, future::BoxFuture};
@@ -658,7 +658,7 @@ async fn test_a_host_thread_shows_when_it_continues_after_a_usage_limit_and_can_
         .expect("Host connection");
     assert_eq!(
         host_state.read_with(&window_cx, |host, _| host.status(&SESSION_ID.into())),
-        Some(ThreadStatus::Stopped),
+        Some(HostThreadStatus::Stopped),
         "Don't Continue reaches the Host as Stop"
     );
     assert_eq!(
@@ -855,7 +855,7 @@ async fn test_unknown_host_extensions_are_ignored(cx: &mut TestAppContext) {
         let host = view.host_connection_state().expect("Host connection");
         host.read(cx).status(&SESSION_ID.into())
     });
-    assert_eq!(status, Some(agent_servers::ThreadStatus::Unknown));
+    assert_eq!(status, Some(agent_servers::HostThreadStatus::Unknown));
 }
 
 /// A Host that answers `initialize` and `session/new`, and lets the test

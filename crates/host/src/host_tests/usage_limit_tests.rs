@@ -431,7 +431,10 @@ fn a_usage_reset_wait_keeps_the_host_up_until_it_ends() {
         assert!(!host.is_waiting_for_usage_reset());
         scheduler.advance_clock(IDLE_TIMEOUT - Duration::from_secs(1));
         scheduler.run();
-        assert!(!exit.is_ready(), "the idle timeout starts when the wait ends");
+        assert!(
+            !exit.is_ready(),
+            "the idle timeout starts when the wait ends"
+        );
 
         scheduler.advance_clock(Duration::from_secs(1));
         scheduler.run();

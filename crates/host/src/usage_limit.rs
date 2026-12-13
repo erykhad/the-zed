@@ -5,7 +5,7 @@
 //! time.
 
 use crate::{
-    Host, HostInner, HostState, LaunchDescription, RunningAgent, ThreadKey, ThreadStatus,
+    Host, HostInner, HostState, HostThreadStatus, LaunchDescription, RunningAgent, ThreadKey,
     ThreadStatusNotification,
 };
 use agent_client_protocol::{Error, UntypedMessage, v2::schema as acp};
@@ -97,9 +97,9 @@ impl UsageLimit {
     /// waiting, with the reset time.
     pub(crate) fn apply_to(&self, notification: &mut ThreadStatusNotification) {
         if let Some(wait) = &self.wait
-            && notification.status == ThreadStatus::Stopped
+            && notification.status == HostThreadStatus::Stopped
         {
-            notification.status = ThreadStatus::WaitingForUsageReset;
+            notification.status = HostThreadStatus::WaitingForUsageReset;
             notification.resets_at = wait.resets_at;
             notification.reset_time_unknown = wait.reset_time_unknown;
         }

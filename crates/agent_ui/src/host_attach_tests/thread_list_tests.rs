@@ -3,10 +3,10 @@
 //! while it isn't.
 
 use super::*;
-use crate::host_thread_list::{HostThreadList, HostThreadStatus};
+use crate::host_thread_list::{HostThreadList, ListedThreadStatus};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use agent_client_protocol::v2::InitializeOutcome;
-use agent_servers::ThreadStatus;
+use agent_servers::HostThreadStatus;
 use project::{AgentId, WorktreePaths};
 use std::{path::PathBuf, time::Duration};
 use util::path_list::PathList;
@@ -128,7 +128,7 @@ fn thread_list(cx: &mut TestAppContext) -> Entity<HostThreadList> {
     cx.update(|cx| HostThreadList::global(cx).expect("Thread list"))
 }
 
-fn host_status(cx: &mut TestAppContext) -> Option<HostThreadStatus> {
+fn host_status(cx: &mut TestAppContext) -> Option<ListedThreadStatus> {
     let row = listed_row(cx)?;
     cx.update(|cx| {
         HostThreadList::global(cx)
@@ -164,8 +164,8 @@ async fn test_sidebar_lists_host_threads_with_statuses_without_a_replay(cx: &mut
     assert_eq!(row.folder_paths().paths(), [Path::new(path!("/project"))]);
     assert_eq!(
         host_status(cx),
-        Some(HostThreadStatus {
-            status: ThreadStatus::Running,
+        Some(ListedThreadStatus {
+            status: HostThreadStatus::Running,
             resets_at: None,
             reset_time_unknown: false,
             last_known: false,
@@ -190,7 +190,7 @@ async fn test_sidebar_lists_host_threads_with_statuses_without_a_replay(cx: &mut
     cx.run_until_parked();
     assert_eq!(
         host_status(cx).map(|status| status.status),
-        Some(ThreadStatus::Stopped)
+        Some(HostThreadStatus::Stopped)
     );
     let second = cx.update(|cx| {
         ThreadMetadataStore::global(cx)
@@ -233,8 +233,8 @@ async fn test_unreachable_host_threads_show_as_last_known_and_cannot_change(
     assert!(listed_row(cx).is_some(), "the cached Thread still lists");
     assert_eq!(
         host_status(cx),
-        Some(HostThreadStatus {
-            status: ThreadStatus::Running,
+        Some(ListedThreadStatus {
+            status: HostThreadStatus::Running,
             resets_at: None,
             reset_time_unknown: false,
             last_known: true,
@@ -362,7 +362,7 @@ async fn test_waiting_host_thread_raises_the_thread_needs_you_notification(
     cx.run_until_parked();
     assert_eq!(
         host_status(cx).map(|status| status.status),
-        Some(ThreadStatus::WaitingForYou)
+        Some(HostThreadStatus::WaitingForYou)
     );
     let notifications = cx.delivered_system_notifications();
     assert_eq!(notifications.len(), 1, "{notifications:?}");
@@ -558,7 +558,7 @@ async fn test_a_session_list_that_fails_partway_leaves_the_cache_unchanged(
     assert!(row_of("session-2", cx).is_some(), "both pages were listed");
     assert_eq!(
         host_status(cx).map(|status| status.status),
-        Some(ThreadStatus::Running)
+        Some(HostThreadStatus::Running)
     );
 
     serving.borrow_mut().clear();
@@ -572,8 +572,8 @@ async fn test_a_session_list_that_fails_partway_leaves_the_cache_unchanged(
     );
     assert_eq!(
         host_status(cx),
-        Some(HostThreadStatus {
-            status: ThreadStatus::Running,
+        Some(ListedThreadStatus {
+            status: HostThreadStatus::Running,
             resets_at: None,
             reset_time_unknown: false,
             last_known: true,

@@ -1,4 +1,4 @@
-use crate::{Host, ThreadStatus};
+use crate::{Host, HostThreadStatus};
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
 use scheduler::{Instant, Task};
 use std::time::Duration;
@@ -39,13 +39,13 @@ pub enum ExitReason {
 /// Whether a Thread in `status` keeps the Host up. A usage-reset wait counts
 /// through `Host::is_waiting_for_usage_reset` instead, which leaves out a
 /// wait with no known reset time.
-pub(crate) fn keeps_host_up(status: ThreadStatus) -> bool {
+pub(crate) fn keeps_host_up(status: HostThreadStatus) -> bool {
     match status {
-        ThreadStatus::Running | ThreadStatus::WaitingForYou => true,
-        ThreadStatus::NeedsSignIn
-        | ThreadStatus::Stopped
-        | ThreadStatus::WaitingForUsageReset
-        | ThreadStatus::Unknown => false,
+        HostThreadStatus::Running | HostThreadStatus::WaitingForYou => true,
+        HostThreadStatus::NeedsSignIn
+        | HostThreadStatus::Stopped
+        | HostThreadStatus::WaitingForUsageReset
+        | HostThreadStatus::Unknown => false,
     }
 }
 

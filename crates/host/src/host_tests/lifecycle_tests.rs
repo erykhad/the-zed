@@ -162,7 +162,10 @@ fn clients_get_the_host_notices() {
 
         host.add_notice(HostNotice::LogindKillsHost);
         scheduler.run();
-        assert_eq!(early_client.take_notifications(), std::slice::from_ref(&notice));
+        assert_eq!(
+            early_client.take_notifications(),
+            std::slice::from_ref(&notice)
+        );
 
         let late_client = FakeClient::attach(&host, &executor).await;
         late_client.initialize(AGENT_ID).await.expect("initialize");

@@ -3,7 +3,7 @@
 //! a session from before the Host, and stopping agent processes nobody uses.
 
 use crate::{
-    AgentStartup, ClientId, Host, HostState, RunningAgent, ThreadKey, ThreadStatus,
+    AgentStartup, ClientId, Host, HostState, HostThreadStatus, RunningAgent, ThreadKey,
     records::{self, LogEntry},
     respond, session_location,
 };
@@ -45,15 +45,15 @@ pub(crate) struct IdleSince(Instant);
 
 /// Whether a Thread with this status needs its agent process. A Thread
 /// waiting for a usage reset doesn't: the continue message relaunches it.
-fn keeps_agent_running(status: ThreadStatus) -> bool {
+fn keeps_agent_running(status: HostThreadStatus) -> bool {
     match status {
-        ThreadStatus::Running | ThreadStatus::WaitingForYou => true,
+        HostThreadStatus::Running | HostThreadStatus::WaitingForYou => true,
         // The Host continues the Thread after the reset, which relaunches the
         // agent, so the agent can stop meanwhile.
-        ThreadStatus::NeedsSignIn
-        | ThreadStatus::Stopped
-        | ThreadStatus::WaitingForUsageReset
-        | ThreadStatus::Unknown => false,
+        HostThreadStatus::NeedsSignIn
+        | HostThreadStatus::Stopped
+        | HostThreadStatus::WaitingForUsageReset
+        | HostThreadStatus::Unknown => false,
     }
 }
 

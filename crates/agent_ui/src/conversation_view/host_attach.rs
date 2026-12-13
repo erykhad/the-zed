@@ -10,7 +10,8 @@ use crate::thread_metadata_store::ThreadId;
 use acp_thread::{AcpThread, AgentConnection, AgentThreadEntry};
 use agent_client_protocol::v2::schema as acp;
 use agent_servers::{
-    AcpV2Connection, HostConnectionEvent, HostConnectionState, HostNotice, ReplayPage, ThreadStatus,
+    AcpV2Connection, HostConnectionEvent, HostConnectionState, HostNotice, HostThreadStatus,
+    ReplayPage,
 };
 use claude_limits::CONTINUE_DELAY_AFTER_RESET;
 use gpui::{
@@ -70,7 +71,7 @@ pub(super) fn usage_limit_phase(
         .thread(thread.session_id())?
         .status
         .as_ref()?;
-    if status.status != ThreadStatus::WaitingForUsageReset {
+    if status.status != HostThreadStatus::WaitingForUsageReset {
         return None;
     }
     Some(if status.reset_time_unknown {
@@ -358,7 +359,7 @@ impl ConversationView {
         let Some(session_id) = self.root_session_id.clone() else {
             return;
         };
-        if host.read(cx).status(&session_id) != Some(ThreadStatus::NeedsSignIn) {
+        if host.read(cx).status(&session_id) != Some(HostThreadStatus::NeedsSignIn) {
             return;
         }
         let Some(connected) = self.as_connected_mut() else {

@@ -7,7 +7,7 @@
 //! up.
 
 use crate::{
-    AgentId, ClientId, Host, HostState, ThreadKey, ThreadStatus, keeps_host_up,
+    AgentId, ClientId, Host, HostState, HostThreadStatus, ThreadKey, keeps_host_up,
     pull_requests::ThreadGitHub,
     records::{ThreadRecordNotification, session_entry},
     respond, zed_meta,
@@ -78,7 +78,7 @@ pub struct ListedThreadMeta {
 #[serde(rename_all = "camelCase")]
 pub struct ListedThreadDetails {
     pub agent: String,
-    pub status: ThreadStatus,
+    pub status: HostThreadStatus,
     #[serde(default)]
     pub resets_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]

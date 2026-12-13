@@ -14,7 +14,7 @@ pub const LAST_TURNS_REPLAY_CURSOR: &str = "_zed/last_turns";
 /// doesn't know as `Unknown`, so that a newer Host can add statuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ThreadStatus {
+pub enum HostThreadStatus {
     Running,
     /// A permission prompt or a question waits for a screen to answer it.
     WaitingForYou,
@@ -36,7 +36,7 @@ pub enum ThreadStatus {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadStatusNotification {
     pub session_id: acp::SessionId,
-    pub status: ThreadStatus,
+    pub status: HostThreadStatus,
     /// While waiting for the usage reset: when the limit resets, once the
     /// Host knows. The Host continues the Thread a little after that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,7 +48,7 @@ pub struct ThreadStatusNotification {
 }
 
 impl ThreadStatusNotification {
-    pub fn new(session_id: acp::SessionId, status: ThreadStatus) -> Self {
+    pub fn new(session_id: acp::SessionId, status: HostThreadStatus) -> Self {
         Self {
             session_id,
             status,
@@ -312,15 +312,15 @@ impl ThreadLog {
         json!({"sessionId": session_id, "update": state})
     }
 
-    pub(crate) fn status(&self) -> ThreadStatus {
+    pub(crate) fn status(&self) -> HostThreadStatus {
         match self
             .state
             .as_ref()
             .and_then(|state| state.get("state"))
             .and_then(Value::as_str)
         {
-            None | Some("idle") => ThreadStatus::Stopped,
-            Some(_) => ThreadStatus::Running,
+            None | Some("idle") => HostThreadStatus::Stopped,
+            Some(_) => HostThreadStatus::Running,
         }
     }
 
@@ -333,7 +333,7 @@ impl ThreadLog {
     /// as after a Host restart or an agent exit mid-turn. Returns whether
     /// that changed its state.
     pub(crate) fn stop(&mut self) -> bool {
-        if self.status() == ThreadStatus::Stopped {
+        if self.status() == HostThreadStatus::Stopped {
             return false;
         }
         self.state = Some(json!({"sessionUpdate": "state_update", "state": "idle"}));

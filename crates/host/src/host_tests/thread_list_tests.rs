@@ -47,7 +47,7 @@ fn listed(session_id: &str, agent: &str, status: &str) -> Value {
     })
 }
 
-fn statuses(threads: &[ListedThread]) -> Vec<(String, ThreadStatus)> {
+fn statuses(threads: &[ListedThread]) -> Vec<(String, HostThreadStatus)> {
     threads
         .iter()
         .map(|thread| (thread.session_id.to_string(), thread.meta.zed.status))
@@ -118,7 +118,7 @@ fn thread_list_hears_about_new_threads_and_their_changes() {
         scheduler.run();
         assert_eq!(
             statuses(&list.take_listed_threads()),
-            [(session_id.clone(), ThreadStatus::Stopped)]
+            [(session_id.clone(), HostThreadStatus::Stopped)]
         );
 
         agent.send_update(&session_id, user_message("user-1", "Hello"));
@@ -128,7 +128,7 @@ fn thread_list_hears_about_new_threads_and_their_changes() {
         scheduler.run();
         assert_eq!(
             statuses(&list.take_listed_threads()),
-            [(session_id.clone(), ThreadStatus::Running)],
+            [(session_id.clone(), HostThreadStatus::Running)],
             "streamed text alone isn't news"
         );
 
@@ -145,7 +145,7 @@ fn thread_list_hears_about_new_threads_and_their_changes() {
         scheduler.run();
         assert_eq!(
             statuses(&list.take_listed_threads()),
-            [(session_id.clone(), ThreadStatus::Stopped)]
+            [(session_id.clone(), HostThreadStatus::Stopped)]
         );
 
         client

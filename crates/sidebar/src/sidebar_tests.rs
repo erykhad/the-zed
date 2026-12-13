@@ -18396,8 +18396,8 @@ async fn test_archive_saves_every_folder_of_a_multi_folder_thread(cx: &mut TestA
 
 #[test]
 fn a_host_thread_row_says_when_a_usage_limit_wait_ends_or_that_it_wont() {
-    let waiting = |resets_at, reset_time_unknown| HostThreadStatus {
-        status: HostStatus::WaitingForUsageReset,
+    let waiting = |resets_at, reset_time_unknown| ListedThreadStatus {
+        status: HostThreadStatus::WaitingForUsageReset,
         resets_at,
         reset_time_unknown,
         last_known: false,

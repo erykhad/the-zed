@@ -26,8 +26,8 @@ pub use acp::{
     AcpConnection, AcpDebugMessage, AcpDebugMessageContent, AcpDebugMessageDirection,
     AcpV2Connection, DecodedTerminalNotification, DecodedTerminalUpdate,
     GEMINI_TERMINAL_AUTH_METHOD_ID, HostConnectionEvent, HostConnectionState, HostConnector,
-    HostNotice, HostThread, HostThreadList, HostThreadListEvent, HostVersion, ListedThread,
-    MessageQueueNotification, PAGE_TURNS, QueuedMessage, ReplayPage, ThreadStatus,
+    HostNotice, HostThread, HostThreadListConnection, HostThreadListEvent, HostVersion, ListedThread,
+    MessageQueueNotification, PAGE_TURNS, QueuedMessage, ReplayPage, HostThreadStatus,
     ThreadStatusNotification, connect_host_thread_list, v2_terminal_client_builder,
 };
 pub use host::zed_meta;

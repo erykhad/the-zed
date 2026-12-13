@@ -69,7 +69,7 @@ pub use thread_list::{
     ListedThread, ListedThreadDetails, ListedThreadMeta, ThreadRemovedNotification,
 };
 pub use thread_log::{
-    LAST_TURNS_REPLAY_CURSOR, TURN_REPLAY_CURSOR, ThreadStatus, ThreadStatusNotification,
+    HostThreadStatus, LAST_TURNS_REPLAY_CURSOR, TURN_REPLAY_CURSOR, ThreadStatusNotification,
 };
 pub use usage_limit::ClaudeUsageEndpoint;
 pub use watch_wake_ups::{
@@ -192,10 +192,16 @@ impl Thread {
     fn status_notification(&self, session_id: &acp::SessionId) -> ThreadStatusNotification {
         // Waiting for a person outranks waiting for a usage reset.
         if !self.prompts.is_empty() {
-            return ThreadStatusNotification::new(session_id.clone(), ThreadStatus::WaitingForYou);
+            return ThreadStatusNotification::new(
+                session_id.clone(),
+                HostThreadStatus::WaitingForYou,
+            );
         }
         if self.sign_in.is_needed() {
-            return ThreadStatusNotification::new(session_id.clone(), ThreadStatus::NeedsSignIn);
+            return ThreadStatusNotification::new(
+                session_id.clone(),
+                HostThreadStatus::NeedsSignIn,
+            );
         }
         let mut notification = ThreadStatusNotification::new(session_id.clone(), self.log.status());
         self.usage_limit.apply_to(&mut notification);
@@ -625,7 +631,7 @@ impl Host {
                 }
                 if let Err(error) = connection.send_notification(ThreadStatusNotification::new(
                     session_id.clone(),
-                    ThreadStatus::Stopped,
+                    HostThreadStatus::Stopped,
                 )) {
                     log::debug!("couldn't send a Thread's status: {error}");
                 }

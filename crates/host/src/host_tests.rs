@@ -127,7 +127,8 @@ fn sessions_get_only_the_mcp_servers_the_agent_supports() {
         let client = FakeClient::attach(&host, &executor).await;
         client.initialize(AGENT_ID).await.expect("initialize");
 
-        let new_session = client.request("session/new", json!({"cwd": "/project", "mcpServers": []}));
+        let new_session =
+            client.request("session/new", json!({"cwd": "/project", "mcpServers": []}));
         let (request, responder) = agent.next_request().await;
         assert_eq!(
             request.params()["mcpServers"],

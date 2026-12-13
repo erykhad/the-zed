@@ -6,7 +6,7 @@
 use crate::{ListEntry, Sidebar};
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::host_thread_list::{
-    HostConnection, HostNotice, HostSummary, HostThreadList, ThreadStatus as HostStatus,
+    HostConnection, HostNotice, HostSummary, HostThreadList, HostThreadStatus,
 };
 use agent_ui::thread_metadata_store::ThreadMetadataStore;
 use gpui::{AnyElement, App, Context, FontWeight, SharedString, TaskExt as _};
@@ -225,8 +225,8 @@ pub(crate) fn listed_thread_counts(
             continue;
         }
         match list.status(row).map(|status| status.status) {
-            Some(HostStatus::Running) => running = true,
-            Some(HostStatus::WaitingForYou) => waiting += 1,
+            Some(HostThreadStatus::Running) => running = true,
+            Some(HostThreadStatus::WaitingForYou) => waiting += 1,
             _ => {}
         }
     }

@@ -26,7 +26,7 @@ use serde_json::Value;
 use std::{cell::RefCell, rc::Rc};
 
 pub use host::{
-    HostNotice, MessageQueueNotification, QueuedMessage, ThreadStatus, ThreadStatusNotification,
+    HostNotice, HostThreadStatus, MessageQueueNotification, QueuedMessage, ThreadStatusNotification,
 };
 
 /// How many turns opening a Thread replays, and how many each earlier page
@@ -344,7 +344,7 @@ impl HostConnectionState {
         self.threads.get(session_id)
     }
 
-    pub fn status(&self, session_id: &acp::SessionId) -> Option<ThreadStatus> {
+    pub fn status(&self, session_id: &acp::SessionId) -> Option<HostThreadStatus> {
         Some(self.threads.get(session_id)?.status.as_ref()?.status)
     }
 

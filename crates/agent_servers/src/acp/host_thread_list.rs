@@ -36,7 +36,7 @@ pub enum HostThreadListEvent {
     Closed,
 }
 
-pub struct HostThreadList {
+pub struct HostThreadListConnection {
     connection: ConnectionTo<Agent>,
     initialize_response: acp::InitializeResponse,
     _io: Task<()>,
@@ -53,7 +53,14 @@ struct HostProcess {
 pub fn connect_host_thread_list(
     project: &Entity<Project>,
     cx: &mut App,
-) -> Option<Task<Result<(HostThreadList, async_channel::Receiver<HostThreadListEvent>)>>> {
+) -> Option<
+    Task<
+        Result<(
+            HostThreadListConnection,
+            async_channel::Receiver<HostThreadListEvent>,
+        )>,
+    >,
+> {
     let target = host_target(project, cx)?;
     let info = AcpV2Connection::client_info(cx);
     Some(cx.spawn(async move |cx| match target? {
@@ -82,7 +89,10 @@ async fn connect(
     process: Option<HostProcess>,
     info: acp::Implementation,
     cx: &mut AsyncApp,
-) -> Result<(HostThreadList, async_channel::Receiver<HostThreadListEvent>)> {
+) -> Result<(
+    HostThreadListConnection,
+    async_channel::Receiver<HostThreadListEvent>,
+)> {
     let (events_tx, events) = async_channel::unbounded();
     let (connection_tx, connection_rx) = oneshot::channel();
     let io = Client
@@ -161,7 +171,7 @@ async fn connect(
         outcome => return Err(anyhow!("The Host answered unexpectedly: {outcome:?}")),
     };
     Ok((
-        HostThreadList {
+        HostThreadListConnection {
             connection,
             initialize_response,
             _io: io,
@@ -171,7 +181,7 @@ async fn connect(
     ))
 }
 
-impl HostThreadList {
+impl HostThreadListConnection {
     /// The Host's own id: the same for every connection to one Host, so one
     /// machine reached through several connections is one Host. `None` for a
     /// Host from before it was reported.

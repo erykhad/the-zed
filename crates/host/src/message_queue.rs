@@ -13,8 +13,8 @@
 //! client signs in, resumes the queue or sends another message.
 
 use crate::{
-    AgentId, ClientId, Host, HostState, RunningAgent, ThreadKey, ThreadStatus, records::Records,
-    respond, session_id,
+    AgentId, ClientId, Host, HostState, HostThreadStatus, RunningAgent, ThreadKey,
+    records::Records, respond, session_id,
 };
 use agent_client_protocol::{
     Error, ErrorCode, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, UntypedMessage,
@@ -462,7 +462,8 @@ impl Host {
             };
             // A Thread waiting for a person, a sign-in or a usage reset isn't
             // stopped, so the message waits for it in the queue.
-            let stopped = status.status == ThreadStatus::Stopped && state.agent_idle(thread_key);
+            let stopped =
+                status.status == HostThreadStatus::Stopped && state.agent_idle(thread_key);
             let queue = state.message_queues.entry(thread_key.clone()).or_default();
             if !stopped
                 || queue.in_flight.is_some()

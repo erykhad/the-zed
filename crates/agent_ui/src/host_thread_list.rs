@@ -17,7 +17,7 @@ use crate::agent_panel::AgentPanel;
 use crate::system_notifications::{self, NotificationTag};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use agent_client_protocol::v2::schema as acp;
-pub use agent_servers::{HostNotice, HostVersion, ThreadStatus};
+pub use agent_servers::{HostNotice, HostThreadStatus, HostVersion};
 use agent_servers::{HostThreadListEvent, ListedThread};
 use agent_settings::AgentSettings;
 use anyhow::{Result, anyhow};
@@ -66,8 +66,8 @@ impl Global for GlobalHostThreadList {}
 
 /// A listed Thread's status, as the sidebar shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HostThreadStatus {
-    pub status: ThreadStatus,
+pub struct ListedThreadStatus {
+    pub status: HostThreadStatus,
     /// While waiting for the usage reset, when the limit resets, if known.
     pub resets_at: Option<DateTime<Utc>>,
     /// While waiting for the usage reset: the Host couldn't find out when the
@@ -77,11 +77,11 @@ pub struct HostThreadStatus {
     pub last_known: bool,
 }
 
-impl HostThreadStatus {
+impl ListedThreadStatus {
     /// What a usage-limit wait shows: when the Host continues the Thread, or
     /// that it won't because the reset time is unknown.
     pub fn usage_limit_label(&self) -> Option<String> {
-        if self.status != ThreadStatus::WaitingForUsageReset {
+        if self.status != HostThreadStatus::WaitingForUsageReset {
             return None;
         }
         Some(if self.reset_time_unknown {
@@ -101,7 +101,7 @@ impl HostThreadStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct SavedStatus {
-    status: ThreadStatus,
+    status: HostThreadStatus,
     #[serde(default)]
     resets_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -153,7 +153,7 @@ struct RemoteHost {
     /// The open windows' workspaces on this remote, with what Zed follows
     /// of each.
     workspaces: Vec<(EntityId, Vec<Subscription>)>,
-    state: HostState,
+    state: RemoteHostState,
     retry_delay: Duration,
     /// Zed has listed this remote's Host since the window opened.
     has_host: bool,
@@ -162,12 +162,12 @@ struct RemoteHost {
     restart_requested: bool,
 }
 
-enum HostState {
+enum RemoteHostState {
     Connecting {
         _task: Task<()>,
     },
     Connected {
-        list: Rc<agent_servers::HostThreadList>,
+        list: Rc<agent_servers::HostThreadListConnection>,
         _events: Task<()>,
     },
     /// Retries after a delay.
@@ -229,9 +229,9 @@ impl HostThreadList {
 
     /// The status of a Thread listed from its Host, or `None` for any other
     /// Thread.
-    pub fn status(&self, thread: &ThreadMetadata) -> Option<HostThreadStatus> {
+    pub fn status(&self, thread: &ThreadMetadata) -> Option<ListedThreadStatus> {
         let saved = self.listed.get(&thread.thread_id)?;
-        Some(HostThreadStatus {
+        Some(ListedThreadStatus {
             status: saved.status,
             resets_at: saved.resets_at,
             reset_time_unknown: saved.reset_time_unknown,
@@ -276,7 +276,7 @@ impl HostThreadList {
     ) {
         let reaches_a_host = self
             .host(remote)
-            .is_some_and(|host| !matches!(host.state, HostState::NoHost));
+            .is_some_and(|host| !matches!(host.state, RemoteHostState::NoHost));
         let key = (remote_key(remote), agent_id);
         let launched_directly = reaches_a_host && !through_host;
         if launched_directly == self.launched_directly.contains(&key) {
@@ -317,10 +317,10 @@ impl HostThreadList {
             });
         };
         let connection = match &host.state {
-            HostState::Connected { .. } => HostConnection::Connected,
-            HostState::Connecting { .. } => HostConnection::Connecting,
-            HostState::Unreachable { .. } => HostConnection::Unreachable,
-            HostState::NoHost => return None,
+            RemoteHostState::Connected { .. } => HostConnection::Connected,
+            RemoteHostState::Connecting { .. } => HostConnection::Connecting,
+            RemoteHostState::Unreachable { .. } => HostConnection::Unreachable,
+            RemoteHostState::NoHost => return None,
         };
         Some(HostSummary {
             connection,
@@ -340,7 +340,7 @@ impl HostThreadList {
         let Some(host) = self.host_mut(Some(remote)) else {
             return Task::ready(Err(anyhow!("Zed isn't connected to the remote's Host")));
         };
-        let HostState::Connected { list, .. } = &host.state else {
+        let RemoteHostState::Connected { list, .. } = &host.state else {
             return Task::ready(Err(anyhow!("Zed isn't connected to the remote's Host")));
         };
         let restart = list.restart_when_idle();
@@ -356,7 +356,7 @@ impl HostThreadList {
     /// Whether Zed is connected to the Host of `remote`.
     pub fn is_connected(&self, remote: Option<&RemoteConnectionOptions>) -> bool {
         self.host(remote)
-            .is_some_and(|host| matches!(host.state, HostState::Connected { .. }))
+            .is_some_and(|host| matches!(host.state, RemoteHostState::Connected { .. }))
     }
 
     /// Renames a listed Thread on its Host, or `None` for a Thread that
@@ -395,7 +395,7 @@ impl HostThreadList {
     fn listed_change(
         &self,
         thread: &ThreadMetadata,
-    ) -> Result<(Rc<agent_servers::HostThreadList>, acp::SessionId)> {
+    ) -> Result<(Rc<agent_servers::HostThreadListConnection>, acp::SessionId)> {
         let session_id = thread
             .session_id
             .clone()
@@ -406,12 +406,15 @@ impl HostThreadList {
         Ok((list, session_id))
     }
 
-    fn connected_list(&self, thread: &ThreadMetadata) -> Option<Rc<agent_servers::HostThreadList>> {
+    fn connected_list(
+        &self,
+        thread: &ThreadMetadata,
+    ) -> Option<Rc<agent_servers::HostThreadListConnection>> {
         match &self.host(thread.remote_connection.as_ref())?.state {
-            HostState::Connected { list, .. } => Some(list.clone()),
-            HostState::Connecting { .. } | HostState::Unreachable { .. } | HostState::NoHost => {
-                None
-            }
+            RemoteHostState::Connected { list, .. } => Some(list.clone()),
+            RemoteHostState::Connecting { .. }
+            | RemoteHostState::Unreachable { .. }
+            | RemoteHostState::NoHost => None,
         }
     }
 
@@ -456,7 +459,7 @@ impl HostThreadList {
             self.hosts.push(RemoteHost {
                 remote: remote.clone(),
                 workspaces: Vec::new(),
-                state: HostState::Unreachable {
+                state: RemoteHostState::Unreachable {
                     _retry: Task::ready(()),
                 },
                 retry_delay: FIRST_RETRY_DELAY,
@@ -470,7 +473,7 @@ impl HostThreadList {
             return;
         };
         host.workspaces.push((workspace_id, subscriptions));
-        if matches!(host.state, HostState::Unreachable { .. }) {
+        if matches!(host.state, RemoteHostState::Unreachable { .. }) {
             self.connect(remote.as_ref(), project, cx);
         }
     }
@@ -501,7 +504,7 @@ impl HostThreadList {
         let Some(host) = self.host_mut(remote) else {
             return;
         };
-        if !matches!(host.state, HostState::Unreachable { .. }) {
+        if !matches!(host.state, RemoteHostState::Unreachable { .. }) {
             return;
         }
         host.retry_delay = FIRST_RETRY_DELAY;
@@ -535,7 +538,7 @@ impl HostThreadList {
     ) {
         let Some(connecting) = agent_servers::connect_host_thread_list(project, cx) else {
             if let Some(host) = self.host_mut(remote) {
-                host.state = HostState::NoHost;
+                host.state = RemoteHostState::NoHost;
                 host.has_host = false;
             }
             return;
@@ -562,7 +565,7 @@ impl HostThreadList {
             Self::follow(this, remote, list, events, threads, cx).await;
         });
         if let Some(host) = self.host_mut(remote) {
-            host.state = HostState::Connecting { _task: task };
+            host.state = RemoteHostState::Connecting { _task: task };
         }
     }
 
@@ -571,7 +574,7 @@ impl HostThreadList {
     async fn follow(
         this: WeakEntity<Self>,
         remote: Option<RemoteConnectionOptions>,
-        list: Rc<agent_servers::HostThreadList>,
+        list: Rc<agent_servers::HostThreadListConnection>,
         events: async_channel::Receiver<HostThreadListEvent>,
         threads: impl Future<Output = Result<Vec<ListedThread>>> + 'static,
         cx: &mut AsyncApp,
@@ -632,7 +635,7 @@ impl HostThreadList {
             host.retry_delay = FIRST_RETRY_DELAY;
             host.has_host = true;
             let events_remote = remote.clone();
-            host.state = HostState::Connected {
+            host.state = RemoteHostState::Connected {
                 list,
                 _events: cx.spawn(async move |this, cx| {
                     while let Ok(event) = events.recv().await {
@@ -667,7 +670,7 @@ impl HostThreadList {
         let delay = host.retry_delay;
         host.retry_delay = (delay * 2).min(MAX_RETRY_DELAY);
         let retry_remote = remote.cloned();
-        host.state = HostState::Unreachable {
+        host.state = RemoteHostState::Unreachable {
             _retry: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(delay).await;
                 this.update(cx, |this, cx| {
@@ -871,10 +874,10 @@ impl HostThreadList {
             cx.background_spawn(async move { db.save(thread_id, &saved).await })
                 .detach_and_log_err(cx);
             let was_waiting =
-                previous.is_some_and(|previous| previous.status == ThreadStatus::WaitingForYou);
+                previous.is_some_and(|previous| previous.status == HostThreadStatus::WaitingForYou);
             match status.status {
-                ThreadStatus::WaitingForYou if !was_waiting => self.notify_waiting(&row, cx),
-                ThreadStatus::WaitingForYou => {}
+                HostThreadStatus::WaitingForYou if !was_waiting => self.notify_waiting(&row, cx),
+                HostThreadStatus::WaitingForYou => {}
                 _ => self.dismiss_notification(thread_id, cx),
             }
             cx.notify();
