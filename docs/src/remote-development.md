@@ -16,7 +16,7 @@ Remote development requires two computers, your local machine that runs the Zed 
 
 ![Architectural overview of Zed Remote Development](https://zed.dev/img/remote-development/diagram.png)
 
-On your local machine, Zed runs its UI, talks to language models, uses Tree-sitter to parse and syntax-highlight code, and stores unsaved changes and recent projects. The source code, language servers, tasks, and the terminal all run on the remote server. [AI features](./ai/overview.md) work in remote sessions, including the Agent Panel.
+On your local machine, Zed runs its UI, talks to language models, uses Tree-sitter to parse and syntax-highlight code, and stores unsaved changes and recent projects. The source code, language servers, tasks, and the terminal all run on the remote server. [AI features](./ai/overview.md) work in remote sessions, including the Agent Panel. Agent threads run on the remote server too, and keep running when Zed disconnects. See [Agent Threads on the Remote](#agent-threads-on-the-remote).
 
 ## Setup
 
@@ -190,8 +190,10 @@ requirements.
 Which settings file you should use depends on the kind of setting you want to make:
 
 - Project settings should be used for things that affect the project: indentation settings, which formatter / language server to use, etc.
-- Server settings should be used for things that affect the server: paths to language servers, proxy settings, etc.
+- Server settings should be used for things that affect the server: paths to language servers, proxy settings, agents and their MCP servers, etc.
 - Local settings should be used for things that affect the UI: font size, etc.
+
+Agent threads are an exception to the forwarding: how a remote thread's agent starts (its command, arguments and environment), the MCP servers it gets, and `agent.continue_after_usage_limit` come only from the server settings and the defaults, never from your local settings. See [Agent settings on the remote](#agent-settings-on-the-remote).
 
 In addition any extensions you have installed locally will be propagated to the remote server. This means that language servers, etc. will run correctly.
 
@@ -257,6 +259,66 @@ In the case that reconnecting fails, the daemon will not be re-used. That said, 
 
 If you are struggling with connection issues, you should be able to see more information in the Zed log `cmd-shift-p Open Log`. If you are seeing things that are unexpected, please file a [GitHub issue](https://github.com/erykhad/the-zed/issues/new/choose).
 
+## Agent Threads on the Remote {#agent-threads-on-the-remote}
+
+In a remote project (SSH, WSL or a dev container), agent threads run in a **Host** on the remote machine: one background process per remote user and Zed release channel. The Host runs the agents and keeps every thread going while Zed is away. Opening a remote project **Attaches** Zed to the Host, and closing the Agent Panel, a thread, the window or the project, or quitting Zed, only **Detaches**. A thread that nothing is Attached to keeps running, so closing your laptop lid, losing the network, or restarting or updating Zed doesn't stop a turn. Only **Stop** ends a turn.
+
+While a thread is Detached:
+
+- Permission prompts and agent questions wait until a Zed window Attaches again. The first answer from any window wins. A prompt nobody answers for 7 days is declined.
+- If the agent needs you to sign in, the thread shows "Needs sign-in" and keeps your message until you sign in from any window.
+- Queued messages keep going out as turns end.
+- After a Claude usage limit, the Host continues the thread once the limit resets. See [Usage Limits](./ai/external-agents.md#claude-usage-limits).
+
+The Threads Sidebar lists every thread on the Host for that project with its status, without loading each thread's history. A thread started in a linked Git worktree lists under the project opened at the main checkout. Opening a thread loads its latest turns, and earlier turns load as you scroll up. A second machine opening the same project sees and can drive the same threads: new threads appear and deleted ones disappear while it's connected, and renaming or archiving a thread shows on every machine.
+
+Zed stays connected to a remote's Host only while a window for one of its projects is open. While the remote is unreachable, the sidebar keeps listing its threads with their **last known** status, and renaming and archiving them waits until Zed reconnects. "Thread needs you" notifications fire for any waiting thread on a Host Zed is connected to, including threads no window has open.
+
+A thread you haven't sent a message in yet stays a draft in the Zed app where you're typing it. Remote threads this Zed app had before the Host stay in the sidebar marked "Not on the Host", and can't be renamed or archived. Opening one continues it on the Host, as the same thread. Other threads from before the Host are in the agent's own session history: import them from [Thread History](./ai/parallel-agents.md#importing-threads).
+
+Agents that only speak ACP v1, such as [Cursor](./ai/external-agents.md#cursor), can't run in the Host. Zed starts them directly, as before, and their threads stop when Zed disconnects or quits.
+
+### How long the Host runs
+
+The Host starts when Zed first needs it on the remote. It stays up while any thread is running or waiting (for you or for a usage limit to reset), or while any Zed window is Attached. Once none is, it exits after 10 minutes. A Host that no Zed window has Attached to for 30 days exits even with running threads; their history stays, and they show as stopped.
+
+An agent process that no thread is using stops after 10 minutes, and the next message to one of its threads starts it again and resumes the same session.
+
+### Keeping threads alive on Linux
+
+On Linux, systemd-logind can end all of your processes when your last session on the machine ends. That happens when `KillUserProcesses=yes` is set in `logind.conf` and lingering is off for your user. Then the Host, and every thread in it, stops when Zed disconnects, and Zed shows a warning. To keep threads running, enable lingering for your user on the remote:
+
+```sh
+loginctl enable-linger
+```
+
+### Agent settings on the remote {#agent-settings-on-the-remote}
+
+The Host starts agents from the remote machine's settings, so two laptops can't start the same thread differently. A remote thread's agent command, arguments and environment, and the MCP servers it gets, come from the server settings on the remote (`~/.config/zed/settings.json` there) and the defaults. Your local `agent_servers` and `context_servers` settings don't apply to remote threads, except for ACP v1 agents that Zed starts directly. A change applies the next time the Host starts the agent, so a running thread isn't disrupted.
+
+For example, to give remote threads an MCP server and a custom agent, add them to the server settings on the remote:
+
+```json [settings]
+{
+  "context_servers": {
+    "my-tools": {
+      "command": "npx",
+      "args": ["-y", "my-mcp-server"]
+    }
+  },
+  "agent_servers": {
+    "my-agent": {
+      "type": "custom",
+      "command": "/usr/local/bin/my-agent",
+      "args": ["--acp"],
+      "env": {}
+    }
+  }
+}
+```
+
+MCP servers from extensions aren't available to remote threads, because the Host runs no extensions.
+
 ## Supported SSH Options
 
 Under the hood, Zed shells out to the `ssh` binary to connect to the remote server. We create one SSH control master per project, and then use that to multiplex SSH connections for the Zed protocol itself, any terminals you open and tasks you run. We read settings from your SSH config file, but if you want to specify additional options to the SSH control master you can configure Zed to set them.
@@ -278,6 +340,8 @@ Note that we deliberately disallow some options (for example `-t` or `-T`) that 
 ## Known Limitations
 
 - You can't open files from the remote Terminal by typing the `zed` command.
+- Threads of agents that only speak ACP v1, such as Cursor, stop when Zed disconnects or quits. See [Agent Threads on the Remote](#agent-threads-on-the-remote).
+- A WSL distribution that shuts down, for example after `wsl --shutdown`, stops its Host and threads. They show as stopped, and you can continue them.
 
 ## See also
 

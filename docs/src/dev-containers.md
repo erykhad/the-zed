@@ -43,6 +43,8 @@ If you modify `.devcontainer/devcontainer.json`, Zed does not currently rebuild 
 Once connected, Zed operates inside the container environment for tasks, terminals, and language servers.
 Files are linked from your workspace into the container according to the dev container specification.
 
+Agent threads run inside the container too, in its Host, and keep running when Zed disconnects, as in any remote project. See [Agent Threads on the Remote](./remote-development.md#agent-threads-on-the-remote). A container that's stopped or removed stops its threads.
+
 ## Extensions
 
 You can specify extensions in `.devcontainer/devcontainer.json` under the "customizations" field like so:
