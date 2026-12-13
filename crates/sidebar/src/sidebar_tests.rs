@@ -1,4 +1,6 @@
 use super::*;
+
+mod host_header_tests;
 use acp_thread::{AcpThread, PermissionOptions, StubAgentConnection};
 use agent_client_protocol::{v1::schema as acp_v1, v2::schema as acp_v2};
 use agent_settings::AgentSettings;
@@ -221,6 +223,9 @@ fn assert_remote_project_integration_sidebar_state(
                     "unexpected sidebar terminal while simulating remote project integration flicker: title=`{}`",
                     terminal.metadata.title
                 );
+            }
+            ListEntry::HostHeader(header) => {
+                panic!("unexpected Host header `{}`", header.label);
             }
         }
     }
@@ -1490,6 +1495,22 @@ fn visible_entries_as_strings(
                         let title = terminal.metadata.display_title();
                         let worktree = format_linked_worktree_chips(&terminal.worktrees);
                         format!("  {title}{worktree}{selected}")
+                    }
+                    ListEntry::HostHeader(header) => {
+                        let mut text = format!("# {}", header.label);
+                        if let Some(connection) = header.connection_label() {
+                            text.push_str(&format!(" · {connection}"));
+                        }
+                        if header.warns_about_logind() {
+                            text.push_str(" [loginctl enable-linger]");
+                        }
+                        if header.offers_restart().is_some() {
+                            text.push_str(" [Restart Host when idle]");
+                        }
+                        if header.restart_requested() {
+                            text.push_str(" [Restarting when idle]");
+                        }
+                        format!("{text}{selected}")
                     }
                 }
             })
@@ -7315,7 +7336,9 @@ async fn test_rename_thread_from_sidebar_keeps_title_override_for_unsupported_ag
                     thread.metadata.thread_id,
                     thread.metadata.display_title(),
                 )),
-                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) => None,
+                ListEntry::ProjectHeader { .. }
+                | ListEntry::Terminal(_)
+                | ListEntry::HostHeader(_) => None,
             })
             .expect("sidebar should have a thread entry")
     });
@@ -7401,7 +7424,9 @@ async fn test_rename_thread_from_sidebar_keeps_title_override_for_unsupported_ag
             .iter()
             .find_map(|entry| match entry {
                 ListEntry::Thread(thread) => Some(thread),
-                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) => None,
+                ListEntry::ProjectHeader { .. }
+                | ListEntry::Terminal(_)
+                | ListEntry::HostHeader(_) => None,
             })
             .expect("renamed thread should match the search");
         let title = thread.metadata.display_title();
@@ -7440,7 +7465,9 @@ async fn test_rename_selected_thread_action_renames_selected_thread(cx: &mut Tes
             .enumerate()
             .find_map(|(ix, entry)| match entry {
                 ListEntry::Thread(thread) => Some((ix, thread.metadata.thread_id)),
-                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) => None,
+                ListEntry::ProjectHeader { .. }
+                | ListEntry::Terminal(_)
+                | ListEntry::HostHeader(_) => None,
             })
             .expect("sidebar should have a thread entry")
     });
@@ -9530,6 +9557,9 @@ async fn test_clicking_worktree_thread_does_not_briefly_render_as_separate_proje
                         "unexpected sidebar terminal while opening linked worktree thread: title=`{}`",
                         terminal.metadata.title
                     );
+                }
+                ListEntry::HostHeader(header) => {
+                    panic!("unexpected Host header `{}`", header.label);
                 }
             }
         }

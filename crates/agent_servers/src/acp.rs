@@ -18,7 +18,7 @@ pub use host::{
 };
 pub(crate) use host::{HostTarget, host_target};
 pub use host_thread_list::{
-    HostThreadList, HostThreadListEvent, ListedThread, connect_host_thread_list,
+    HostThreadList, HostThreadListEvent, HostVersion, ListedThread, connect_host_thread_list,
 };
 use session_updates::{InboundSessionNotification, InboundSessionUpdate, PendingSessionUpdates};
 pub use terminal_updates::{DecodedTerminalNotification, DecodedTerminalUpdate};

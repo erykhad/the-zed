@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use std::future::Future;
 use util::ResultExt as _;
 
-pub use host::ListedThread;
+use host::HostNotice;
+pub use host::{HostVersion, ListedThread};
 
 pub enum HostThreadListEvent {
     /// A Thread was created, or its status, title, archived state or other
@@ -28,12 +29,15 @@ pub enum HostThreadListEvent {
         agent_id: AgentId,
         session_id: acp::SessionId,
     },
+    /// Something about the Host itself to tell the user.
+    Notice(HostNotice),
     /// The connection to the Host ended.
     Closed,
 }
 
 pub struct HostThreadList {
     connection: ConnectionTo<Agent>,
+    initialize_response: acp::InitializeResponse,
     _io: Task<()>,
     _process: Option<HostProcess>,
 }
@@ -117,6 +121,18 @@ async fn connect(
             },
             agent_client_protocol::on_receive_notification!(),
         )
+        .on_receive_notification(
+            {
+                let events_tx = events_tx.clone();
+                async move |notification: host::HostNoticeNotification, _connection| {
+                    events_tx
+                        .try_send(HostThreadListEvent::Notice(notification.notice))
+                        .ok();
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
         .connect_with(transport, async move |connection| {
             connection_tx.send(connection.clone()).ok();
             connection.incoming_closed().await;
@@ -134,19 +150,20 @@ async fn connect(
     let request = acp::InitializeRequest::new(ProtocolVersion::V2, info).meta(
         acp::Meta::from_iter([("zed".to_owned(), json!({ "threadList": true }))]),
     );
-    match connection
+    let initialize_response = match connection
         .send_initialize(request)
         .block_task()
         .await
         .map_err(map_acp_error)
         .context("The Host can't list its Threads")?
     {
-        InitializeOutcome::Initialized(_) => {}
+        InitializeOutcome::Initialized(response) => *response,
         outcome => return Err(anyhow!("The Host answered unexpectedly: {outcome:?}")),
-    }
+    };
     Ok((
         HostThreadList {
             connection,
+            initialize_response,
             _io: io,
             _process: process,
         },
@@ -155,6 +172,27 @@ async fn connect(
 }
 
 impl HostThreadList {
+    /// The Host's own id: the same for every connection to one Host, so one
+    /// machine reached through several connections is one Host. `None` for a
+    /// Host from before it was reported.
+    pub fn host_id(&self) -> Option<String> {
+        host::host_id_from_initialize_response(&self.initialize_response)
+    }
+
+    /// Which version the Host runs, `None` for a Host from before it was
+    /// reported.
+    pub fn host_version(&self) -> Option<HostVersion> {
+        HostVersion::from_initialize_response(&self.initialize_response)
+    }
+
+    /// Asks the Host to exit as soon as no Thread is running or waiting.
+    /// Zed then Attaches again through `remote_server attach`, which starts
+    /// the newest version installed.
+    pub fn restart_when_idle(&self) -> impl Future<Output = Result<()>> + use<> {
+        let response = request(&self.connection, host::RESTART_WHEN_IDLE_METHOD, json!({}));
+        async move { response.await.map(|_| ()) }
+    }
+
     /// Every Thread on the Host, without replaying any. Fails unless every
     /// page of the list arrived.
     pub fn list(&self) -> impl Future<Output = Result<Vec<ListedThread>>> + use<> {

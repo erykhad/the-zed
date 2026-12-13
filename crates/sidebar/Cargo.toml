@@ -55,7 +55,11 @@ zed_actions.workspace = true
 
 [dev-dependencies]
 acp_thread = { workspace = true, features = ["test-support"] }
+agent_servers.workspace = true
 agent_ui = { workspace = true, features = ["test-support"] }
+futures.workspace = true
+host.workspace = true
+parking_lot.workspace = true
 editor.workspace = true
 extension.workspace = true
 language = { workspace = true, features = ["test-support"] }

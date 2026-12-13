@@ -471,6 +471,59 @@ async fn test_threads_from_before_the_host_are_read_only_until_resumed(cx: &mut 
 }
 
 #[gpui::test]
+async fn test_threads_of_an_agent_launched_directly_are_not_marked_as_from_before_the_host(
+    cx: &mut TestAppContext,
+) {
+    init_thread_list(cx);
+    let _host = TestHost::install(cx);
+    let project = test_project(cx).await;
+    let mut window_cx = open_window(&project, cx);
+    let panel = add_agent_panel(&workspace_of(&mut window_cx), &mut window_cx);
+    cx.run_until_parked();
+
+    // A Thread of an agent that only speaks ACP v1, which Zed launches
+    // directly rather than through the Host.
+    let connection = acp_thread::StubAgentConnection::new();
+    let direct_agent = connection.agent_id();
+    let work_dirs = PathList::new(&[Path::new(path!("/project"))]);
+    cx.update(|cx| {
+        ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+            store.save(
+                ThreadMetadata {
+                    thread_id: ThreadId::new(),
+                    session_id: Some("launched-directly".into()),
+                    agent_id: direct_agent.clone(),
+                    title: Some("Launched directly".into()),
+                    title_override: None,
+                    updated_at: chrono::Utc::now(),
+                    created_at: None,
+                    interacted_at: None,
+                    worktree_paths: WorktreePaths::from_folder_paths(&work_dirs),
+                    remote_connection: None,
+                    archived: false,
+                },
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    let row = row_of("launched-directly", cx).expect("the row is listed");
+    thread_list(cx).read_with(cx, |list, _| {
+        assert!(
+            list.is_from_before_the_host(&row),
+            "Zed can't tell the agent apart until it connects to it once"
+        );
+    });
+
+    crate::test_support::open_thread_with_connection(&panel, connection, &mut window_cx);
+    let row = row_of("launched-directly", cx).expect("the row stays listed");
+    thread_list(cx).read_with(cx, |list, _| {
+        assert!(!list.is_from_before_the_host(&row));
+        assert!(list.can_change(&row));
+    });
+}
+
+#[gpui::test]
 async fn test_a_session_list_that_fails_partway_leaves_the_cache_unchanged(
     cx: &mut TestAppContext,
 ) {

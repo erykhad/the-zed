@@ -1,4 +1,5 @@
 mod archive_offer;
+mod host_headers;
 mod link_pull_request_modal;
 mod pull_request_badge;
 mod thread_switcher;
@@ -7,9 +8,7 @@ use acp_thread::ThreadStatus;
 use action_log::DiffStats;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::{AgentSettings, THREADS_LIST_MAX_WIDTH, THREADS_LIST_MIN_WIDTH};
-use agent_ui::host_thread_list::{
-    HostThreadList, HostThreadStatus, ThreadStatus as HostStatus,
-};
+use agent_ui::host_thread_list::{HostThreadList, HostThreadStatus, ThreadStatus as HostStatus};
 use agent_ui::terminal_thread_metadata_store::{
     TerminalThreadMetadata, TerminalThreadMetadataStore, terminal_title_prefix,
 };
@@ -81,6 +80,7 @@ use zed_actions::{CreateWorktree, NewWorktreeBranchTarget, OpenRecent};
 
 use zed_actions::agents_sidebar::{FocusSidebarFilter, ToggleThreadSwitcher};
 
+use crate::host_headers::HostHeader;
 use crate::thread_switcher::{
     ThreadSwitcher, ThreadSwitcherEntry, ThreadSwitcherEvent, ThreadSwitcherSelection,
     ThreadSwitcherTerminalEntry, ThreadSwitcherThreadEntry,
@@ -396,6 +396,8 @@ enum ListEntry {
     },
     Thread(Arc<ThreadEntry>),
     Terminal(TerminalEntry),
+    /// Heads the project groups of one Host, when there are several.
+    HostHeader(HostHeader),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,7 +417,7 @@ impl RenameTarget {
                 Self::Terminal(terminal.metadata.terminal_id),
                 terminal.metadata.editable_title(),
             )),
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::HostHeader(_) => None,
         }
     }
 }
@@ -441,7 +443,7 @@ impl ActivatableEntry {
                 metadata: terminal.metadata.clone(),
                 workspace: terminal.workspace.clone(),
             }),
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::HostHeader(_) => None,
         }
     }
 }
@@ -451,7 +453,9 @@ impl ListEntry {
     fn session_id(&self) -> Option<&acp::SessionId> {
         match self {
             ListEntry::Thread(thread_entry) => thread_entry.metadata.session_id.as_ref(),
-            ListEntry::Terminal(_) | ListEntry::ProjectHeader { .. } => None,
+            ListEntry::Terminal(_) | ListEntry::ProjectHeader { .. } | ListEntry::HostHeader(_) => {
+                None
+            }
         }
     }
 
@@ -473,6 +477,7 @@ impl ListEntry {
                 .workspaces_for_project_group(key, cx)
                 .cloned()
                 .collect(),
+            ListEntry::HostHeader(_) => Vec::new(),
         }
     }
 }
@@ -513,6 +518,7 @@ enum EntryShape {
     },
     Thread(ThreadId),
     Terminal(TerminalId),
+    HostHeader(SharedString),
 }
 
 impl SidebarContents {
@@ -1527,7 +1533,8 @@ impl Sidebar {
             (icon, icon_from_external_svg)
         };
 
-        let groups = mw.project_groups(cx);
+        let mut groups = mw.project_groups(cx);
+        host_headers::sort_groups_by_host(&mut groups, cx);
         let mut live_notified_terminal_ids: HashSet<TerminalId> = HashSet::new();
         for workspace in &workspaces {
             if let Some(agent_panel) = workspace.read(cx).panel::<AgentPanel>(cx) {
@@ -1893,13 +1900,25 @@ impl Sidebar {
                     }
                 }
 
+                // Threads listed from a Host count too when no view has them
+                // open: only they have a status without a view.
+                for thread in threads.iter().filter(|thread| !thread.is_live) {
+                    match thread.status {
+                        AgentThreadStatus::Running => has_running_threads = true,
+                        AgentThreadStatus::WaitingForConfirmation => waiting_thread_count += 1,
+                        _ => {}
+                    }
+                }
+
                 threads.sort_by(|a, b| {
                     let a_time = Self::thread_display_time(&a.metadata);
                     let b_time = Self::thread_display_time(&b.metadata);
                     b_time.cmp(&a_time)
                 });
             } else {
+                let mut live_sessions = HashSet::new();
                 for info in live_infos {
+                    live_sessions.insert(info.session_id.clone());
                     if info.status == AgentThreadStatus::Running {
                         has_running_threads = true;
                     }
@@ -1935,6 +1954,11 @@ impl Sidebar {
                 {
                     notified_threads.remove(thread_id);
                 }
+
+                let (listed_running, listed_waiting) =
+                    host_headers::listed_thread_counts(group_key, &live_sessions, cx);
+                has_running_threads |= listed_running;
+                waiting_thread_count += listed_waiting;
             }
 
             let has_visible_rows = !threads.is_empty() || !terminals.is_empty();
@@ -2096,6 +2120,8 @@ impl Sidebar {
             }
         }
 
+        host_headers::insert_host_headers(&mut entries, &mut project_header_indices, cx);
+
         notified_threads.retain(|id| current_thread_ids.contains(id));
 
         self.thread_last_accessed
@@ -2212,6 +2238,7 @@ impl Sidebar {
             },
             ListEntry::Thread(thread) => EntryShape::Thread(thread.metadata.thread_id),
             ListEntry::Terminal(terminal) => EntryShape::Terminal(terminal.metadata.terminal_id),
+            ListEntry::HostHeader(header) => EntryShape::HostHeader(header.label.clone()),
         })
     }
 
@@ -2319,8 +2346,15 @@ impl Sidebar {
         // is_selected means the keyboard selector is here.
         let is_selected = is_focused && self.selection == Some(ix);
 
-        let is_group_header_after_first =
-            ix > 0 && matches!(entry, ListEntry::ProjectHeader { .. });
+        let is_group_header_after_first = ix > 0
+            && match entry {
+                ListEntry::ProjectHeader { .. } => !matches!(
+                    self.contents.entries.get(ix - 1),
+                    Some(ListEntry::HostHeader(_))
+                ),
+                ListEntry::HostHeader(_) => true,
+                ListEntry::Thread(_) | ListEntry::Terminal(_) => false,
+            };
 
         let is_active = self
             .active_entry
@@ -2363,6 +2397,7 @@ impl Sidebar {
             ListEntry::Terminal(terminal) => {
                 self.render_terminal(ix, terminal, is_active, is_selected, cx)
             }
+            ListEntry::HostHeader(header) => self.render_host_header(ix, header, cx),
         };
 
         if is_group_header_after_first {
@@ -3856,6 +3891,7 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.activate_terminal_entry(metadata, workspace, false, window, cx);
             }
+            ListEntry::HostHeader(_) => {}
         }
     }
 
@@ -4382,7 +4418,7 @@ impl Sidebar {
                     }
                 }
             }
-            None => {}
+            Some(ListEntry::HostHeader(_)) | None => {}
         }
     }
 
@@ -4403,7 +4439,7 @@ impl Sidebar {
                     Some(ListEntry::ProjectHeader { .. })
                 )
             }),
-            None => None,
+            Some(ListEntry::HostHeader(_)) | None => None,
         };
 
         if let Some(header_ix) = header_ix {
@@ -5836,7 +5872,7 @@ impl Sidebar {
                 }
                 ListEntry::Thread(thread) => Sidebar::thread_display_time(&thread.metadata),
                 ListEntry::Terminal(terminal) => terminal.metadata.created_at,
-                ListEntry::ProjectHeader { .. } => unreachable!(),
+                ListEntry::ProjectHeader { .. } | ListEntry::HostHeader(_) => unreachable!(),
             }
         }
 
@@ -5956,6 +5992,7 @@ impl Sidebar {
                         timestamp,
                     }))
                 }
+                ListEntry::HostHeader(_) => None,
             })
             .collect();
 
@@ -6313,9 +6350,7 @@ impl Sidebar {
         } else {
             let time = format_history_entry_timestamp(Self::thread_display_time(&thread.metadata));
             match &host_status {
-                Some(host_status) => {
-                    host_status_label(host_status, thread.is_live, time.into())
-                }
+                Some(host_status) => host_status_label(host_status, thread.is_live, time.into()),
                 None if not_on_host => format!("Not on the Host · {time}").into(),
                 None => time.into(),
             }
@@ -6388,32 +6423,32 @@ impl Sidebar {
             .when(is_hovered && !is_renaming, |this| {
                 let rename_button = can_change.then(|| {
                     IconButton::new(("rename-thread", ix), IconName::Pencil)
-                    .hover_background(button_hover_bg)
-                    .active_background(button_active_bg)
-                    .icon_size(IconSize::Small)
-                    .tooltip({
-                        let focus_handle = focus_handle.clone();
-                        move |_window, cx| {
-                            Tooltip::for_action_in(
-                                "Rename Thread",
-                                &RenameSelectedThread,
-                                &focus_handle,
-                                cx,
-                            )
-                        }
-                    })
-                    .on_click({
-                        let title = title.clone();
-                        cx.listener(move |this, _, window, cx| {
-                            this.start_renaming_entry(
-                                ix,
-                                RenameTarget::Thread(thread_id_for_actions),
-                                title.clone(),
-                                window,
-                                cx,
-                            );
+                        .hover_background(button_hover_bg)
+                        .active_background(button_active_bg)
+                        .icon_size(IconSize::Small)
+                        .tooltip({
+                            let focus_handle = focus_handle.clone();
+                            move |_window, cx| {
+                                Tooltip::for_action_in(
+                                    "Rename Thread",
+                                    &RenameSelectedThread,
+                                    &focus_handle,
+                                    cx,
+                                )
+                            }
                         })
-                    })
+                        .on_click({
+                            let title = title.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                this.start_renaming_entry(
+                                    ix,
+                                    RenameTarget::Thread(thread_id_for_actions),
+                                    title.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })
+                        })
                 });
 
                 let contextual_action: Option<AnyElement> = if can_request_stop {
@@ -7323,7 +7358,7 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.activate_terminal_entry(metadata, workspace, true, window, cx);
             }
-            ListEntry::ProjectHeader { .. } => {}
+            ListEntry::ProjectHeader { .. } | ListEntry::HostHeader(_) => {}
         }
     }
 
@@ -8147,16 +8182,20 @@ fn agent_thread_status(host_status: &HostThreadStatus) -> AgentThreadStatus {
         HostStatus::Running => AgentThreadStatus::Running,
         HostStatus::WaitingForYou => AgentThreadStatus::WaitingForConfirmation,
         HostStatus::NeedsSignIn => AgentThreadStatus::Error,
-        HostStatus::WaitingForUsageReset
-        | HostStatus::Stopped
-        | HostStatus::Unknown => AgentThreadStatus::Completed,
+        HostStatus::WaitingForUsageReset | HostStatus::Stopped | HostStatus::Unknown => {
+            AgentThreadStatus::Completed
+        }
     }
 }
 
 /// The time a Host Thread row shows, with what its status icon can't say:
 /// a usage-reset wait, a needed sign-in, and that the status is only the
 /// last one Zed heard while the remote is unreachable.
-fn host_status_label(host_status: &HostThreadStatus, is_live: bool, time: SharedString) -> SharedString {
+fn host_status_label(
+    host_status: &HostThreadStatus,
+    is_live: bool,
+    time: SharedString,
+) -> SharedString {
     let status = match host_status.status {
         _ if is_live => None,
         HostStatus::WaitingForUsageReset => Some("Waiting for usage reset"),
