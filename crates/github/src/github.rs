@@ -26,6 +26,8 @@ mod freshness_tests;
 #[cfg(test)]
 mod hand_off_tests;
 #[cfg(test)]
+mod host_thread_tests;
+#[cfg(test)]
 mod link_by_hand_tests;
 #[cfg(test)]
 mod linked_pull_request_tests;

@@ -11,7 +11,7 @@ use super::{
 use ::host::{
     EDIT_QUEUED_MESSAGE_METHOD, HostNoticeNotification, LAST_TURNS_REPLAY_CURSOR,
     MessageQueueNotification, REMOVE_QUEUED_MESSAGE_METHOD, SIGNED_IN_METHOD, TURN_REPLAY_CURSOR,
-    ThreadStatusNotification,
+    ThreadRecordNotification, ThreadStatusNotification,
 };
 use acp_thread::{
     AcpThread, AgentConnection, AgentSessionConfigOptions, AgentSessionInfo, AgentSessionList,
@@ -470,6 +470,19 @@ impl AcpV2Connection {
                     },
                     agent_client_protocol::on_receive_notification!(),
                 )
+                .on_receive_notification(
+                    {
+                        let dispatch_tx = dispatch_tx.clone();
+                        let host = host.clone();
+                        async move |notification: ThreadRecordNotification, _connection| {
+                            if let Some(host) = &host {
+                                host::dispatch_thread_record(&dispatch_tx, host, notification);
+                            }
+                            Ok(())
+                        }
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
                 .on_close({
                     let cleanup = cleanup.clone();
                     async move |_connection: V2ConnectionTo<Agent>| cleanup.await
@@ -588,6 +601,13 @@ impl AcpV2Connection {
             runtime,
             host,
         };
+        if let Some(state) = &result.host {
+            let connection = result.connection.clone();
+            let dispatch_tx = result.dispatch_tx.clone();
+            let requester: host::HostRequester =
+                Rc::new(move |request| Self::scoped_request(&connection, &dispatch_tx, request));
+            state.update(cx, |state, cx| state.set_requester(requester, cx));
+        }
         cx.update(|cx| result.refresh_auth_status(cx));
         Ok(result)
     }
