@@ -18,7 +18,7 @@ use crate::system_notifications::{self, NotificationTag};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use agent_client_protocol::v2::schema as acp;
 pub use agent_servers::{HostNotice, HostThreadStatus, HostVersion};
-use agent_servers::{HostThreadListEvent, ListedThread};
+use agent_servers::{HostThreadListEvent, HostThreads, ListedThread};
 use agent_settings::AgentSettings;
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
@@ -40,6 +40,10 @@ use settings::{NotifyWhenAgentWaiting, Settings as _};
 use std::{future::Future, path::PathBuf, rc::Rc, time::Duration};
 use util::{ResultExt as _, path_list::PathList};
 use workspace::{MultiWorkspace, Workspace};
+
+pub const LOGIND_KILLS_HOST_WARNING: &str = "Agent Threads on this remote stop when you \
+    disconnect: systemd-logind ends your processes when your last session ends. Run \
+    `loginctl enable-linger` on the remote to keep them running.";
 
 /// How long Zed waits before Attaching to an unreachable Host again, at
 /// first and at most. A reconnected remote retries right away.
@@ -344,9 +348,16 @@ impl HostThreadList {
             return Task::ready(Err(anyhow!("Zed isn't connected to the remote's Host")));
         };
         let restart = list.restart_when_idle();
-        host.restart_requested = true;
-        cx.notify();
-        cx.spawn(async move |_, _| restart.await)
+        let remote = remote.clone();
+        cx.spawn(async move |this, cx| {
+            restart.await?;
+            this.update(cx, |this, cx| {
+                if let Some(host) = this.host_mut(Some(&remote)) {
+                    host.restart_requested = true;
+                    cx.notify();
+                }
+            })
+        })
     }
 
     pub fn is_listed(&self, thread_id: ThreadId) -> bool {
@@ -541,6 +552,7 @@ impl HostThreadList {
                 host.state = RemoteHostState::NoHost;
                 host.has_host = false;
             }
+            cx.notify();
             return;
         };
         let remote_for_task = remote.cloned();
@@ -567,6 +579,7 @@ impl HostThreadList {
         if let Some(host) = self.host_mut(remote) {
             host.state = RemoteHostState::Connecting { _task: task };
         }
+        cx.notify();
     }
 
     /// Takes the Host's list, then its changes, until the connection ends.
@@ -576,7 +589,7 @@ impl HostThreadList {
         remote: Option<RemoteConnectionOptions>,
         list: Rc<agent_servers::HostThreadListConnection>,
         events: async_channel::Receiver<HostThreadListEvent>,
-        threads: impl Future<Output = Result<Vec<ListedThread>>> + 'static,
+        threads: impl Future<Output = Result<HostThreads>> + 'static,
         cx: &mut AsyncApp,
     ) {
         let mut threads = Box::pin(threads.fuse());
@@ -754,22 +767,26 @@ impl HostThreadList {
         cx.notify();
     }
 
-    /// Replaces what Zed kept of the Host's Threads with its list, which
-    /// must be complete.
+    /// Replaces what Zed kept of the Host's Threads with its list. A list
+    /// Zed couldn't read all of only adds and updates rows, since it doesn't
+    /// show which Threads are gone.
     fn replace(
         &mut self,
         remote: Option<&RemoteConnectionOptions>,
-        threads: Vec<ListedThread>,
+        listed: HostThreads,
         cx: &mut Context<Self>,
     ) {
         let Some(store) = ThreadMetadataStore::try_global(cx) else {
             return;
         };
         let mut present = HashSet::default();
-        for thread in threads {
+        for thread in listed.threads {
             if let Some(thread_id) = self.apply(remote, thread, cx) {
                 present.insert(thread_id);
             }
+        }
+        if !listed.complete {
+            return;
         }
         let gone = store
             .read(cx)

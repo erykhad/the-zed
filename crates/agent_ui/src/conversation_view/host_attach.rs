@@ -24,7 +24,9 @@ use std::rc::Rc;
 use util::ResultExt as _;
 use workspace::{
     Workspace,
-    notifications::{NotificationId, simple_message_notification::MessageNotification},
+    notifications::{
+        DetachAndPromptErr as _, NotificationId, simple_message_notification::MessageNotification,
+    },
 };
 
 /// The connection, when its agent runs in a Host.
@@ -116,10 +118,7 @@ pub(crate) fn show_host_notice(
     cx: &mut App,
 ) {
     let message: SharedString = match notice {
-        HostNotice::LogindKillsHost => "Agent Threads on this remote stop when you disconnect: \
-            systemd-logind ends your processes when your last session ends. Run \
-            `loginctl enable-linger` on the remote to keep them running."
-            .into(),
+        HostNotice::LogindKillsHost => crate::host_thread_list::LOGIND_KILLS_HOST_WARNING.into(),
         HostNotice::Unknown => return,
     };
     let remote = project
@@ -191,10 +190,15 @@ pub(crate) fn show_host_version(
             cx.new(|cx| {
                 MessageNotification::new(message, cx)
                     .primary_message("Restart Host when idle")
-                    .primary_on_click(move |_, cx| {
+                    .primary_on_click(move |window, cx| {
                         if let Some(connection) = connection.upgrade() {
                             if let Some(host) = connection.host() {
-                                host.read(cx).restart_when_idle(cx).detach_and_log_err(cx);
+                                host.read(cx).restart_when_idle(cx).detach_and_prompt_err(
+                                    "Couldn't ask the Host to restart",
+                                    window,
+                                    cx,
+                                    |_, _, _| None,
+                                );
                             }
                         }
                     })

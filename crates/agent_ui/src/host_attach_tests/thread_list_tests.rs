@@ -541,11 +541,15 @@ async fn test_a_session_list_that_fails_partway_leaves_the_cache_unchanged(
                     let (zed_end, host_end) = Channel::duplex();
                     // The first connect lists every page; later ones fail on
                     // the second page.
-                    let complete = connects.get() == 0;
+                    let list = if connects.get() == 0 {
+                        PagedList::Complete
+                    } else {
+                        PagedList::FailsOnSecondPage
+                    };
                     connects.set(connects.get() + 1);
                     serving
                         .borrow_mut()
-                        .push(cx.background_spawn(paged_host(host_end, complete)));
+                        .push(cx.background_spawn(paged_host(host_end, list)));
                     Some(Ok(DynConnectTo::new(zed_end)))
                 }
             },
@@ -590,9 +594,102 @@ fn listed_session(session_id: &str, status: &str) -> Value {
     })
 }
 
-/// A Host whose Thread list comes in two pages. When it isn't `complete`,
-/// its first page shows other statuses and its second page fails.
-async fn paged_host(transport: Channel, complete: bool) {
+#[gpui::test]
+async fn test_a_session_list_with_a_thread_zed_cannot_read_keeps_the_cached_rows(
+    cx: &mut TestAppContext,
+) {
+    init_thread_list(cx);
+    let serving = Rc::new(RefCell::new(Vec::new()));
+    let connects = Rc::new(std::cell::Cell::new(0));
+    cx.update(|cx| {
+        HostConnector::set_global(
+            {
+                let serving = serving.clone();
+                let connects = connects.clone();
+                move |_project, cx| {
+                    let (zed_end, host_end) = Channel::duplex();
+                    // The first connect lists every page; later ones list
+                    // session-2 in a form Zed can't read.
+                    let list = if connects.get() == 0 {
+                        PagedList::Complete
+                    } else {
+                        PagedList::Unreadable
+                    };
+                    connects.set(connects.get() + 1);
+                    serving
+                        .borrow_mut()
+                        .push(cx.background_spawn(paged_host(host_end, list)));
+                    Some(Ok(DynConnectTo::new(zed_end)))
+                }
+            },
+            cx,
+        )
+    });
+    let project = test_project(cx).await;
+    let _window_cx = open_window(&project, cx);
+    cx.run_until_parked();
+    assert!(row_of("session-2", cx).is_some(), "both pages were listed");
+
+    serving.borrow_mut().clear();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(connects.get(), 2, "Zed connected again");
+    assert!(
+        row_of("session-2", cx).is_some(),
+        "a list with a Thread Zed can't read doesn't delete its row"
+    );
+    assert_eq!(
+        host_status(cx).map(|status| (status.status, status.last_known)),
+        Some((HostThreadStatus::Stopped, false)),
+        "the Threads Zed could read are updated"
+    );
+}
+
+#[gpui::test]
+async fn test_an_archive_the_host_refuses_is_undone(cx: &mut TestAppContext) {
+    init_thread_list(cx);
+    let serving = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        HostConnector::set_global(
+            {
+                let serving = serving.clone();
+                move |_project, cx| {
+                    let (zed_end, host_end) = Channel::duplex();
+                    serving
+                        .borrow_mut()
+                        .push(cx.background_spawn(paged_host(host_end, PagedList::Complete)));
+                    Some(Ok(DynConnectTo::new(zed_end)))
+                }
+            },
+            cx,
+        )
+    });
+    let project = test_project(cx).await;
+    let _window_cx = open_window(&project, cx);
+    cx.run_until_parked();
+    let thread_id = listed_row(cx).expect("listed Thread").thread_id;
+
+    // The paged Host answers nothing but its list.
+    cx.update(|cx| {
+        ThreadMetadataStore::global(cx).update(cx, |store, cx| store.archive(thread_id, None, cx))
+    });
+    cx.run_until_parked();
+    assert!(!listed_row(cx).expect("listed Thread").archived);
+}
+
+#[derive(Clone, Copy)]
+enum PagedList {
+    Complete,
+    /// The first page shows other statuses and the second page fails.
+    FailsOnSecondPage,
+    /// The first page shows other statuses and the second lists session-2
+    /// without its folder.
+    Unreadable,
+}
+
+/// A Host whose Thread list comes in two pages.
+async fn paged_host(transport: Channel, list: PagedList) {
     let result = Agent
         .v2()
         .on_receive_request(
@@ -610,17 +707,27 @@ async fn paged_host(transport: Channel, complete: bool) {
             async move |dispatch: v2::Dispatch, _: v2::ConnectionTo<Client>| match dispatch {
                 Dispatch::Request(request, responder) => {
                     let first_page = request.params().get("cursor").is_none();
-                    let result = match (request.method(), first_page, complete) {
-                        ("session/list", true, true) => Ok(json!({
+                    let result = match (request.method(), first_page, list) {
+                        ("session/list", true, PagedList::Complete) => Ok(json!({
                             "sessions": [listed_session(SESSION_ID, "running")],
                             "nextCursor": "1",
                         })),
-                        ("session/list", false, true) => Ok(json!({
+                        ("session/list", false, PagedList::Complete) => Ok(json!({
                             "sessions": [listed_session("session-2", "stopped")],
                         })),
-                        ("session/list", true, false) => Ok(json!({
+                        (
+                            "session/list",
+                            true,
+                            PagedList::FailsOnSecondPage | PagedList::Unreadable,
+                        ) => Ok(json!({
                             "sessions": [listed_session(SESSION_ID, "stopped")],
                             "nextCursor": "1",
+                        })),
+                        ("session/list", false, PagedList::Unreadable) => Ok(json!({
+                            "sessions": [{
+                                "sessionId": "session-2",
+                                "_meta": {"zed": {"agent": AGENT_ID, "status": "stopped"}},
+                            }],
                         })),
                         _ => Err(Error::internal_error()),
                     };

@@ -13,7 +13,7 @@
 //! client signs in, resumes the queue or sends another message.
 
 use crate::{
-    AgentId, ClientId, Host, HostState, HostThreadStatus, RunningAgent, ThreadKey,
+    AgentId, ClientId, Host, HostState, HostThreadStatus, RunningAgent, ThreadKey, parse,
     records::Records, respond, session_id,
 };
 use agent_client_protocol::{
@@ -549,6 +549,8 @@ impl Host {
                     if !saw_work {
                         queue.turn_accepted = true;
                     }
+                    // The accepted message is no longer saved as on its way.
+                    self.save_message_queue(state, thread_key);
                     saw_work && idle
                 }
                 Err(error) => {
@@ -758,10 +760,7 @@ impl Host {
         Ok(())
     }
 
-    /// Saves a Thread's queue and sends it to every client Attached to the
-    /// Thread. Called under the state lock, so clients get the changes in
-    /// order.
-    fn message_queue_changed(&self, state: &HostState, thread_key: &ThreadKey) {
+    fn save_message_queue(&self, state: &HostState, thread_key: &ThreadKey) {
         let Some(queue) = state.message_queues.get(thread_key) else {
             return;
         };
@@ -772,6 +771,16 @@ impl Host {
         self.0
             .records
             .save_message_queue(thread_key, queue, needs_sign_in);
+    }
+
+    /// Saves a Thread's queue and sends it to every client Attached to the
+    /// Thread. Called under the state lock, so clients get the changes in
+    /// order.
+    fn message_queue_changed(&self, state: &HostState, thread_key: &ThreadKey) {
+        let Some(queue) = state.message_queues.get(thread_key) else {
+            return;
+        };
+        self.save_message_queue(state, thread_key);
         let notification = queue.notification(&thread_key.session_id);
         for connection in state.attached_clients(thread_key) {
             if let Err(error) = connection.send_notification(notification.clone()) {
@@ -853,11 +862,6 @@ impl Host {
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned>(request: &UntypedMessage) -> Result<T, Error> {
-    serde_json::from_value(request.params().clone())
-        .map_err(|error| Error::invalid_params().data(error.to_string()))
-}
-
 impl Records {
     pub(crate) fn save_message_queue(
         &self,
@@ -868,7 +872,17 @@ impl Records {
         if self.database.is_none() {
             return;
         }
-        let Some(messages) = serde_json::to_string(&queue.messages).log_err() else {
+        // A message on its way to the agent stays saved until the agent
+        // accepts it, so a crash meanwhile doesn't lose it.
+        let on_its_way = queue
+            .in_flight
+            .as_ref()
+            .and_then(|in_flight| in_flight.queued.as_ref());
+        let messages = on_its_way
+            .into_iter()
+            .chain(&queue.messages)
+            .collect::<Vec<_>>();
+        let Some(messages) = serde_json::to_string(&messages).log_err() else {
             return;
         };
         let row = (

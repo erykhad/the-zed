@@ -6,6 +6,7 @@ use crate::{
     AgentStartup, ClientId, Host, HostState, HostThreadStatus, RunningAgent, ThreadKey,
     records::{self, LogEntry},
     respond, session_location,
+    thread_log::ThreadLog,
 };
 use agent_client_protocol::{Error, UntypedMessage, v2::Responder};
 use collections::HashSet;
@@ -17,6 +18,13 @@ use std::{sync::Arc, time::Duration};
 /// How long an agent process runs with none of its Threads running, waiting
 /// for an answer or Attached, before the Host stops it.
 pub const AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// A client's resume of a session whose record is still being built.
+pub(crate) struct WaitingResume {
+    client_id: ClientId,
+    request: UntypedMessage,
+    responder: Responder,
+}
 
 /// The agent process a Thread's session is live in, or is being resumed in.
 pub(crate) struct LiveSession {
@@ -151,7 +159,29 @@ impl Host {
     ) {
         let startup = {
             let mut state = self.state();
-            self.agent_process(&mut state, &thread_key.agent_id, None, None)
+            // The agent replays a session once: a resume that arrives during
+            // the replay gets its own from the record.
+            if let Some(waiting) = state.building_records.get_mut(&thread_key) {
+                waiting.push(WaitingResume {
+                    client_id,
+                    request,
+                    responder,
+                });
+                return;
+            }
+            let startup = self.agent_process(&mut state, &thread_key.agent_id, None, None);
+            if startup.is_ok() {
+                state
+                    .building_records
+                    .insert(thread_key.clone(), Vec::new());
+                // A replay that failed partway left part of the session
+                // behind, which this replay would record again.
+                if let Some(thread) = state.threads.get_mut(&thread_key) {
+                    thread.log = ThreadLog::default();
+                }
+                self.0.records.delete_session_log(&thread_key);
+            }
+            startup
         };
         let startup = match startup {
             Ok(startup) => startup,
@@ -164,8 +194,36 @@ impl Host {
             Ok(agent) => {
                 host.build_record_from_agent(client_id, thread_key, &agent, request, responder)
             }
-            Err(error) => respond(responder, Err(error)),
+            Err(error) => {
+                host.record_built(&thread_key, Err(error.clone()));
+                respond(responder, Err(error));
+            }
         });
+    }
+
+    /// Answers the resumes that waited for a session's record: from the
+    /// record once it's built, and with the agent's error otherwise.
+    fn record_built(&self, thread_key: &ThreadKey, result: Result<(), Error>) {
+        let waiting = self
+            .state()
+            .building_records
+            .remove(thread_key)
+            .unwrap_or_default();
+        for resume in waiting {
+            match &result {
+                Ok(()) => {
+                    if let Some(responder) = self.resume_from_record(
+                        resume.client_id,
+                        thread_key,
+                        resume.request.params(),
+                        resume.responder,
+                    ) {
+                        respond(responder, Err(Error::internal_error()));
+                    }
+                }
+                Err(error) => respond(resume.responder, Err(error.clone())),
+            }
+        }
     }
 
     fn build_record_from_agent(
@@ -178,6 +236,7 @@ impl Host {
     ) {
         let mut params = request.params().clone();
         let Some(fields) = params.as_object_mut() else {
+            self.record_built(&thread_key, Err(Error::invalid_params()));
             respond(responder, Err(Error::invalid_params()));
             return;
         };
@@ -186,7 +245,9 @@ impl Host {
                 fields.insert("mcpServers".into(), mcp_servers);
             }
             Err(error) => {
-                respond(responder, Err(error.into()));
+                let error = Error::from(error);
+                self.record_built(&thread_key, Err(error.clone()));
+                respond(responder, Err(error));
                 return;
             }
         }
@@ -209,6 +270,7 @@ impl Host {
         let registered = prepared.on_receiving_result({
             let forwarded = forwarded.clone();
             let agent = agent.clone();
+            let thread_key = thread_key.clone();
             async move |result| {
                 let Some(host) = Host::upgrade(&weak_host) else {
                     respond(responder, result);
@@ -233,8 +295,12 @@ impl Host {
                         ) {
                             respond(responder, Err(Error::internal_error()));
                         }
+                        host.record_built(&thread_key, Ok(()));
                     }
-                    Err(error) => respond(responder, Err(error)),
+                    Err(error) => {
+                        host.record_built(&thread_key, Err(error.clone()));
+                        respond(responder, Err(error));
+                    }
                 }
                 host.refresh_idle_agents();
                 Ok(())
@@ -243,6 +309,7 @@ impl Host {
         if let Err(error) = registered {
             self.state().forwarded_requests.remove(&forwarded);
             log::warn!("couldn't resume a session on {}: {error}", agent.agent_id);
+            self.record_built(&thread_key, Err(Error::internal_error()));
         }
     }
 

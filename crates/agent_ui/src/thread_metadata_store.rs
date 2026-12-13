@@ -94,6 +94,28 @@ pub fn init(cx: &mut App) {
     ThreadMetadataStore::init_global(cx);
 }
 
+struct HostChangeFailed;
+
+fn show_host_change_error(archived: bool, error: &anyhow::Error, cx: &mut App) {
+    let message: SharedString = if archived {
+        format!("Couldn't archive the Thread on its Host: {error:#}").into()
+    } else {
+        format!("Couldn't unarchive the Thread on its Host: {error:#}").into()
+    };
+    workspace::notifications::show_app_notification(
+        workspace::notifications::NotificationId::unique::<HostChangeFailed>(),
+        cx,
+        move |cx| {
+            cx.new(|cx| {
+                workspace::notifications::simple_message_notification::MessageNotification::new(
+                    message.clone(),
+                    cx,
+                )
+            })
+        },
+    );
+}
+
 pub(crate) type WorktreePathColumns = (
     Option<String>,
     Option<String>,
@@ -689,9 +711,9 @@ impl ThreadMetadataStore {
                         })
                         .ok_or_else(|| anyhow::anyhow!("The Thread is no longer on its Host"))??;
                     let title = title.clone();
-                    return Ok(Some(cx.spawn(async move |_, _| {
-                        rename.await.map(|()| title)
-                    })));
+                    return Ok(Some(
+                        cx.spawn(async move |_, _| rename.await.map(|()| title)),
+                    ));
                 };
                 let state = connection.map_err(|error| {
                     anyhow::anyhow!("Title saved in Zed. Could not connect to the agent: {error}")
@@ -877,7 +899,9 @@ impl ThreadMetadataStore {
         archive_job: Option<(Task<()>, async_channel::Sender<()>)>,
         cx: &mut Context<Self>,
     ) {
-        self.archive_on_host(thread_id, true, cx);
+        if !self.archive_on_host(thread_id, true, cx) {
+            return;
+        }
         self.update_archived(thread_id, true, cx);
 
         if let Some(job) = archive_job {
@@ -888,7 +912,9 @@ impl ThreadMetadataStore {
     }
 
     pub fn unarchive(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
-        self.archive_on_host(thread_id, false, cx);
+        if !self.archive_on_host(thread_id, false, cx) {
+            return;
+        }
         self.update_archived(thread_id, false, cx);
         // Dropping the Sender triggers cancellation in the background task.
         self.in_flight_archives.remove(&thread_id);
@@ -1137,21 +1163,44 @@ impl ThreadMetadataStore {
     }
 
     /// A Thread listed from a remote's Host is archived there, for every Zed
-    /// app.
-    fn archive_on_host(&self, thread_id: ThreadId, archived: bool, cx: &mut Context<Self>) {
-        let Some(thread) = self.entry(thread_id).filter(|thread| thread.archived != archived)
+    /// app. Returns `false` when the Host can't take the change, so the
+    /// Thread stays as it is in Zed too. A change the Host refuses later is
+    /// undone in Zed.
+    fn archive_on_host(&self, thread_id: ThreadId, archived: bool, cx: &mut Context<Self>) -> bool {
+        let Some(thread) = self
+            .entry(thread_id)
+            .filter(|thread| thread.archived != archived)
         else {
-            return;
+            return true;
         };
         let Some(list) = crate::host_thread_list::HostThreadList::global(cx) else {
-            return;
+            return true;
         };
         match list.read(cx).set_archived(thread, archived) {
-            Some(Ok(request)) => cx
-                .spawn(async move |_, _| request.await)
-                .detach_and_log_err(cx),
-            Some(Err(error)) => log::warn!("couldn't change the Thread on its Host: {error:#}"),
-            None => {}
+            Some(Ok(request)) => {
+                cx.spawn(async move |this, cx| {
+                    let Err(error) = request.await else {
+                        return anyhow::Ok(());
+                    };
+                    this.update(cx, |this, cx| {
+                        if !archived {
+                            this.update_archived(thread_id, true, cx);
+                            return;
+                        }
+                        this.in_flight_archives.remove(&thread_id);
+                        this.update_archived(thread_id, false, cx);
+                    })?;
+                    cx.update(|cx| show_host_change_error(archived, &error, cx));
+                    Ok(())
+                })
+                .detach_and_log_err(cx);
+                true
+            }
+            Some(Err(error)) => {
+                show_host_change_error(archived, &error, cx);
+                false
+            }
+            None => true,
         }
     }
 

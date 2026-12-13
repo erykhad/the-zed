@@ -13,12 +13,13 @@ use debug_log::AcpDebugLog;
 pub use debug_log::{AcpDebugMessage, AcpDebugMessageContent, AcpDebugMessageDirection};
 pub use host::{
     HostConnectionEvent, HostConnectionState, HostConnector, HostNotice, HostThread,
-    MessageQueueNotification, PAGE_TURNS, QueuedMessage, ReplayPage, HostThreadStatus,
+    HostThreadStatus, MessageQueueNotification, PAGE_TURNS, QueuedMessage, ReplayPage,
     ThreadStatusNotification,
 };
 pub(crate) use host::{HostTarget, host_target};
 pub use host_thread_list::{
-    HostThreadListConnection, HostThreadListEvent, HostVersion, ListedThread, connect_host_thread_list,
+    HostThreadListConnection, HostThreadListEvent, HostThreads, HostVersion, ListedThread,
+    connect_host_thread_list,
 };
 use session_updates::{InboundSessionNotification, InboundSessionUpdate, PendingSessionUpdates};
 pub use terminal_updates::{DecodedTerminalNotification, DecodedTerminalUpdate};

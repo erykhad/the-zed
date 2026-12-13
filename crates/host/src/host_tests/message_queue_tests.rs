@@ -424,6 +424,48 @@ fn a_queue_running_when_the_host_crashed_mid_turn_is_restored_paused() {
 }
 
 #[test]
+fn a_queued_message_the_agent_has_not_accepted_survives_a_host_crash() {
+    let database = tempfile::tempdir().expect("temporary folder");
+    let database = database.path().join("host.db");
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = records_tests::open_host(&database, &executor, launcher.clone()).await;
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        start_turn(&client, &agent, &session_id, "first").await;
+        client
+            .request("session/prompt", prompt_params(&session_id, "queued"))
+            .await
+            .expect("queued");
+        agent.send_update(&session_id, idle(acp::StopReason::EndTurn));
+        let (request, _unanswered) = agent.next_request().await;
+        assert_eq!(request.params(), &prompt_params(&session_id, "queued"));
+
+        drop(client);
+        drop(host);
+        scheduler.run();
+        drop(agent);
+        scheduler.run();
+
+        let launcher = TestLauncher::new();
+        let host = records_tests::open_host(&database, &executor, launcher.clone()).await;
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        client
+            .resume(&session_id, Value::Null)
+            .await
+            .expect("resume");
+        assert_eq!(
+            client.take_queue_updates(),
+            vec![message_queue(&session_id, &[(0, "queued")], true)]
+        );
+    });
+}
+
+#[test]
 fn messages_queued_before_a_usage_limit_go_after_the_continued_turn() {
     TestScheduler::once(async |scheduler| {
         scheduler.clock().set_utc_now(usage_limit_tests::timestamp(

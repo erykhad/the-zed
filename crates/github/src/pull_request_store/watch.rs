@@ -1000,7 +1000,7 @@ impl PullRequestStore {
             this.update(cx, |this, cx| {
                 this.host_woke_thread(key, cursor, reported_checks, result, cx)
             })
-            .ok();
+            .log_err();
         }));
     }
 

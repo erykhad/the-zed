@@ -153,6 +153,9 @@ struct HostState {
     handled_watch_events: watch_wake_ups::HandledWatchEvents,
     thread_list: thread_list::ThreadList,
     main_checkout_reads: main_checkouts::MainCheckoutReads,
+    /// Sessions from before the Host that their agent is replaying to build
+    /// their record, with the resumes that arrived meanwhile.
+    building_records: HashMap<ThreadKey, Vec<agent_sessions::WaitingResume>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1494,6 +1497,12 @@ impl Drop for DetachOnDrop {
             host.detach_client(self.client_id);
         }
     }
+}
+
+/// A `_zed` request's params.
+fn parse<T: serde::de::DeserializeOwned>(request: &UntypedMessage) -> Result<T, Error> {
+    serde_json::from_value(request.params().clone())
+        .map_err(|error| Error::invalid_params().data(error.to_string()))
 }
 
 /// Answers a request whose asker may have gone away meanwhile, which only

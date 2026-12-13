@@ -68,6 +68,58 @@ fn a_fresh_host_lists_no_threads_and_resuming_an_agent_session_creates_a_record(
 }
 
 #[test]
+fn a_session_from_before_the_host_is_replayed_by_its_agent_once() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let first = FakeClient::attach(&host, &executor).await;
+        first.initialize(AGENT_ID).await.expect("initialize");
+        let second = FakeClient::attach(&host, &executor).await;
+        second.initialize(AGENT_ID).await.expect("initialize");
+        let resume_params = json!({
+            "sessionId": "from-before",
+            "cwd": "/project",
+            "mcpServers": [],
+            "replayFrom": {"type": LAST_TURNS_REPLAY_CURSOR, "count": 1},
+        });
+
+        let failed = first.request("session/resume", resume_params.clone());
+        let (request, responder) = agent.next_request().await;
+        assert_eq!(request.method(), "session/resume");
+        agent.play_turn("from-before", 0);
+        scheduler.run();
+        responder
+            .respond_with_error(Error::internal_error())
+            .expect("fail the resume");
+        failed.await.expect_err("the replay failed partway");
+
+        let first_resume = first.request("session/resume", resume_params.clone());
+        let (request, responder) = agent.next_request().await;
+        assert_eq!(request.method(), "session/resume");
+        let second_resume = second.request("session/resume", resume_params);
+        scheduler.run();
+        assert!(
+            agent.requests.is_empty(),
+            "a resume during the replay waits for it"
+        );
+        agent.play_turn("from-before", 0);
+        agent.play_turn("from-before", 1);
+        responder.respond(json!({})).expect("resume response");
+
+        for resume in [first_resume, second_resume] {
+            let response = resume.await.expect("resume");
+            assert_eq!(
+                response["_meta"]["zed"]["replay"],
+                json!({"fromTurn": 1, "turnCount": 2}),
+                "the failed replay's turn isn't recorded twice"
+            );
+        }
+    });
+}
+
+#[test]
 fn records_survive_a_host_restart_and_their_threads_list_as_stopped() {
     let database = tempfile::tempdir().expect("temporary folder");
     let database = database.path().join("host.db");

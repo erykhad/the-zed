@@ -8,7 +8,7 @@
 //! which writes what it finds here.
 
 use crate::{
-    AgentId, Host, HostState, ThreadKey,
+    AgentId, Host, HostState, ThreadKey, parse,
     records::{Records, ThreadRecord, ThreadRecordNotification, session_entry},
     respond,
 };
@@ -685,11 +685,6 @@ fn repository_root(folder: &str, up_to_root: &str) -> String {
         }
     }
     root.to_string_lossy().into_owned()
-}
-
-fn parse<T: serde::de::DeserializeOwned>(request: &UntypedMessage) -> Result<T, Error> {
-    serde_json::from_value(request.params().clone())
-        .map_err(|error| Error::invalid_params().data(error.to_string()))
 }
 
 fn to_value(value: &impl Serialize) -> Result<Value, Error> {

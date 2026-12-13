@@ -3291,7 +3291,7 @@ impl Sidebar {
                                                     cx,
                                                 );
                                             })
-                                            .log_err();
+                                            .ok();
                                         defer_menu_dismissal(&activate_weak_menu, window, cx);
                                     },
                                 );
@@ -8176,9 +8176,9 @@ fn agent_thread_status(host_status: &ListedThreadStatus) -> AgentThreadStatus {
         HostThreadStatus::Running => AgentThreadStatus::Running,
         HostThreadStatus::WaitingForYou => AgentThreadStatus::WaitingForConfirmation,
         HostThreadStatus::NeedsSignIn => AgentThreadStatus::Error,
-        HostThreadStatus::WaitingForUsageReset | HostThreadStatus::Stopped | HostThreadStatus::Unknown => {
-            AgentThreadStatus::Completed
-        }
+        HostThreadStatus::WaitingForUsageReset
+        | HostThreadStatus::Stopped
+        | HostThreadStatus::Unknown => AgentThreadStatus::Completed,
     }
 }
 

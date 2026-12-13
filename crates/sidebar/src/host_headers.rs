@@ -7,13 +7,14 @@ use crate::{ListEntry, Sidebar};
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::host_thread_list::{
     HostConnection, HostNotice, HostSummary, HostThreadList, HostThreadStatus,
+    LOGIND_KILLS_HOST_WARNING,
 };
 use agent_ui::thread_metadata_store::ThreadMetadataStore;
-use gpui::{AnyElement, App, Context, FontWeight, SharedString, TaskExt as _};
+use gpui::{AnyElement, App, Context, FontWeight, SharedString};
 use remote::RemoteConnectionOptions;
 use std::collections::HashSet;
 use ui::{Tab, Tooltip, prelude::*};
-use workspace::{ProjectGroup, ProjectGroupKey};
+use workspace::{ProjectGroup, ProjectGroupKey, notifications::DetachAndPromptErr as _};
 
 /// Which Host a project group's projects are on.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -249,13 +250,18 @@ impl Sidebar {
             Button::new(("restart-host", ix), "Restart Host when idle")
                 .label_size(LabelSize::Small)
                 .tooltip(Tooltip::text(tooltip))
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .on_click(cx.listener(move |_, _, window, cx| {
                     let (Some(remote), Some(list)) = (remote.clone(), HostThreadList::global(cx))
                     else {
                         return;
                     };
                     list.update(cx, |list, cx| list.restart_host_when_idle(&remote, cx))
-                        .detach_and_log_err(cx);
+                        .detach_and_prompt_err(
+                            "Couldn't ask the Host to restart",
+                            window,
+                            cx,
+                            |_, _, _| None,
+                        );
                 }))
         });
         h_flex()
@@ -294,11 +300,7 @@ impl Sidebar {
                                 .size(IconSize::Small)
                                 .color(Color::Warning),
                         )
-                        .tooltip(Tooltip::text(
-                            "Agent Threads on this remote stop when you disconnect: \
-                             systemd-logind ends your processes when your last session ends. \
-                             Run `loginctl enable-linger` on the remote to keep them running.",
-                        )),
+                        .tooltip(Tooltip::text(LOGIND_KILLS_HOST_WARNING)),
                 )
             })
             .child(div().flex_1())

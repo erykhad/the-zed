@@ -110,7 +110,9 @@ pub(crate) fn execute_host() -> Result<()> {
         app.background_executor()
             .spawn(async {
                 util::load_login_shell_environment().await.log_err();
-                shell_env_loaded_tx.send(()).ok();
+                if shell_env_loaded_tx.send(()).is_err() {
+                    log::debug!("the Host stopped before the login shell's environment loaded");
+                }
             })
             .detach();
         Some(shell_env_loaded_rx)
@@ -763,7 +765,9 @@ impl HostAgentLauncher {
                         };
                         launch_description(resolved.command, context_servers)
                     });
-                    response.send(result).ok();
+                    if response.send(result).is_err() {
+                        log::debug!("the Host stopped waiting for an agent's command");
+                    }
                 })
                 .detach();
             }

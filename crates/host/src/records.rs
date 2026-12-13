@@ -489,6 +489,19 @@ impl Records {
         });
     }
 
+    /// Deletes a session's saved log.
+    pub(crate) fn delete_session_log(&self, thread_key: &ThreadKey) {
+        let session = (
+            thread_key.agent_id.as_str().to_string(),
+            thread_key.session_id.to_string(),
+        );
+        self.write("a session's log", move |connection| {
+            connection.exec_bound::<(String, String)>(
+                "DELETE FROM host_session_log WHERE agent_id = ?1 AND session_id = ?2",
+            )?(session)
+        });
+    }
+
     /// Saves one entry of a session's log, whether or not the Host knows
     /// the Thread yet: a session from before the Host is replayed by its
     /// agent before the Host has its record.

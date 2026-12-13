@@ -21,6 +21,14 @@ use host::{ArchiveThreadRequest, HostNotice, RenameThreadRequest, zed_meta};
 pub use host::{HostVersion, ListedThread};
 use serde::Serialize;
 
+/// The Host's list of its Threads.
+pub struct HostThreads {
+    pub threads: Vec<ListedThread>,
+    /// Whether Zed could read every Thread listed. A list missing some
+    /// doesn't show which Threads are gone from the Host.
+    pub complete: bool,
+}
+
 pub enum HostThreadListEvent {
     /// A Thread was created, or its status, title, archived state or other
     /// listed fields changed.
@@ -145,7 +153,9 @@ async fn connect(
             agent_client_protocol::on_receive_notification!(),
         )
         .connect_with(transport, async move |connection| {
-            connection_tx.send(connection.clone()).ok();
+            if connection_tx.send(connection.clone()).is_err() {
+                log::debug!("nothing waits for the Host's Thread list anymore");
+            }
             connection.incoming_closed().await;
             Ok(())
         });
@@ -205,10 +215,11 @@ impl HostThreadListConnection {
 
     /// Every Thread on the Host, without replaying any. Fails unless every
     /// page of the list arrived.
-    pub fn list(&self) -> impl Future<Output = Result<Vec<ListedThread>>> + use<> {
+    pub fn list(&self) -> impl Future<Output = Result<HostThreads>> + use<> {
         let connection = self.connection.clone();
         async move {
             let mut threads = Vec::new();
+            let mut complete = true;
             let mut cursor = None::<String>;
             loop {
                 let params = match &cursor {
@@ -221,14 +232,18 @@ impl HostThreadListConnection {
                     .get("sessions")
                     .and_then(Value::as_array)
                     .context("The Host's Thread list has no sessions")?;
-                threads.extend(sessions.iter().filter_map(|session| {
-                    ListedThread::from_value(session.clone())
-                        .map_err(|error| anyhow!("ignoring a Thread Zed can't read: {error}"))
-                        .log_err()
-                }));
+                for session in sessions {
+                    match ListedThread::from_value(session.clone()) {
+                        Ok(thread) => threads.push(thread),
+                        Err(error) => {
+                            log::warn!("ignoring a Thread Zed can't read: {error}");
+                            complete = false;
+                        }
+                    }
+                }
                 match response.get("nextCursor").and_then(Value::as_str) {
                     Some(next_cursor) => cursor = Some(next_cursor.to_string()),
-                    None => return Ok(threads),
+                    None => return Ok(HostThreads { threads, complete }),
                 }
             }
         }
