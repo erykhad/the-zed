@@ -499,9 +499,18 @@ impl PullRequestStore {
                     }
                 }
                 _ => {
-                    let started_at = DateTime::parse_from_rfc3339(&host_watch.started_at)
-                        .map(|time| time.with_timezone(&Utc))
-                        .unwrap_or_else(|_| Utc::now());
+                    // Guessing a start time would wrongly count comments and
+                    // checks as seen or not, so a Watch without one isn't taken.
+                    let started_at = match DateTime::parse_from_rfc3339(&host_watch.started_at) {
+                        Ok(time) => time.with_timezone(&Utc),
+                        Err(error) => {
+                            log::warn!(
+                                "ignoring a Watch with a start time Zed can't read ({:?}): {error}",
+                                host_watch.started_at
+                            );
+                            continue;
+                        }
+                    };
                     let record = WatchRecord {
                         key: key.clone(),
                         thread_id,

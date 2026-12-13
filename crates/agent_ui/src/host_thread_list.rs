@@ -184,7 +184,7 @@ impl HostThreadList {
                         );
                         cx.notify();
                     })
-                    .ok();
+                    .log_err();
                 }
             })
             .shared();
@@ -526,7 +526,7 @@ impl HostThreadList {
                 Err(error) => {
                     log::info!("couldn't list the remote Host's Threads: {error:#}");
                     this.update(cx, |this, cx| this.unreachable(remote.as_ref(), cx))
-                        .ok();
+                        .log_err();
                     return;
                 }
             };
@@ -553,7 +553,7 @@ impl HostThreadList {
             futures::select_biased! {
                 event = events.recv().fuse() => match event {
                     Ok(HostThreadListEvent::Closed) | Err(_) => {
-                        this.update(cx, |this, cx| this.unreachable(remote.as_ref(), cx)).ok();
+                        this.update(cx, |this, cx| this.unreachable(remote.as_ref(), cx)).log_err();
                         return;
                     }
                     Ok(event) => early_events.push(event),
@@ -566,7 +566,7 @@ impl HostThreadList {
             Err(error) => {
                 log::info!("couldn't list the remote Host's Threads: {error:#}");
                 this.update(cx, |this, cx| this.unreachable(remote.as_ref(), cx))
-                    .ok();
+                    .log_err();
                 return;
             }
         };
@@ -620,7 +620,7 @@ impl HostThreadList {
                         }
                     }
                     this.update(cx, |this, cx| this.unreachable(events_remote.as_ref(), cx))
-                        .ok();
+                        .log_err();
                 }),
             };
             cx.notify();
@@ -646,7 +646,7 @@ impl HostThreadList {
                         this.connect(retry_remote.as_ref(), &project, cx);
                     }
                 })
-                .ok();
+                .log_err();
             }),
         };
         cx.notify();
@@ -921,7 +921,7 @@ impl HostThreadList {
         let this = cx.weak_entity();
         system_notifications::show(cx, tag.clone(), title, body, move |cx| {
             this.update(cx, |this, _| this.notifications.remove(&thread_id))
-                .ok();
+                .log_err();
             if let Some(workspace) = workspace {
                 open_thread(workspace, agent, thread_id, work_dirs, thread_title, cx);
             }
@@ -943,8 +943,11 @@ fn remote_key(remote: Option<&RemoteConnectionOptions>) -> String {
         .unwrap_or_default()
 }
 
-fn same_remote(a: Option<&RemoteConnectionOptions>, b: Option<&RemoteConnectionOptions>) -> bool {
-    a.map(RemoteConnectionOptions::identity) == b.map(RemoteConnectionOptions::identity)
+fn same_remote(
+    first: Option<&RemoteConnectionOptions>,
+    second: Option<&RemoteConnectionOptions>,
+) -> bool {
+    first.map(RemoteConnectionOptions::identity) == second.map(RemoteConnectionOptions::identity)
 }
 
 fn parse_time(time: Option<&str>) -> Option<DateTime<Utc>> {

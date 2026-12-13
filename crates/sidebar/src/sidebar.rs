@@ -3291,7 +3291,7 @@ impl Sidebar {
                                                     cx,
                                                 );
                                             })
-                                            .ok();
+                                            .log_err();
                                         defer_menu_dismissal(&activate_weak_menu, window, cx);
                                     },
                                 );
@@ -6304,11 +6304,7 @@ impl Sidebar {
         let host_status = host_threads
             .as_ref()
             .and_then(|list| list.read(cx).status(&thread.metadata));
-        // A Thread listed from a remote's Host changes there, so not while
-        // the remote is unreachable.
-        let can_change = host_threads
-            .as_ref()
-            .is_none_or(|list| list.read(cx).can_change(&thread.metadata));
+        let can_change = thread_can_change(&thread.metadata, cx);
         // A remote Thread from before the Host is read-only until resuming
         // it brings it into the Host.
         let not_on_host = !thread.is_live
@@ -6421,35 +6417,33 @@ impl Sidebar {
                 this.is_truncated(false).title_slot(title_editor)
             })
             .when(is_hovered && !is_renaming, |this| {
-                let rename_button = can_change.then(|| {
-                    IconButton::new(("rename-thread", ix), IconName::Pencil)
-                        .hover_background(button_hover_bg)
-                        .active_background(button_active_bg)
-                        .icon_size(IconSize::Small)
-                        .tooltip({
-                            let focus_handle = focus_handle.clone();
-                            move |_window, cx| {
-                                Tooltip::for_action_in(
-                                    "Rename Thread",
-                                    &RenameSelectedThread,
-                                    &focus_handle,
-                                    cx,
-                                )
-                            }
+                let rename_button = IconButton::new(("rename-thread", ix), IconName::Pencil)
+                    .hover_background(button_hover_bg)
+                    .active_background(button_active_bg)
+                    .icon_size(IconSize::Small)
+                    .tooltip({
+                        let focus_handle = focus_handle.clone();
+                        move |_window, cx| {
+                            Tooltip::for_action_in(
+                                "Rename Thread",
+                                &RenameSelectedThread,
+                                &focus_handle,
+                                cx,
+                            )
+                        }
+                    })
+                    .on_click({
+                        let title = title.clone();
+                        cx.listener(move |this, _, window, cx| {
+                            this.start_renaming_entry(
+                                ix,
+                                RenameTarget::Thread(thread_id_for_actions),
+                                title.clone(),
+                                window,
+                                cx,
+                            );
                         })
-                        .on_click({
-                            let title = title.clone();
-                            cx.listener(move |this, _, window, cx| {
-                                this.start_renaming_entry(
-                                    ix,
-                                    RenameTarget::Thread(thread_id_for_actions),
-                                    title.clone(),
-                                    window,
-                                    cx,
-                                );
-                            })
-                        })
-                });
+                    });
 
                 let contextual_action: Option<AnyElement> = if can_request_stop {
                     Some(
@@ -6524,7 +6518,7 @@ impl Sidebar {
                 this.action_slot(
                     h_flex()
                         .gap_0p5()
-                        .children(rename_button)
+                        .when(can_change, |this| this.child(rename_button))
                         .when_some(contextual_action, |this, action| this.child(action)),
                 )
             })
@@ -6598,7 +6592,7 @@ impl Sidebar {
                                                     cx,
                                                 );
                                             })
-                                            .ok();
+                                            .log_err();
                                     }
                                 }),
                         );
@@ -6642,7 +6636,7 @@ impl Sidebar {
                                             .update(cx, |sidebar, cx| {
                                                 sidebar.archive_thread(&session_id, window, cx);
                                             })
-                                            .ok();
+                                            .log_err();
                                     }
                                 }),
                         )

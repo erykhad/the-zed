@@ -2301,7 +2301,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("{server_name} lacks the release channel prefix"));
             assert_eq!(random_part.len(), 16, "{server_name}");
             assert!(
-                random_part.chars().all(|c| c.is_ascii_hexdigit()),
+                random_part
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit()),
                 "{server_name}"
             );
         }

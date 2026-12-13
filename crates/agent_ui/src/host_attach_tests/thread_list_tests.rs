@@ -726,7 +726,7 @@ async fn test_a_thread_in_a_worktree_lists_under_its_main_checkout(cx: &mut Test
         if main_checkout.is_some() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        cx.executor().timer(Duration::from_millis(50)).await;
     }
     let main_checkout = main_checkout.expect("the Host read the main checkout");
     assert_eq!(main_checkout.len(), 1);

@@ -120,7 +120,11 @@ fn spawn_process(
     let stdout = child.stdout.take().context("Failed to take stdout")?;
     let stdin = child.stdin.take().context("Failed to take stdin")?;
     let stderr = child.stderr.take().context("Failed to take stderr")?;
-    log::debug!("Spawning agent server: {:?}, {:?}", path, arguments);
+    log::debug!(
+        "Spawning agent server: {:?}, {:?}",
+        path,
+        arguments
+    );
     log::trace!("Spawned (pid: {})", child.id());
 
     let debug_log = AcpDebugLog::default();

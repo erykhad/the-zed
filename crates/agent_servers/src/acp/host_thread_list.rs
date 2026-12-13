@@ -95,7 +95,7 @@ async fn connect(
                         Ok(thread) => {
                             events_tx
                                 .try_send(HostThreadListEvent::Changed(thread))
-                                .ok();
+                                .log_err();
                         }
                         Err(error) => log::warn!("ignoring a Thread Zed can't read: {error}"),
                     }
@@ -114,7 +114,7 @@ async fn connect(
                                 agent_id: AgentId::new(agent),
                                 session_id: notification.session_id,
                             })
-                            .ok();
+                            .log_err();
                     }
                     Ok(())
                 }
@@ -127,7 +127,7 @@ async fn connect(
                 async move |notification: host::HostNoticeNotification, _connection| {
                     events_tx
                         .try_send(HostThreadListEvent::Notice(notification.notice))
-                        .ok();
+                        .log_err();
                     Ok(())
                 }
             },
@@ -142,7 +142,7 @@ async fn connect(
         if let Err(error) = io.await {
             log::info!("Host Thread list connection ended: {error}");
         }
-        events_tx.try_send(HostThreadListEvent::Closed).ok();
+        events_tx.try_send(HostThreadListEvent::Closed).log_err();
     });
     let connection = connection_rx
         .await

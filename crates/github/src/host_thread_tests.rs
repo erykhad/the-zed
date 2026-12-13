@@ -401,7 +401,7 @@ async fn wait_until(
         if condition(cx) {
             return;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().timer(Duration::from_millis(10)).await;
     }
     panic!("the condition never held");
 }

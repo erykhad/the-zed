@@ -436,7 +436,7 @@ impl PullRequestStore {
                 cx.defer(move |cx| {
                     store
                         .update(cx, |store, cx| store.track_host_connection(state, cx))
-                        .ok();
+                        .log_err();
                 });
             }
         })

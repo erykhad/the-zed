@@ -12,8 +12,8 @@ use futures::{
 use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
 use gpui_tokio::Tokio;
 use host::{
-    AgentLauncher, AgentProcess, ClaudeUsageEndpoint, ExitRules, Host, HostNotice, HostVersion,
-    LaunchDescription,
+    AgentLauncher, AgentProcess, CLAUDE_AGENT_ID, ClaudeUsageEndpoint, ExitRules, Host, HostNotice,
+    HostVersion, LaunchDescription,
 };
 use http_client::{HttpClient, read_no_proxy_from_env};
 use net::async_net::{UnixListener, UnixStream};
@@ -42,8 +42,7 @@ use std::{
     time::Duration,
 };
 
-/// `agent_servers` sets these ids; `remote_server` doesn't depend on it.
-const CLAUDE_AGENT_ID: &str = "claude-acp";
+/// `agent_servers` sets this id; `remote_server` doesn't depend on it.
 const GEMINI_ID: &str = "gemini";
 
 const HOST_START_TIMEOUT: Duration = Duration::from_secs(20);
@@ -126,7 +125,8 @@ pub(crate) fn execute_host() -> Result<()> {
     let server_folder = server_folder();
     app.run(move |cx| {
         settings::init(cx);
-        let app_commit_sha = option_env!("ZED_COMMIT_SHA").map(|s| AppCommitSha::new(s.to_owned()));
+        let app_commit_sha =
+            option_env!("ZED_COMMIT_SHA").map(|sha| AppCommitSha::new(sha.to_owned()));
         release_channel::init(
             AppVersion::load(
                 env!("ZED_PKG_VERSION"),
@@ -901,7 +901,11 @@ fn context_servers(cx: &App) -> Vec<(Arc<str>, ContextServerSettingsContent)> {
         .cloned()
         .unwrap_or_default();
     content.merge_from_option(store.get_content_for_file(SettingsFile::Server));
-    let mut configured = content.project.context_servers.into_iter().collect::<Vec<_>>();
+    let mut configured = content
+        .project
+        .context_servers
+        .into_iter()
+        .collect::<Vec<_>>();
     configured.sort_by(|(left, _), (right, _)| left.cmp(right));
     configured
 }
@@ -933,16 +937,18 @@ fn mcp_server(
                     }
                 }
             };
-            let mut env = command.env.unwrap_or_default().into_iter().collect::<Vec<_>>();
+            let mut env = command
+                .env
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<Vec<_>>();
             env.sort();
             Some(acp::McpServer::Stdio(
-                acp::McpServerStdio::new(name, path)
-                    .args(command.args)
-                    .env(
-                        env.into_iter()
-                            .map(|(name, value)| acp::EnvVariable::new(name, value))
-                            .collect(),
-                    ),
+                acp::McpServerStdio::new(name, path).args(command.args).env(
+                    env.into_iter()
+                        .map(|(name, value)| acp::EnvVariable::new(name, value))
+                        .collect(),
+                ),
             ))
         }
         ContextServerSettingsContent::Http {
