@@ -38,6 +38,7 @@ mod usage_limit;
 mod watch_wake_ups;
 
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
+pub use claude_limits::CLAUDE_AGENT_ID;
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
 pub use held_prompts::{PROMPT_EXPIRY, PermissionWithdrawnNotification};
 pub use host_id::host_id_from_initialize_response;

@@ -11,6 +11,9 @@ use http_client::{
 };
 use serde::Deserialize;
 
+/// The id Zed and the Host know Claude Agent by. Only it reports Claude's usage limits.
+pub const CLAUDE_AGENT_ID: &str = "claude-acp";
+
 /// Where `claude-agent-acp` puts the Agent SDK's rate limit info in a usage update.
 pub const RATE_LIMIT_META_KEY: &str = "_claude/rateLimit";
 

@@ -11,9 +11,9 @@ use crate::{
 use agent_client_protocol::{Error, UntypedMessage, v2::schema as acp};
 use chrono::{DateTime, TimeDelta, Utc};
 use claude_limits::{
-    CONTINUE_AFTER_USAGE_LIMIT_PROMPT, CONTINUE_DELAY_AFTER_RESET, CredentialStore,
-    MAX_AUTOMATIC_CONTINUES, RATE_LIMIT_META_KEY, RESET_TIME_LOOKUP_TIMEOUT, SystemCredentialStore,
-    USAGE_LIMIT_CHECK_INTERVAL,
+    CLAUDE_AGENT_ID, CONTINUE_AFTER_USAGE_LIMIT_PROMPT, CONTINUE_DELAY_AFTER_RESET,
+    CredentialStore, MAX_AUTOMATIC_CONTINUES, RATE_LIMIT_META_KEY, RESET_TIME_LOOKUP_TIMEOUT,
+    SystemCredentialStore, USAGE_LIMIT_CHECK_INTERVAL,
 };
 use futures::{FutureExt as _, future::BoxFuture};
 use http_client::HttpClient;
@@ -23,10 +23,6 @@ use std::{
     path::PathBuf,
     sync::{Arc, Weak, atomic::Ordering},
 };
-
-/// Zed's `agent_servers::CLAUDE_AGENT_ID`. Only Claude Agent reports
-/// Claude's usage limits.
-const CLAUDE_AGENT_ID: &str = "claude-acp";
 
 /// Claude's OAuth usage endpoint, asked with the credentials an agent uses
 /// on the Host's machine. The Host asks it when a usage limit stops a Thread
