@@ -800,6 +800,12 @@ async fn collect_all_sessions(
     loop {
         let request = AgentSessionListRequest {
             cursor: cursor.clone(),
+            // A remote's Host lists its own Threads unless asked for the
+            // agent's sessions, which include those from before the Host.
+            meta: Some(acp::Meta::from_iter([(
+                "zed".to_owned(),
+                serde_json::json!({ "agentSessions": true }),
+            )])),
             ..Default::default()
         };
         let task = cx.update(|cx| list.list_sessions(request, cx));

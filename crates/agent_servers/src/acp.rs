@@ -1,6 +1,7 @@
 mod auth_status;
 mod debug_log;
 mod host;
+mod host_thread_list;
 mod runtime;
 mod session_updates;
 mod terminal_updates;
@@ -16,6 +17,9 @@ pub use host::{
     ThreadStatusNotification,
 };
 pub(crate) use host::{HostTarget, host_target};
+pub use host_thread_list::{
+    HostThreadList, HostThreadListEvent, ListedThread, connect_host_thread_list,
+};
 use session_updates::{InboundSessionNotification, InboundSessionUpdate, PendingSessionUpdates};
 pub use terminal_updates::{DecodedTerminalNotification, DecodedTerminalUpdate};
 #[cfg(any(test, feature = "test-support"))]

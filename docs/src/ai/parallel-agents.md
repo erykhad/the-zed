@@ -15,6 +15,8 @@ Use **Panel Layout > Agentic** from the user menu in the title bar (or the {#act
 
 The sidebar shows your threads grouped by project. Each project gets its own section with a header. Threads appear below with their title, status indicator, and which agent is running them. Threads running in linked Git worktrees appear under the same project as their main worktree. See [Worktree Isolation](#worktree-isolation).
 
+In a remote project, the sidebar lists every thread on the remote's Host, including ones started from another machine, with its status: running, waiting for you, waiting for a usage limit to reset, needs sign-in, or stopped. While the remote is unreachable, its threads stay listed with their last known status, marked "Last known", and can't be renamed or archived until Zed reconnects. Remote threads from before the Host are marked "Not on the Host" until you open them. See [Agent Threads on the Remote](../remote-development.md#agent-threads-on-the-remote).
+
 Terminal Threads also appear as entries in the sidebar alongside agent threads, identified by a terminal icon. Click one to switch to it.
 
 To focus the sidebar without toggling it, use {#kb multi_workspace::FocusWorkspaceSidebar}. To search your threads, press {#kb agents_sidebar::FocusSidebarFilter} while the sidebar is focused.

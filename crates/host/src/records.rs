@@ -20,7 +20,7 @@ use sqlez::{
     domain::Domain,
     thread_safe_connection::{ThreadSafeConnection, ThreadSafeConnectionBuilder},
 };
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use util::ResultExt as _;
 
 pub const RENAME_THREAD_METHOD: &str = "_zed/rename_thread";
@@ -75,6 +75,11 @@ pub(crate) struct ThreadRecord {
     pub(crate) updated_at: DateTime<Utc>,
     /// When a client last sent a message.
     pub(crate) interacted_at: Option<DateTime<Utc>>,
+    /// For each folder inside a git repository, the same folder in the
+    /// repository's main checkout, read when the Thread was created. A
+    /// Thread started in a linked worktree lists under the main checkout's
+    /// project.
+    pub(crate) main_checkouts: BTreeMap<String, String>,
 }
 
 /// What a saved log entry is, so a restarted Host rebuilds the log the way
@@ -174,6 +179,7 @@ impl Domain for HostDb {
             PRIMARY KEY(agent_id, session_id, pull_request, event)
         ) STRICT;
     ",
+        "ALTER TABLE host_threads ADD COLUMN main_checkouts TEXT;",
     ];
 }
 
@@ -260,35 +266,42 @@ impl Records {
         })
         .collect::<Result<Vec<_>>>()?;
 
+        // Rows bind as tuples of at most 10 columns, so the last one is apart.
         let mut threads = database.select::<(
-            u64,
-            String,
-            String,
-            Option<String>,
-            String,
-            String,
-            Option<String>,
-            bool,
-            String,
+            (
+                u64,
+                String,
+                String,
+                Option<String>,
+                String,
+                String,
+                Option<String>,
+                bool,
+                String,
+                Option<String>,
+            ),
             Option<String>,
         )>(
             "SELECT number, agent_id, session_id, zed_thread_id, location, launch, rename,
-                    archived, created_at, interacted_at
+                    archived, created_at, interacted_at, main_checkouts
                 FROM host_threads ORDER BY number",
         )?()?
         .into_iter()
         .map(
             |(
-                number,
-                agent_id,
-                session_id,
-                zed_thread_id,
-                location,
-                launch,
-                rename,
-                archived,
-                created_at,
-                interacted_at,
+                (
+                    number,
+                    agent_id,
+                    session_id,
+                    zed_thread_id,
+                    location,
+                    launch,
+                    rename,
+                    archived,
+                    created_at,
+                    interacted_at,
+                ),
+                main_checkouts,
             )| {
                 let created_at = parse_time(&created_at)?;
                 Ok(SavedThread {
@@ -306,6 +319,11 @@ impl Records {
                         created_at,
                         updated_at: created_at,
                         interacted_at: interacted_at.as_deref().map(parse_time).transpose()?,
+                        main_checkouts: main_checkouts
+                            .as_deref()
+                            .map(serde_json::from_str)
+                            .transpose()?
+                            .unwrap_or_default(),
                     },
                     log: ThreadLog::default(),
                 })
@@ -387,16 +405,19 @@ impl Records {
     pub(crate) fn save_thread(&self, number: u64, thread_key: &ThreadKey, record: &ThreadRecord) {
         let row = (|| {
             Ok::<_, serde_json::Error>((
-                number,
-                thread_key.agent_id.as_str().to_string(),
-                thread_key.session_id.to_string(),
-                record.zed_thread_id.clone(),
-                serde_json::to_string(&record.location)?,
-                serde_json::to_string(&record.launch)?,
-                record.rename.clone(),
-                record.archived,
-                format_time(record.created_at),
-                record.interacted_at.map(format_time),
+                (
+                    number,
+                    thread_key.agent_id.as_str().to_string(),
+                    thread_key.session_id.to_string(),
+                    record.zed_thread_id.clone(),
+                    serde_json::to_string(&record.location)?,
+                    serde_json::to_string(&record.launch)?,
+                    record.rename.clone(),
+                    record.archived,
+                    format_time(record.created_at),
+                    record.interacted_at.map(format_time),
+                ),
+                serde_json::to_string(&record.main_checkouts)?,
             ))
         })();
         let Some(row) = row.log_err() else {
@@ -405,16 +426,39 @@ impl Records {
         self.write("a Thread's record", move |connection| {
             connection.exec_bound(
                 "INSERT INTO host_threads(number, agent_id, session_id, zed_thread_id, location,
-                    launch, rename, archived, created_at, interacted_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                    launch, rename, archived, created_at, interacted_at, main_checkouts)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                 ON CONFLICT(number) DO UPDATE SET
                     zed_thread_id = excluded.zed_thread_id,
                     location = excluded.location,
                     launch = excluded.launch,
                     rename = excluded.rename,
                     archived = excluded.archived,
-                    interacted_at = excluded.interacted_at",
+                    interacted_at = excluded.interacted_at,
+                    main_checkouts = excluded.main_checkouts",
             )?(row)
+        });
+    }
+
+    /// Deletes everything saved about a Thread.
+    pub(crate) fn delete_thread(&self, number: u64, thread_key: &ThreadKey) {
+        let session = (
+            thread_key.agent_id.as_str().to_string(),
+            thread_key.session_id.to_string(),
+        );
+        self.write("a deleted Thread", move |connection| {
+            connection.exec_bound::<u64>("DELETE FROM host_threads WHERE number = ?")?(number)?;
+            for table in [
+                "host_session_log",
+                "host_message_queues",
+                "host_thread_github",
+                "host_watch_events",
+            ] {
+                connection.exec_bound::<(String, String)>(&format!(
+                    "DELETE FROM {table} WHERE agent_id = ?1 AND session_id = ?2"
+                ))?(session.clone())?;
+            }
+            Ok(())
         });
     }
 
@@ -507,6 +551,9 @@ pub(crate) fn session_entry(thread_key: &ThreadKey, thread: &Thread) -> Option<V
     }
     if let Some(zed_thread_id) = &record.zed_thread_id {
         zed.insert("threadId".into(), json!(zed_thread_id));
+    }
+    if !record.main_checkouts.is_empty() {
+        zed.insert("mainCheckouts".into(), json!(record.main_checkouts));
     }
     zed.insert("createdAt".into(), json!(format_time(record.created_at)));
     if let Some(interacted_at) = record.interacted_at {
@@ -601,6 +648,7 @@ impl Host {
         zed_thread_id: Option<String>,
         agent: &std::sync::Arc<RunningAgent>,
         response: &Value,
+        creator: crate::ClientId,
     ) {
         let now = self.now_utc();
         let mut state = self.state();
@@ -620,6 +668,7 @@ impl Host {
                 created_at: now,
                 updated_at: now,
                 interacted_at: None,
+                main_checkouts: BTreeMap::new(),
             };
             self.0
                 .records
@@ -629,6 +678,8 @@ impl Host {
         thread.session = Some(LiveSession::running(agent.clone()));
         if created {
             self.read_thread_branches(&mut state, &thread_key);
+            self.read_main_checkouts(&mut state, &thread_key);
+            state.announce_new_thread(&thread_key, creator);
         }
     }
 

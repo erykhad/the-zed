@@ -615,7 +615,7 @@ impl Host {
 }
 
 /// The Thread's `cwd` and `additionalDirectories`, in that order.
-fn record_folders(record: &ThreadRecord) -> Vec<String> {
+pub(crate) fn record_folders(record: &ThreadRecord) -> Vec<String> {
     let cwd = record.location.get("cwd").and_then(Value::as_str);
     let additional = record
         .location
@@ -651,7 +651,7 @@ async fn read_repository(folder: &str) -> Option<Repository> {
 
 /// `git`'s output, or `None` if it failed, as it does outside a repository
 /// and, for `symbolic-ref`, with a detached HEAD.
-async fn git(folder: &Path, args: &[&str]) -> Option<String> {
+pub(crate) async fn git(folder: &Path, args: &[&str]) -> Option<String> {
     let output = util::command::new_command("git")
         .arg("--no-optional-locks")
         .args(args)

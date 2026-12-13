@@ -113,6 +113,7 @@ These notifications can be used together or individually, and you can use the `a
 
 In the Settings Editor, set **Notify When Agent Waiting** to **Always** or **Never**.
 Notifications appear only when the agent's status is not visible in the active window.
+In a remote project, a thread that's waiting for you raises a notification even when no window has it open, as long as a window for a project on that remote is open.
 Your operating system controls their placement and whether they are allowed to appear.
 
 ### Reviewing Changes {#reviewing-changes}
