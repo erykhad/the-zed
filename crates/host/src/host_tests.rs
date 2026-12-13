@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 mod held_prompts_tests;
+mod host_id_tests;
 mod lifecycle_tests;
 mod main_checkouts_tests;
 mod message_queue_tests;

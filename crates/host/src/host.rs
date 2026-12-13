@@ -22,6 +22,7 @@
 mod agent_process;
 mod agent_sessions;
 mod held_prompts;
+mod host_id;
 #[cfg(test)]
 mod host_tests;
 mod lifecycle;
@@ -39,6 +40,7 @@ mod watch_wake_ups;
 pub use agent_process::{AgentId, AgentLauncher, AgentProcess, LaunchDescription};
 pub use agent_sessions::AGENT_IDLE_TIMEOUT;
 pub use held_prompts::{PROMPT_EXPIRY, PermissionWithdrawnNotification};
+pub use host_id::host_id_from_initialize_response;
 pub use lifecycle::{ExitReason, ExitRules, IDLE_TIMEOUT, UNATTENDED_TIMEOUT};
 pub use message_queue::{
     EDIT_QUEUED_MESSAGE_METHOD, EditQueuedMessageRequest, MESSAGE_QUEUE_METHOD,
@@ -411,6 +413,7 @@ impl Host {
             }
         };
         let version = self.version();
+        let host_id = self.id().to_owned();
         let startup = {
             let mut state = self.state();
             state.clients.insert(
@@ -423,7 +426,7 @@ impl Host {
             // Attaching never starts an agent the Host has run before.
             if let Some(agent) = state.initialized_agents.get(&agent_id) {
                 let response = restart::with_version(agent.response.clone(), version.as_ref());
-                respond(responder, Ok(response));
+                respond(responder, Ok(host_id::with_host_id(response, &host_id)));
                 notices::send_notices(&connection, &state.notices);
                 return;
             }
@@ -440,7 +443,9 @@ impl Host {
         let client = connection.clone();
         let spawned = connection.spawn(async move {
             let response = startup.await.map(|agent| {
-                restart::with_version(agent.initialize_response.clone(), version.as_ref())
+                let response =
+                    restart::with_version(agent.initialize_response.clone(), version.as_ref());
+                host_id::with_host_id(response, &host_id)
             });
             let initialized = response.is_ok();
             respond(responder, response);

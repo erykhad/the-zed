@@ -5,7 +5,7 @@
 
 use crate::{
     AgentId, Host, InitializedAgent, LaunchDescription, LiveSession, RunningAgent, Thread,
-    ThreadKey, respond, thread_log::ThreadLog,
+    ThreadKey, host_id::new_host_id, respond, thread_log::ThreadLog,
 };
 use agent_client_protocol::{
     Error, ErrorCode, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, UntypedMessage,
@@ -180,6 +180,7 @@ impl Domain for HostDb {
         ) STRICT;
     ",
         "ALTER TABLE host_threads ADD COLUMN main_checkouts TEXT;",
+        "CREATE TABLE host_identity(id TEXT NOT NULL) STRICT;",
     ];
 }
 
@@ -195,12 +196,17 @@ const CONNECTION_INITIALIZE_QUERY: &str = "PRAGMA foreign_keys=TRUE;";
 /// Host; a failed write is logged.
 pub(crate) struct Records {
     pub(crate) database: Option<ThreadSafeConnection>,
+    /// The Host's id, kept with its records.
+    pub(crate) host_id: String,
 }
 
 impl Records {
     /// Records kept only in memory, gone when the Host exits.
     pub(crate) fn in_memory() -> Self {
-        Self { database: None }
+        Self {
+            database: None,
+            host_id: new_host_id(),
+        }
     }
 
     pub(crate) async fn open(path: &Path) -> Result<Self> {
@@ -244,8 +250,28 @@ impl Records {
             "couldn't open the Host's records at {}",
             path.display()
         );
+        let host_id = database.select_row::<String>("SELECT id FROM host_identity LIMIT 1")?()?;
+        let host_id = match host_id {
+            Some(host_id) => host_id,
+            None => {
+                let host_id = new_host_id();
+                database
+                    .write({
+                        let host_id = host_id.clone();
+                        move |connection| {
+                            connection.exec_bound::<String>(
+                                "INSERT INTO host_identity(id) VALUES (?)",
+                            )?(host_id)
+                        }
+                    })
+                    .await
+                    .context("saving the Host's id")?;
+                host_id
+            }
+        };
         Ok(Self {
             database: Some(database),
+            host_id,
         })
     }
 

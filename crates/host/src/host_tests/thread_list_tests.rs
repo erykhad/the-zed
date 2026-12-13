@@ -5,7 +5,7 @@ const OTHER_AGENT_ID: &str = "codex-acp";
 impl FakeClient {
     /// Attaches as a Zed app's sidebar does: to no agent, following every
     /// Thread on the Host.
-    async fn initialize_thread_list(&self) -> Result<acp::InitializeResponse, Error> {
+    pub(super) async fn initialize_thread_list(&self) -> Result<acp::InitializeResponse, Error> {
         let mut meta = acp::Meta::new();
         meta.insert("zed".into(), json!({"threadList": true}));
         let request = acp::InitializeRequest::new(

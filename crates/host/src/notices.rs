@@ -36,6 +36,7 @@ impl Host {
                 .clients
                 .values()
                 .map(|client| client.connection.clone())
+                .chain(state.thread_list.connections())
                 .collect::<Vec<_>>()
         };
         for connection in recipients {

@@ -118,6 +118,10 @@ impl ThreadList {
         !self.clients.is_empty()
     }
 
+    pub(crate) fn connections(&self) -> impl Iterator<Item = v2::ConnectionTo<Client>> + '_ {
+        self.clients.values().cloned()
+    }
+
     pub(crate) fn remove_client(&mut self, client_id: ClientId) {
         self.clients.remove(&client_id);
     }
@@ -241,6 +245,7 @@ impl Host {
             acp::Implementation::new("zed-host", env!("CARGO_PKG_VERSION")),
         ))
         .map(|response| crate::restart::with_version(response, version.as_ref()))
+        .map(|response| crate::host_id::with_host_id(response, self.id()))
         .map_err(Error::from);
         let mut state = self.state();
         // Clients already listing hear about every change first, so that what
@@ -257,8 +262,9 @@ impl Host {
                 .collect();
             state.thread_list.sent = current;
         }
-        state.thread_list.clients.insert(client_id, connection);
+        state.thread_list.clients.insert(client_id, connection.clone());
         respond(responder, response);
+        crate::notices::send_notices(&connection, &state.notices);
     }
 
     /// Answers a Thread list client. Its renames and archives name the
@@ -287,6 +293,11 @@ impl Host {
                 };
                 if let Some(responder) = self.handle_record_request(&agent_id, &request, responder)
                 {
+                    respond(responder, Err(Error::method_not_found()));
+                }
+            }
+            crate::RESTART_WHEN_IDLE_METHOD => {
+                if let Some(responder) = self.handle_restart_request(&request, responder) {
                     respond(responder, Err(Error::method_not_found()));
                 }
             }
