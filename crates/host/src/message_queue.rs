@@ -202,6 +202,15 @@ fn holds_back_queue(idle_update: &Value) -> bool {
     )
 }
 
+/// Whether a turn ended because the agent needs sign-in, as claude-agent-acp
+/// reports an expired login: the prompt was accepted, and the turn ends with
+/// the error the agent would otherwise answer the prompt with.
+fn needs_sign_in(idle_update: &Value) -> bool {
+    idle_update.get("stopReason").and_then(Value::as_str) == Some("error")
+        && idle_update.pointer("/error/code").and_then(Value::as_i64)
+            == Some(i64::from(AUTH_REQUIRED))
+}
+
 impl HostState {
     /// Whether the agent reports no foreground work for the Thread. Read from
     /// the agent's own state, since a Thread's status can say more.
@@ -589,6 +598,13 @@ impl Host {
             let turn_ended = std::mem::take(&mut queue.turn_in_progress);
             if turn_ended && holds_back_queue(update) && !queue.paused {
                 queue.paused = true;
+                self.message_queue_changed(state, thread_key);
+            }
+            // The agent kept the message in its session (it sent the
+            // message's `user_message`), so unlike a refused prompt it isn't
+            // queued again: sending it after sign-in would repeat it.
+            if turn_ended && needs_sign_in(update) {
+                state.start_needing_sign_in(thread_key);
                 self.message_queue_changed(state, thread_key);
             }
             state

@@ -239,6 +239,71 @@ fn a_turn_ending_in_an_error_holds_back_the_queue_until_a_client_resumes_it() {
 }
 
 #[test]
+fn a_turn_failing_for_want_of_sign_in_needs_sign_in_until_a_client_signs_in() {
+    TestScheduler::once(async |scheduler| {
+        let executor = scheduler.background();
+        let launcher = TestLauncher::new();
+        let agent = FakeAgent::launch(&launcher, &executor).await;
+        let host = Host::new(executor.clone(), launcher.clone());
+        let client = FakeClient::attach(&host, &executor).await;
+        client.initialize(AGENT_ID).await.expect("initialize");
+        let session_id = client.new_session(&agent).await;
+        start_turn(&client, &agent, &session_id, "first").await;
+        client
+            .request("session/prompt", prompt_params(&session_id, "queued"))
+            .await
+            .expect("queued");
+        scheduler.run();
+        client.take_notifications();
+
+        // How claude-agent-acp's v2 sessions report an expired login: the
+        // prompt was accepted (and its `user_message` stored in the session),
+        // and the turn ends with this idle.
+        agent.send_raw_update(
+            &session_id,
+            json!({
+                "sessionUpdate": "state_update",
+                "state": "idle",
+                "stopReason": "error",
+                "error": {"code": -32000, "message": "Authentication required"},
+            }),
+        );
+        scheduler.run();
+        assert!(agent.requests.is_empty());
+        let notifications = client.take_notifications();
+        assert!(
+            notifications.contains(&thread_status(&session_id, "needs_sign_in")),
+            "{notifications:?}"
+        );
+        assert!(
+            notifications.contains(&message_queue(&session_id, &[(0, "queued")], true)),
+            "the message the agent kept isn't queued again: {notifications:?}"
+        );
+        let threads = client
+            .request("session/list", json!({}))
+            .await
+            .expect("list");
+        assert_eq!(
+            threads.pointer("/sessions/0/_meta/zed/status"),
+            Some(&json!("needs_sign_in"))
+        );
+
+        client
+            .request(SIGNED_IN_METHOD, json!({}))
+            .await
+            .expect("signed in");
+        let (request, _responder) = agent.next_request().await;
+        assert_eq!(request.params(), &prompt_params(&session_id, "queued"));
+        scheduler.run();
+        assert!(
+            client
+                .take_notifications()
+                .contains(&thread_status(&session_id, "stopped"))
+        );
+    });
+}
+
+#[test]
 fn a_paused_queue_and_a_message_put_back_for_sign_in_survive_a_host_restart() {
     let database = tempfile::tempdir().expect("temporary folder");
     let database = database.path().join("host.db");
