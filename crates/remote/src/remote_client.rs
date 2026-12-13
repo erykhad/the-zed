@@ -434,17 +434,6 @@ impl RemoteClient {
                     reconnect_task: None,
                 });
 
-                let superseded_client = cx.update(|cx| {
-                    let active_clients = &mut cx.default_global::<ActiveRemoteClients>().0;
-                    active_clients.retain(|_, client| client.upgrade().is_some());
-                    active_clients.insert(unique_identifier.clone(), this.downgrade())
-                });
-                if let Some(superseded_client) =
-                    superseded_client.and_then(|client| client.upgrade())
-                {
-                    superseded_client.update(cx, |client, cx| client.supersede(cx));
-                }
-
                 let mut io_task = remote_connection.start_proxy(
                     unique_identifier,
                     false,
@@ -782,18 +771,6 @@ impl RemoteClient {
         }));
 
         Ok(())
-    }
-
-    fn supersede(&mut self, cx: &mut Context<Self>) {
-        if !self.state_is(|state| state.can_reconnect() || state.is_reconnecting()) {
-            return;
-        }
-        log::info!(
-            "a new connection took over the remote server {}, stopping this client",
-            self.unique_identifier
-        );
-        self.reconnect_task = None;
-        self.set_state(State::ServerNotRunning, cx);
     }
 
     fn heartbeat(
@@ -1260,11 +1237,6 @@ struct ConnectionPool {
 }
 
 impl Global for ConnectionPool {}
-
-#[derive(Default)]
-struct ActiveRemoteClients(HashMap<String, WeakEntity<RemoteClient>>);
-
-impl Global for ActiveRemoteClients {}
 
 impl ConnectionPool {
     fn connect(
