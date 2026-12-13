@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use acp_thread::AgentConnection;
 use agent_client_protocol::{
     Agent, Channel, Client, Dispatch, DynConnectTo, Error, Handled, UntypedMessage,
     schema::ProtocolVersion,
@@ -33,6 +34,7 @@ use crate::linked_pull_request_tests::{
     add_pull_request, add_repository, checkout, init_thread_test, pull_request_key, time,
 };
 use crate::pull_request_store_tests::{add_github_repository, start_store};
+use crate::test_support::{FakeComment, FakeGitHubDependencies, FakeReviewConversation};
 use crate::{LinkSource, PullRequestStore, WatchStopReason};
 
 const AGENT_ID: &str = "fake-agent";
@@ -188,6 +190,89 @@ async fn test_host_thread_branch_comes_from_the_host(cx: &mut TestAppContext) {
     .await;
 }
 
+#[gpui::test]
+async fn test_watch_wakes_a_host_thread_through_the_host_once_per_event(cx: &mut TestAppContext) {
+    let setup = HostThreadSetup::new(cx).await;
+    let HostThreadSetup {
+        store,
+        thread,
+        other_app,
+        agent,
+        fakes,
+        acp_thread,
+        ..
+    } = setup;
+    wait_until(cx, |cx| linked(&store, thread, cx) == ["#12 discovered"]).await;
+    let key = pull_request_key("app", 12);
+    let watch = store.update(cx, |store, cx| store.watch_pull_request(thread, &key, cx));
+    cx.run_until_parked();
+    watch.await.expect("watch");
+    // The Thread isn't open anywhere, only the project's window is.
+    drop(acp_thread);
+    cx.run_until_parked();
+
+    // Another app polled first and woke the Thread about alice's comment.
+    add_review_conversation(&fakes, "rc-1", "c1", "alice", "Rename this");
+    other_app
+        .request(
+            "_zed/watch_wake_up",
+            json!({
+                "sessionId": SESSION_ID,
+                "pullRequest": pull_request(12),
+                "events": [{"type": "review_comment", "id": "c1"}],
+                "prompt": [{"type": "text", "text": "Rename this, from the other app"}],
+            }),
+            cx,
+        )
+        .await
+        .expect("the other app's wake-up");
+    assert_eq!(agent.next_prompt().await, "Rename this, from the other app");
+
+    // This app sees both comments and wakes the Thread about bob's alone.
+    add_review_conversation(&fakes, "rc-2", "c2", "bob", "Also here");
+    cx.executor().advance_clock(Duration::from_secs(2 * 60));
+    let prompt = agent.next_prompt().await;
+    assert!(
+        prompt.starts_with("Sent automatically by the Watch for octo/app#12"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Also here"), "{prompt}");
+    assert!(
+        !prompt.contains("Rename this"),
+        "the other app already woke the Thread about alice's comment: {prompt}"
+    );
+
+    cx.executor().advance_clock(Duration::from_secs(2 * 60));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(2 * 60));
+    cx.run_until_parked();
+    assert!(agent.has_no_requests(), "each event wakes the Thread once");
+    assert_eq!(store.read_with(cx, |store, _| store.watch_wakes(thread)), 1);
+}
+
+/// Adds a Review Conversation with one comment to pull request #12.
+fn add_review_conversation(
+    fakes: &FakeGitHubDependencies,
+    conversation_id: &str,
+    comment_id: &str,
+    author: &str,
+    body: &str,
+) {
+    fakes
+        .github
+        .update_pull_request("github.com", "octo", "app", 12, |pull_request| {
+            pull_request
+                .review_conversations
+                .push(FakeReviewConversation {
+                    comments: vec![FakeComment {
+                        published_at: Some("2026-01-01T11:00:00Z".to_string()),
+                        ..FakeComment::new(comment_id, author, body)
+                    }],
+                    ..FakeReviewConversation::on(conversation_id, "src/main.rs", 3)
+                })
+        });
+}
+
 /// A Thread created through the Host in a project on a real git repository
 /// on `feature`, which Zed's fake git shows on `feature` too, with pull
 /// request #12 open from `feature`.
@@ -198,9 +283,13 @@ struct HostThreadSetup {
     repository: TestRepository,
     fs: Arc<FakeFs>,
     agent: FakeAgent,
+    fakes: FakeGitHubDependencies,
+    /// Kept as the agent panel's connection store keeps it while the
+    /// project's window is open, with or without the Thread loaded.
+    _connection: Rc<dyn AgentConnection>,
+    acp_thread: Entity<acp_thread::AcpThread>,
     _host: TestHost,
     _project: Entity<Project>,
-    _thread: Entity<acp_thread::AcpThread>,
 }
 
 impl HostThreadSetup {
@@ -239,7 +328,9 @@ impl HostThreadSetup {
             .await
             .expect("connect through the Host");
         let new_session = cx.update(|cx| {
-            connection.new_session(project.clone(), PathList::new(&[repository.path()]), cx)
+            connection
+                .clone()
+                .new_session(project.clone(), PathList::new(&[repository.path()]), cx)
         });
         agent
             .answer("session/new", json!({"sessionId": SESSION_ID}))
@@ -255,9 +346,11 @@ impl HostThreadSetup {
             repository,
             fs,
             agent,
+            fakes,
+            _connection: connection,
+            acp_thread,
             _host: host,
             _project: project,
-            _thread: acp_thread,
         }
     }
 }
@@ -534,6 +627,23 @@ impl FakeAgent {
             requests,
             _task: task,
         }
+    }
+
+    /// The text of the next message, which the agent accepts.
+    async fn next_prompt(&self) -> String {
+        let (request, responder) = self.requests.recv().await.expect("agent request");
+        assert_eq!(request.method(), "session/prompt");
+        responder
+            .respond(json!({"messageId": "message"}))
+            .expect("answer");
+        request.params()["prompt"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    fn has_no_requests(&self) -> bool {
+        self.requests.is_empty()
     }
 
     /// Answers the next request, which must be `method`.

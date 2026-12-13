@@ -14,7 +14,7 @@ use host::{
     LINK_PULL_REQUEST_METHOD, LinkPullRequestRequest, SET_WAKE_ON_FAILED_CHECKS_METHOD,
     SET_WATCH_METHOD, SetWakeOnFailedChecksRequest, SetWatchRequest, THREAD_GITHUB_METHOD,
     ThreadGitHub, ThreadGitHubRequest, ThreadRecordNotification, UNLINK_PULL_REQUEST_METHOD,
-    UnlinkPullRequestRequest,
+    UnlinkPullRequestRequest, WATCH_WAKE_UP_METHOD, WatchWakeUpRequest, WatchWakeUpResponse,
 };
 use project::{AgentId, Project};
 use remote::CommandTemplate;
@@ -210,6 +210,27 @@ impl HostConnectionState {
             "",
             cx,
         )
+    }
+
+    /// Asks the Host to wake the Thread that watches a pull request about new
+    /// GitHub events. The Host answers which of them it already handled.
+    pub fn wake_up(
+        &self,
+        request: WatchWakeUpRequest,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<WatchWakeUpResponse>> {
+        let Some(requester) = self.requester.clone() else {
+            return Task::ready(Err(anyhow!("Zed isn't connected to the Host yet")));
+        };
+        let params = match serde_json::to_value(request) {
+            Ok(params) => params,
+            Err(error) => return Task::ready(Err(error.into())),
+        };
+        let response = requester(UntypedMessage {
+            method: WATCH_WAKE_UP_METHOD.into(),
+            params,
+        });
+        cx.spawn(async move |_, _| Ok(serde_json::from_value(response.await?)?))
     }
 
     /// Sends a request whose response holds the Thread's GitHub fields at

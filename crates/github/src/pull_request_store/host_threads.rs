@@ -112,29 +112,64 @@ impl PullRequestStore {
             return Some((link.clone(), false));
         }
         let session_id = metadata.session_id.as_ref()?;
-        let from_loaded_thread = self.acp_threads.iter().find_map(|thread| {
-            let thread = thread.upgrade()?;
-            let thread = thread.read(cx);
-            if thread.session_id() != session_id {
-                return None;
-            }
-            let connection = thread.connection().clone().downcast::<AcpV2Connection>()?;
-            connection.host().map(Entity::downgrade)
-        });
-        let state = from_loaded_thread.or_else(|| {
-            self.host_connections.iter().find_map(|state| {
-                let entity = state.upgrade()?;
-                let host = entity.read(cx);
-                (*host.agent_id() == metadata.agent_id && host.github(session_id).is_some())
-                    .then(|| state.clone())
-            })
-        })?;
+        let from_loaded_thread = self.loaded_thread_host(session_id, cx);
+        let state = from_loaded_thread
+            .map(|state| state.downgrade())
+            .or_else(|| {
+                self.host_connections.iter().find_map(|state| {
+                    let entity = state.upgrade()?;
+                    let host = entity.read(cx);
+                    (*host.agent_id() == metadata.agent_id && host.github(session_id).is_some())
+                        .then(|| state.clone())
+                })
+            })?;
         let link = HostThreadLink {
             state,
             session_id: session_id.clone(),
         };
         self.host_threads.insert(metadata.thread_id, link.clone());
         Some((link, true))
+    }
+
+    /// The Host connection of the loaded Thread with this session, if it runs
+    /// in a Host.
+    fn loaded_thread_host(
+        &self,
+        session_id: &acp::SessionId,
+        cx: &App,
+    ) -> Option<Entity<HostConnectionState>> {
+        self.acp_threads.iter().find_map(|thread| {
+            let thread = thread.upgrade()?;
+            let thread = thread.read(cx);
+            if thread.session_id() != session_id {
+                return None;
+            }
+            let connection = thread.connection().clone().downcast::<AcpV2Connection>()?;
+            connection.host().cloned()
+        })
+    }
+
+    /// The Host connection to wake a Host Thread through: the one its
+    /// loaded Thread runs on, or the one that reported it, which needs no
+    /// loaded Thread. `None` for a Thread that doesn't run in a Host as far
+    /// as the store knows, and an error while Zed can't reach its Host.
+    pub(super) fn host_for_wake_up(
+        &self,
+        thread_id: ThreadId,
+        cx: &App,
+    ) -> Option<Result<(Entity<HostConnectionState>, acp::SessionId)>> {
+        let session_id = ThreadMetadataStore::try_global(cx)?
+            .read(cx)
+            .entry(thread_id)?
+            .session_id
+            .clone()?;
+        if let Some(state) = self
+            .loaded_thread_host(&session_id, cx)
+            .filter(|state| state.read(cx).is_connected())
+        {
+            return Some(Ok((state, session_id)));
+        }
+        self.host_state(thread_id, cx)
     }
 
     /// Shows a Thread the store just linked to its Host the Host's record,
