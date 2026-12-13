@@ -2183,7 +2183,6 @@ impl AgentConnection for AcpV2Connection {
             // A Host deletes its own record of a Thread, whether or not its
             // agent can delete sessions.
             supports_delete: capabilities.delete.is_some() || self.host.is_some(),
-            host: self.host.is_some(),
         }))
     }
 
@@ -2197,9 +2196,6 @@ struct V2SessionList {
     dispatch_tx: mpsc::UnboundedSender<ForegroundWork>,
     sessions: Rc<RefCell<HashMap<acp::SessionId, AcpSession>>>,
     supports_delete: bool,
-    /// A Host lists only the Threads it runs, unless asked for the agent's
-    /// own sessions, which include those from before the Host.
-    host: bool,
 }
 
 impl AgentSessionList for V2SessionList {
@@ -2208,20 +2204,13 @@ impl AgentSessionList for V2SessionList {
         request: AgentSessionListRequest,
         cx: &mut App,
     ) -> Task<Result<AgentSessionListResponse>> {
-        let mut meta = request.meta;
-        if self.host {
-            meta.get_or_insert_default().insert(
-                "zed".to_owned(),
-                serde_json::json!({ "agentSessions": true }),
-            );
-        }
         let response = AcpV2Connection::scoped_request(
             &self.connection,
             &self.dispatch_tx,
             acp::ListSessionsRequest::new()
                 .cwd(request.cwd.map(acp::AbsolutePath::new))
                 .cursor(request.cursor.map(acp::SessionListCursor::new))
-                .meta(meta),
+                .meta(request.meta),
         );
         cx.foreground_executor().spawn(async move {
             let response = response.await?;

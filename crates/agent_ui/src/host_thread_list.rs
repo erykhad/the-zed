@@ -628,7 +628,7 @@ impl HostThreadList {
         let row = ThreadMetadata {
             thread_id,
             session_id: Some(thread.session_id.clone()),
-            agent_id: agent_id.clone(),
+            agent_id,
             title: thread
                 .title
                 .clone()
