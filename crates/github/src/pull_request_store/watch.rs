@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use acp_thread::{AcpThread, ThreadStatus};
 use agent_client_protocol::v2::schema as acp_v2;
+use agent_servers::HostConnectionState;
 use agent_ui::HostThreads;
 use agent_ui::ThreadId;
 use agent_ui::thread_metadata_store::ThreadMetadataStore;
@@ -14,6 +15,7 @@ use anyhow::{Context as _, Result, anyhow};
 use chrono::{DateTime, Utc};
 use collections::HashSet;
 use gpui::{App, Context, Entity, Global, SharedString, Task, TaskExt as _};
+use host::{WatchEvent, WatchWakeUpOutcome, WatchWakeUpResponse};
 use util::ResultExt as _;
 
 use super::{DatabaseWrite, PullRequestStore};
@@ -48,6 +50,9 @@ pub(super) struct Watch {
     timer_deadline: Option<Instant>,
     pending: Option<PendingWake>,
     delivery: Option<Task<()>>,
+    /// Events the Thread's Host says another app already woke it about,
+    /// left out of the next message.
+    handled_elsewhere: HashSet<WatchEvent>,
 }
 
 impl Watch {
@@ -68,6 +73,7 @@ impl Watch {
             timer_deadline: None,
             pending: None,
             delivery: None,
+            handled_elsewhere: HashSet::default(),
         }
     }
 
@@ -80,6 +86,8 @@ impl Watch {
 /// the Thread accepts it.
 struct PendingWake {
     message: String,
+    /// What the message is about, so a Host wakes the Thread once per event.
+    events: Vec<WatchEvent>,
     cursor: Cursor,
     /// The failed checks reported once the Thread accepts it.
     checks: Option<ReportedChecks>,
@@ -739,9 +747,17 @@ impl PullRequestStore {
             watch.arrived_while_closed = new_comments.iter().map(|(_, id)| (*id).clone()).collect();
         }
         let next_cursor = cursor.advanced(new_comments);
+        let handled_elsewhere = &watch.handled_elsewhere;
         let failures = checks
             .filter(|_| watch.record.wake_on_failed_checks)
-            .and_then(|checks| Some((checks, new_failures(&watch.record, checks)?)));
+            .and_then(|checks| {
+                let (reported, failed) = new_failures(&watch.record, checks)?;
+                let failed = failed
+                    .into_iter()
+                    .filter(|check| !handled_elsewhere.contains(&failed_check_event(checks, check)))
+                    .collect::<Vec<_>>();
+                Some((checks, reported, failed))
+            });
 
         let conversations = discussion
             .review_conversations
@@ -755,6 +771,7 @@ impl PullRequestStore {
                             .published_at
                             .is_some_and(|published_at| cursor.is_new(published_at, &comment.id))
                             && !comment.author.eq_ignore_ascii_case(viewer)
+                            && !handled_elsewhere.contains(&review_comment_event(&comment.id))
                     })
                     .map(|comment| NewComment {
                         id: comment.id.clone(),
@@ -768,17 +785,31 @@ impl PullRequestStore {
             })
             .collect::<Vec<_>>();
 
-        if conversations.is_empty() && failures.is_none() {
-            if next_cursor != cursor {
-                // Only the developer's own comments are new.
+        let failures_to_report = failures
+            .as_ref()
+            .is_some_and(|(_, _, failed)| !failed.is_empty());
+        if conversations.is_empty() && !failures_to_report {
+            // Only the developer's own comments are new, or what's new
+            // another app already woke the Thread about.
+            let reported = failures.map(|(_, reported, _)| reported);
+            if next_cursor != cursor || reported.is_some() {
                 watch.record.seen_through = next_cursor.seen_through;
                 watch.record.seen_comment_ids = next_cursor.seen_comment_ids;
+                if reported.is_some() {
+                    watch.record.reported_checks = reported;
+                }
                 self.db_writes
                     .unbounded_send(DatabaseWrite::SaveWatch(watch.record.clone()))
                     .log_err();
             }
+            watch.handled_elsewhere.clear();
             return;
         }
+        let mut events = conversations
+            .iter()
+            .flat_map(|conversation| &conversation.new_comments)
+            .map(|comment| review_comment_event(&comment.id))
+            .collect::<Vec<_>>();
 
         let thread_id = watch.record.thread_id;
         let folder = self.threads.get(&thread_id).and_then(|thread| {
@@ -806,24 +837,28 @@ impl PullRequestStore {
             ));
         }
         let mut reported_checks = None;
-        if let Some((checks, (reported, failed))) = failures {
-            parts.push(watch_checks_message(
-                &FixChecks {
-                    repository_name,
-                    folder,
-                    key: key.clone(),
-                    branch: checks.head_ref_name.clone(),
-                    failed,
-                },
-                &checks.head_sha,
-            ));
+        if let Some((checks, reported, failed)) = failures {
             reported_checks = Some(reported);
+            if !failed.is_empty() {
+                events.extend(failed.iter().map(|check| failed_check_event(checks, check)));
+                parts.push(watch_checks_message(
+                    &FixChecks {
+                        repository_name,
+                        folder,
+                        key: key.clone(),
+                        branch: checks.head_ref_name.clone(),
+                        failed,
+                    },
+                    &checks.head_sha,
+                ));
+            }
         }
         let Some(watch) = self.watches.get_mut(key) else {
             return;
         };
         watch.pending = Some(PendingWake {
             message: parts.join("\n\n"),
+            events,
             cursor: next_cursor,
             checks: reported_checks,
             load_requested: false,
@@ -846,30 +881,31 @@ impl PullRequestStore {
     }
 
     /// Sends the waiting message once the Thread is loaded and idle: not
-    /// generating and not waiting for permission.
+    /// generating and not waiting for permission. A Thread that runs in a
+    /// Host needn't be loaded or idle: its Host wakes it, or queues the
+    /// message while it's busy.
     fn deliver_watch_message(&mut self, key: &PullRequestKey, cx: &mut Context<Self>) {
         let Some(watch) = self.watches.get(key) else {
             return;
         };
-        if !watch.is_active() || watch.delivery.is_some() {
+        if !watch.is_active() || watch.delivery.is_some() || watch.pending.is_none() {
             return;
         }
         let thread_id = watch.record.thread_id;
-        let Some(thread) = self.live_thread(thread_id, cx) else {
-            let Some(pending) = self
-                .watches
-                .get_mut(key)
-                .and_then(|watch| watch.pending.as_mut())
-            else {
+        match self.host_for_wake_up(thread_id, cx) {
+            Some(Ok((state, session_id))) => {
+                self.wake_up_through_host(key, state, session_id, cx);
                 return;
-            };
-            if !pending.load_requested {
-                pending.load_requested = true;
-                if let Some(loader) = cx.try_global::<WatchThreadLoader>() {
-                    let loader = loader.0.clone();
-                    cx.defer(move |cx| loader(thread_id, cx));
-                }
             }
+            // Loading the Thread Attaches to its Host again.
+            Some(Err(_)) => {
+                self.load_thread_for_watch(key, thread_id, cx);
+                return;
+            }
+            None => {}
+        }
+        let Some(thread) = self.live_thread(thread_id, cx) else {
+            self.load_thread_for_watch(key, thread_id, cx);
             return;
         };
         let is_busy = {
@@ -899,6 +935,112 @@ impl PullRequestStore {
             })
             .ok();
         }));
+    }
+
+    /// Asks the loader, once per waiting message, to load the Thread, so
+    /// that the message can reach it.
+    fn load_thread_for_watch(
+        &mut self,
+        key: &PullRequestKey,
+        thread_id: ThreadId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self
+            .watches
+            .get_mut(key)
+            .and_then(|watch| watch.pending.as_mut())
+        else {
+            return;
+        };
+        if !pending.load_requested {
+            pending.load_requested = true;
+            if let Some(loader) = cx.try_global::<WatchThreadLoader>() {
+                let loader = loader.0.clone();
+                cx.defer(move |cx| loader(thread_id, cx));
+            }
+        }
+    }
+
+    fn wake_up_through_host(
+        &mut self,
+        key: &PullRequestKey,
+        state: Entity<HostConnectionState>,
+        session_id: acp_v2::SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(watch) = self.watches.get_mut(key) else {
+            return;
+        };
+        let Some(pending) = watch.pending.as_ref() else {
+            return;
+        };
+        let cursor = pending.cursor.clone();
+        let reported_checks = pending.checks.clone();
+        let request = host::WatchWakeUpRequest {
+            session_id,
+            pull_request: super::host_threads::pull_request_ref(key),
+            events: pending.events.clone(),
+            prompt: vec![acp_v2::ContentBlock::Text(acp_v2::TextContent::new(
+                pending.message.clone(),
+            ))],
+        };
+        let response = state.update(cx, |state, cx| state.wake_up(request, cx));
+        let key = key.clone();
+        watch.delivery = Some(cx.spawn(async move |this, cx| {
+            let result = response.await;
+            this.update(cx, |this, cx| {
+                this.host_woke_thread(key, cursor, reported_checks, result, cx)
+            })
+            .ok();
+        }));
+    }
+
+    fn host_woke_thread(
+        &mut self,
+        key: PullRequestKey,
+        cursor: Cursor,
+        reported_checks: Option<ReportedChecks>,
+        result: Result<WatchWakeUpResponse>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(watch) = self.watches.get_mut(&key).filter(|watch| watch.is_active()) else {
+            return;
+        };
+        watch.delivery = None;
+        watch.pending = None;
+        match result {
+            Ok(WatchWakeUpResponse {
+                outcome: WatchWakeUpOutcome::Sent | WatchWakeUpOutcome::Queued,
+                ..
+            }) => self.watch_message_delivered(key, cursor, reported_checks, cx),
+            Ok(WatchWakeUpResponse {
+                outcome: WatchWakeUpOutcome::AlreadyHandled,
+                handled,
+            }) if !handled.is_empty() => {
+                // Another app woke the Thread about some of the events: read
+                // the pull request again and send a message about the rest.
+                watch.handled_elsewhere.extend(handled);
+                self.poll_watch(key, cx);
+            }
+            Ok(response) => {
+                log::error!(
+                    "the Host gave a Watch wake-up for {}/{}#{} an answer Zed can't use: {response:?}",
+                    key.repository.owner,
+                    key.repository.name,
+                    key.number
+                );
+                cx.notify();
+            }
+            Err(error) => {
+                log::error!(
+                    "the Host didn't wake the Thread for {}/{}#{}: {error:#}",
+                    key.repository.owner,
+                    key.repository.name,
+                    key.number
+                );
+                cx.notify();
+            }
+        }
     }
 
     fn watch_message_sent(
@@ -938,6 +1080,21 @@ impl PullRequestStore {
                 return;
             }
         }
+        self.watch_message_delivered(key, cursor, reported_checks, cx);
+    }
+
+    /// Moves the Watch past what the message carried, and counts the wake.
+    fn watch_message_delivered(
+        &mut self,
+        key: PullRequestKey,
+        cursor: Cursor,
+        reported_checks: Option<ReportedChecks>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(watch) = self.watches.get_mut(&key).filter(|watch| watch.is_active()) else {
+            return;
+        };
+        watch.handled_elsewhere.clear();
         watch.record.seen_through = cursor.seen_through;
         watch.record.seen_comment_ids = cursor.seen_comment_ids;
         if reported_checks.is_some() {
@@ -984,6 +1141,17 @@ impl PullRequestStore {
                 thread.session_id() == session_id
                     && thread.connection().agent_id() == metadata.agent_id
             })
+    }
+}
+
+fn review_comment_event(id: &SharedString) -> WatchEvent {
+    WatchEvent::ReviewComment { id: id.to_string() }
+}
+
+fn failed_check_event(checks: &PullRequestChecks, check: &Check) -> WatchEvent {
+    WatchEvent::FailedCheck {
+        head_sha: checks.head_sha.to_string(),
+        name: check.name.to_string(),
     }
 }
 
