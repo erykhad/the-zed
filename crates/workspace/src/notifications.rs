@@ -891,6 +891,15 @@ pub mod simple_message_notification {
             cx.emit(DismissEvent);
         }
 
+        /// Clicks the primary button.
+        #[cfg(any(test, feature = "test-support"))]
+        pub fn click_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            if let Some(on_click) = self.primary_on_click.clone() {
+                on_click(window, cx);
+            }
+            self.dismiss(cx);
+        }
+
         pub fn show_close_button(mut self, show: bool) -> Self {
             self.show_close_button = show;
             self

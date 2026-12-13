@@ -1005,7 +1005,9 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let host = host_attach::host_connection(connection)
+        let host_connection = host_attach::host_connection(connection);
+        let host = host_connection
+            .as_ref()
             .and_then(|connection| connection.host().cloned());
         self.attached_to_host = host.is_some();
         let Some(host) = host else {
@@ -1014,6 +1016,11 @@ impl ConversationView {
         };
         for notice in host.read(cx).notices().to_vec() {
             self.show_host_notice(&notice, cx);
+        }
+        if let Some(host_connection) = &host_connection
+            && let Some(workspace) = self.workspace.upgrade()
+        {
+            host_attach::show_host_version(host_connection, &self.project, &workspace, cx);
         }
         self.show_host_sign_in(&host, cx);
         self._host_subscription = Some(cx.subscribe_in(
