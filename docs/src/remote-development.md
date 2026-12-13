@@ -259,7 +259,7 @@ In the case that reconnecting fails, the daemon will not be re-used. That said, 
 
 If you are struggling with connection issues, you should be able to see more information in the Zed log `cmd-shift-p Open Log`. If you are seeing things that are unexpected, please file a [GitHub issue](https://github.com/erykhad/the-zed/issues/new/choose).
 
-## Agent Threads on the Remote {#agent-threads-on-the-remote}
+## Agent Threads on the Remote
 
 In a remote project (SSH, WSL or a dev container), agent threads run in a **Host** on the remote machine: one background process per remote user and Zed release channel. The Host runs the agents and keeps every thread going while Zed is away. Opening a remote project **Attaches** Zed to the Host, and closing the Agent Panel, a thread, the window or the project, or quitting Zed, only **Detaches**. A thread that nothing is Attached to keeps running, so closing your laptop lid, losing the network, or restarting or updating Zed doesn't stop a turn. Only **Stop** ends a turn.
 
@@ -292,13 +292,13 @@ On Linux, systemd-logind can end all of your processes when your last session on
 loginctl enable-linger
 ```
 
-### Agent settings on the remote {#agent-settings-on-the-remote}
+### Agent settings on the remote
 
 The Host starts agents from the remote machine's settings, so two laptops can't start the same thread differently. A remote thread's agent command, arguments and environment, and the MCP servers it gets, come from the server settings on the remote (`~/.config/zed/settings.json` there) and the defaults. Your local `agent_servers` and `context_servers` settings don't apply to remote threads, except for ACP v1 agents that Zed starts directly. A change applies the next time the Host starts the agent, so a running thread isn't disrupted.
 
 For example, to give remote threads an MCP server and a custom agent, add them to the server settings on the remote:
 
-```json [settings]
+```json
 {
   "context_servers": {
     "my-tools": {
