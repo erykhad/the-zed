@@ -23,6 +23,8 @@ use std::{cell::RefCell, collections::VecDeque, path::Path, rc::Rc, sync::Arc};
 use util::path;
 use workspace::MultiWorkspace;
 
+mod thread_list_tests;
+
 const AGENT_ID: &str = "fake-agent";
 const SESSION_ID: &str = "session-1";
 
@@ -171,6 +173,7 @@ struct TestHost {
     launcher: Arc<TestLauncher>,
     connections: Rc<RefCell<Vec<Task<()>>>>,
     attaches: Rc<std::cell::Cell<usize>>,
+    reachable: Rc<std::cell::Cell<bool>>,
 }
 
 impl TestHost {
@@ -182,13 +185,18 @@ impl TestHost {
         );
         let connections = Rc::new(RefCell::new(Vec::new()));
         let attaches = Rc::new(std::cell::Cell::new(0));
+        let reachable = Rc::new(std::cell::Cell::new(true));
         cx.update(|cx| {
             HostConnector::set_global(
                 {
                     let host = host.clone();
                     let connections = connections.clone();
                     let attaches = attaches.clone();
+                    let reachable = reachable.clone();
                     move |_project, _cx| {
+                        if !reachable.get() {
+                            return Some(Err(anyhow!("the remote is unreachable")));
+                        }
                         attaches.set(attaches.get() + 1);
                         let (zed_end, host_end) = Channel::duplex();
                         connections.borrow_mut().push(host.serve_client(host_end));
@@ -203,6 +211,7 @@ impl TestHost {
             launcher,
             connections,
             attaches,
+            reachable,
         }
     }
 
@@ -213,6 +222,15 @@ impl TestHost {
     /// Ends every connection to the Host, as a dropped ssh connection does.
     fn drop_connections(&self) {
         self.connections.borrow_mut().clear();
+    }
+
+    /// Whether Zed can reach the Host. An unreachable one also loses every
+    /// connection Zed had.
+    fn set_reachable(&self, reachable: bool) {
+        self.reachable.set(reachable);
+        if !reachable {
+            self.drop_connections();
+        }
     }
 }
 

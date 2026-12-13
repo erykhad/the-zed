@@ -7,6 +7,9 @@ use acp_thread::ThreadStatus;
 use action_log::DiffStats;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::{AgentSettings, THREADS_LIST_MAX_WIDTH, THREADS_LIST_MIN_WIDTH};
+use agent_ui::host_thread_list::{
+    HostThreadList, HostThreadStatus, ThreadStatus as HostStatus,
+};
 use agent_ui::terminal_thread_metadata_store::{
     TerminalThreadMetadata, TerminalThreadMetadataStore, terminal_title_prefix,
 };
@@ -966,6 +969,13 @@ impl Sidebar {
         })
         .detach();
 
+        if let Some(host_threads) = HostThreadList::global(cx) {
+            cx.observe(&host_threads, |this, _, cx| {
+                this.schedule_update_entries(false, cx);
+            })
+            .detach();
+        }
+
         cx.observe(
             &TerminalThreadMetadataStore::global(cx),
             |this, _store, cx| {
@@ -1699,11 +1709,15 @@ impl Sidebar {
                         // pass below downgrades them to `Empty` if no draft
                         // label can be derived.
                         let draft = row.is_draft().then_some(DraftKind::WithContent);
+                        let status = HostThreadList::global(cx)
+                            .and_then(|list| list.read(cx).status(&row))
+                            .map(|host_status| agent_thread_status(&host_status))
+                            .unwrap_or_default();
                         Arc::new(ThreadEntry {
                             metadata: row,
                             icon,
                             icon_from_external_svg,
-                            status: AgentThreadStatus::default(),
+                            status,
                             workspace,
                             is_live: false,
                             is_background: false,
@@ -3561,6 +3575,14 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let RenameTarget::Thread(thread_id) = target
+            && ThreadMetadataStore::global(cx)
+                .read(cx)
+                .entry(thread_id)
+                .is_some_and(|metadata| !thread_can_change(metadata, cx))
+        {
+            return;
+        }
         if self.rename_target == Some(target) {
             self.rename_editor.update(cx, |editor, cx| {
                 editor.select_all(&editor::actions::SelectAll, window, cx);
@@ -5306,6 +5328,12 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         let (metadata, thread_entry) = self.thread_to_archive(session_id, cx);
+        if metadata
+            .as_ref()
+            .is_some_and(|metadata| !thread_can_change(metadata, cx))
+        {
+            return;
+        }
 
         if let (
             Some(metadata),
@@ -6235,6 +6263,21 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let has_notification = self.contents.is_thread_notified(&thread.metadata.thread_id);
+        let host_threads = HostThreadList::global(cx);
+        let host_status = host_threads
+            .as_ref()
+            .and_then(|list| list.read(cx).status(&thread.metadata));
+        // A Thread listed from a remote's Host changes there, so not while
+        // the remote is unreachable.
+        let can_change = host_threads
+            .as_ref()
+            .is_none_or(|list| list.read(cx).can_change(&thread.metadata));
+        // A remote Thread from before the Host is read-only until resuming
+        // it brings it into the Host.
+        let not_on_host = !thread.is_live
+            && host_threads
+                .as_ref()
+                .is_some_and(|list| list.read(cx).is_from_before_the_host(&thread.metadata));
 
         let title: SharedString = thread.metadata.display_title();
         let metadata = thread.metadata.clone();
@@ -6268,7 +6311,14 @@ impl Sidebar {
         let timestamp: SharedString = if is_empty_draft {
             SharedString::default()
         } else {
-            format_history_entry_timestamp(Self::thread_display_time(&thread.metadata)).into()
+            let time = format_history_entry_timestamp(Self::thread_display_time(&thread.metadata));
+            match &host_status {
+                Some(host_status) => {
+                    host_status_label(host_status, thread.is_live, time.into())
+                }
+                None if not_on_host => format!("Not on the Host · {time}").into(),
+                None => time.into(),
+            }
         };
 
         let worktrees = apply_worktree_label_mode(
@@ -6336,7 +6386,8 @@ impl Sidebar {
                 this.is_truncated(false).title_slot(title_editor)
             })
             .when(is_hovered && !is_renaming, |this| {
-                let rename_button = IconButton::new(("rename-thread", ix), IconName::Pencil)
+                let rename_button = can_change.then(|| {
+                    IconButton::new(("rename-thread", ix), IconName::Pencil)
                     .hover_background(button_hover_bg)
                     .active_background(button_active_bg)
                     .icon_size(IconSize::Small)
@@ -6362,7 +6413,8 @@ impl Sidebar {
                                 cx,
                             );
                         })
-                    });
+                    })
+                });
 
                 let contextual_action: Option<AnyElement> = if can_request_stop {
                     Some(
@@ -6404,6 +6456,7 @@ impl Sidebar {
                                 })
                                 .into_any_element(),
                         ),
+                        None if !can_change => None,
                         None => Some(
                             IconButton::new("archive-thread", IconName::Archive)
                                 .hover_background(button_hover_bg)
@@ -6436,7 +6489,7 @@ impl Sidebar {
                 this.action_slot(
                     h_flex()
                         .gap_0p5()
-                        .child(rename_button)
+                        .children(rename_button)
                         .when_some(contextual_action, |this, action| this.child(action)),
                 )
             })
@@ -6493,23 +6546,27 @@ impl Sidebar {
                     let thread_workspace = thread_workspace.clone();
                     let rename_title = rename_title.clone();
                     ContextMenu::build(_window, cx, move |mut menu, _window, _cx| {
-                        menu = menu.entry("Rename Title", None, {
-                            let sidebar = sidebar.clone();
-                            let rename_title = rename_title.clone();
-                            move |window, cx| {
-                                sidebar
-                                    .update(cx, |sidebar, cx| {
-                                        sidebar.start_renaming_entry(
-                                            ix,
-                                            RenameTarget::Thread(thread_id),
-                                            rename_title.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                    .ok();
-                            }
-                        });
+                        menu = menu.item(
+                            ContextMenuEntry::new("Rename Title")
+                                .disabled(!can_change)
+                                .handler({
+                                    let sidebar = sidebar.clone();
+                                    let rename_title = rename_title.clone();
+                                    move |window, cx| {
+                                        sidebar
+                                            .update(cx, |sidebar, cx| {
+                                                sidebar.start_renaming_entry(
+                                                    ix,
+                                                    RenameTarget::Thread(thread_id),
+                                                    rename_title.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                            .ok();
+                                    }
+                                }),
+                        );
 
                         if can_open_as_markdown {
                             menu = menu.entry("Open Thread as Markdown", None, {
@@ -6540,16 +6597,20 @@ impl Sidebar {
                             });
                         }
 
-                        menu.separator().entry("Archive Thread", None, {
-                            let session_id = session_id.clone();
-                            move |window, cx| {
-                                sidebar
-                                    .update(cx, |sidebar, cx| {
-                                        sidebar.archive_thread(&session_id, window, cx);
-                                    })
-                                    .ok();
-                            }
-                        })
+                        menu.separator().item(
+                            ContextMenuEntry::new("Archive Thread")
+                                .disabled(!can_change)
+                                .handler({
+                                    let session_id = session_id.clone();
+                                    move |window, cx| {
+                                        sidebar
+                                            .update(cx, |sidebar, cx| {
+                                                sidebar.archive_thread(&session_id, window, cx);
+                                            })
+                                            .ok();
+                                    }
+                                }),
+                        )
                     })
                 }
             })
@@ -8072,6 +8133,47 @@ impl Render for Sidebar {
             })
             .child(self.render_sidebar_bottom_bar(cx))
     }
+}
+
+/// Whether a Thread can be renamed or archived now. One listed from a
+/// remote's Host changes there, so not while the remote is unreachable, and
+/// one from before the Host not until it's resumed.
+fn thread_can_change(metadata: &ThreadMetadata, cx: &App) -> bool {
+    HostThreadList::global(cx).is_none_or(|list| list.read(cx).can_change(metadata))
+}
+
+fn agent_thread_status(host_status: &HostThreadStatus) -> AgentThreadStatus {
+    match host_status.status {
+        HostStatus::Running => AgentThreadStatus::Running,
+        HostStatus::WaitingForYou => AgentThreadStatus::WaitingForConfirmation,
+        HostStatus::NeedsSignIn => AgentThreadStatus::Error,
+        HostStatus::WaitingForUsageReset
+        | HostStatus::Stopped
+        | HostStatus::Unknown => AgentThreadStatus::Completed,
+    }
+}
+
+/// The time a Host Thread row shows, with what its status icon can't say:
+/// a usage-reset wait, a needed sign-in, and that the status is only the
+/// last one Zed heard while the remote is unreachable.
+fn host_status_label(host_status: &HostThreadStatus, is_live: bool, time: SharedString) -> SharedString {
+    let status = match host_status.status {
+        _ if is_live => None,
+        HostStatus::WaitingForUsageReset => Some("Waiting for usage reset"),
+        HostStatus::NeedsSignIn => Some("Needs sign-in"),
+        HostStatus::Running
+        | HostStatus::WaitingForYou
+        | HostStatus::Stopped
+        | HostStatus::Unknown => None,
+    };
+    let last_known = host_status.last_known.then_some("Last known");
+    status
+        .into_iter()
+        .chain(last_known)
+        .chain((!time.is_empty()).then_some(time.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" · ")
+        .into()
 }
 
 fn all_thread_infos_for_workspace(

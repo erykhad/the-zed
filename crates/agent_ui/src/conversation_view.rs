@@ -1405,6 +1405,12 @@ impl ConversationView {
             else {
                 return;
             };
+            let thread_id = this.read_with(cx, |this, _| this.thread_id).ok();
+            if let Some((host, thread_id)) =
+                host_attach::host_connection(&connection).zip(thread_id)
+            {
+                host.set_zed_thread_id(resume_session_id.as_ref(), thread_id.to_key_string());
+            }
             let result = if let Some(session_id) = resume_session_id.clone() {
                 cx.update(|_, cx| {
                     let host = host_attach::host_connection(&connection);
