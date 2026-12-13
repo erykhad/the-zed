@@ -484,7 +484,7 @@ async fn test_threads_of_an_agent_launched_directly_are_not_marked_as_from_befor
     // A Thread of an agent that only speaks ACP v1, which Zed launches
     // directly rather than through the Host.
     let connection = acp_thread::StubAgentConnection::new();
-    let direct_agent = connection.agent_id();
+    let direct_agent = acp_thread::AgentConnection::agent_id(&connection);
     let work_dirs = PathList::new(&[Path::new(path!("/project"))]);
     cx.update(|cx| {
         ThreadMetadataStore::global(cx).update(cx, |store, cx| {
