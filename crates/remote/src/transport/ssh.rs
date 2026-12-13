@@ -502,14 +502,20 @@ impl RemoteConnection for SshRemoteConnection {
     }
 
     fn build_host_attach_command(&self) -> Result<CommandTemplate> {
-        anyhow::ensure!(
-            !self.ssh_platform.os.is_windows(),
-            "Windows remotes don't run a Host"
-        );
         let remote_binary_path = self
             .remote_binary_path
             .as_ref()
             .context("Remote binary path not set")?;
+        if self.ssh_platform.os.is_windows() {
+            return self.build_command(
+                Some(remote_binary_path.display(self.ssh_path_style).into_owned()),
+                &[String::from("attach")],
+                &HashMap::default(),
+                None,
+                None,
+                Interactive::No,
+            );
+        }
         let exec = home_host_attach_command(
             self.ssh_shell_kind,
             self.ssh_home_dir.as_deref(),
@@ -2472,6 +2478,19 @@ mod tests {
         assert_eq!(template.args, expected.args);
         assert_eq!(template.env, expected.env);
         assert_eq!(payload, Vec::<u8>::new());
+
+        let expected = connection.build_command(
+            Some(String::from(r".local\share\zed\remote server")),
+            &[String::from("attach")],
+            &HashMap::default(),
+            None,
+            None,
+            Interactive::No,
+        )?;
+        let template = connection.build_host_attach_command()?;
+        assert_eq!(template.program, expected.program);
+        assert_eq!(template.args, expected.args);
+        assert_eq!(template.env, expected.env);
         Ok(())
     }
 
