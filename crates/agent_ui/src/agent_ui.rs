@@ -13,7 +13,7 @@ pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
 pub mod hand_off;
-mod host_attach;
+use conversation_view::host_attach;
 #[cfg(test)]
 mod host_attach_tests;
 pub mod host_thread_list;
