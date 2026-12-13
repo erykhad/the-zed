@@ -226,6 +226,15 @@ pub struct AcpV2Connection {
     runtime: Rc<RefCell<Option<ConnectionRuntime>>>,
     /// Set when the agent runs in a Host and this connection Attaches to it.
     host: Option<Entity<HostConnectionState>>,
+    /// Zed's Thread ids for the next new session and for sessions about to
+    /// be resumed, sent to the Host so its record keeps them.
+    zed_thread_ids: RefCell<ZedThreadIds>,
+}
+
+#[derive(Default)]
+struct ZedThreadIds {
+    next_new_session: Option<String>,
+    resumed_sessions: HashMap<acp::SessionId, String>,
 }
 
 struct ConnectionRuntime {
@@ -301,7 +310,7 @@ impl AcpV2Connection {
         }
     }
 
-    fn client_info(cx: &mut App) -> acp::Implementation {
+    pub(super) fn client_info(cx: &mut App) -> acp::Implementation {
         acp::Implementation::new("zed", release_channel::AppVersion::global(cx).to_string()).title(
             release_channel::ReleaseChannel::try_global(cx)
                 .map(|channel| channel.display_name().to_owned()),
@@ -587,6 +596,7 @@ impl AcpV2Connection {
             session_owners: Rc::new(RefCell::new(HashMap::default())),
             runtime,
             host,
+            zed_thread_ids: RefCell::default(),
         };
         cx.update(|cx| result.refresh_auth_status(cx));
         Ok(result)
@@ -596,6 +606,31 @@ impl AcpV2Connection {
     /// runs in a Host.
     pub fn host(&self) -> Option<&Entity<HostConnectionState>> {
         self.host.as_ref()
+    }
+
+    /// Names Zed's Thread for the next new session, or for resuming
+    /// `session_id`. A Host keeps it in the Thread's record, so every Zed app
+    /// and later resumes use the same id. Ignored without a Host.
+    pub fn set_zed_thread_id(&self, session_id: Option<&acp::SessionId>, thread_id: String) {
+        if self.host.is_none() {
+            return;
+        }
+        let mut ids = self.zed_thread_ids.borrow_mut();
+        match session_id {
+            Some(session_id) => {
+                ids.resumed_sessions.insert(session_id.clone(), thread_id);
+            }
+            None => ids.next_new_session = Some(thread_id),
+        }
+    }
+
+    fn zed_thread_id_meta(thread_id: Option<String>) -> Option<acp::Meta> {
+        thread_id.map(|thread_id| {
+            acp::Meta::from_iter([(
+                "zed".to_owned(),
+                serde_json::json!({ "threadId": thread_id }),
+            )])
+        })
     }
 
     /// Opens a Host Thread replaying from `from_turn` on, into a new
@@ -1256,6 +1291,14 @@ impl AcpV2Connection {
         if let Some(replay_from) = replay_from {
             request = request.replay_from(replay_from);
         }
+        let thread_id = self
+            .zed_thread_ids
+            .borrow_mut()
+            .resumed_sessions
+            .remove(&session_id);
+        if let Some(meta) = Self::zed_thread_id_meta(thread_id) {
+            request = request.meta(meta);
+        }
         let thread =
             match self.create_session_thread(session_id.clone(), project, context, title, cx) {
                 Ok(thread) => thread,
@@ -1595,6 +1638,10 @@ impl AgentConnection for AcpV2Connection {
         let mut request = acp::NewSessionRequest::new(context.cwd.clone())
             .additional_directories(context.additional_directories.clone())
             .mcp_servers(context.mcp_servers.clone());
+        let thread_id = self.zed_thread_ids.borrow_mut().next_new_session.take();
+        if let Some(meta) = Self::zed_thread_id_meta(thread_id) {
+            request = request.meta(meta);
+        }
         if self.supports_initial_config_options() {
             // `apply_new_session_defaults` still runs after creation, so defaults the agent
             // ignored here (for example, ones that depend on another option) get another chance.
@@ -2090,7 +2137,10 @@ impl AgentConnection for AcpV2Connection {
             connection: self.connection.clone(),
             dispatch_tx: self.dispatch_tx.clone(),
             sessions: self.sessions.clone(),
-            supports_delete: capabilities.delete.is_some(),
+            // A Host deletes its own record of a Thread, whether or not its
+            // agent can delete sessions.
+            supports_delete: capabilities.delete.is_some() || self.host.is_some(),
+            host: self.host.is_some(),
         }))
     }
 
@@ -2104,6 +2154,9 @@ struct V2SessionList {
     dispatch_tx: mpsc::UnboundedSender<ForegroundWork>,
     sessions: Rc<RefCell<HashMap<acp::SessionId, AcpSession>>>,
     supports_delete: bool,
+    /// A Host lists only the Threads it runs, unless asked for the agent's
+    /// own sessions, which include those from before the Host.
+    host: bool,
 }
 
 impl AgentSessionList for V2SessionList {
@@ -2112,13 +2165,20 @@ impl AgentSessionList for V2SessionList {
         request: AgentSessionListRequest,
         cx: &mut App,
     ) -> Task<Result<AgentSessionListResponse>> {
+        let mut meta = request.meta;
+        if self.host {
+            meta.get_or_insert_default().insert(
+                "zed".to_owned(),
+                serde_json::json!({ "agentSessions": true }),
+            );
+        }
         let response = AcpV2Connection::scoped_request(
             &self.connection,
             &self.dispatch_tx,
             acp::ListSessionsRequest::new()
                 .cwd(request.cwd.map(acp::AbsolutePath::new))
                 .cursor(request.cursor.map(acp::SessionListCursor::new))
-                .meta(request.meta),
+                .meta(meta),
         );
         cx.foreground_executor().spawn(async move {
             let response = response.await?;
